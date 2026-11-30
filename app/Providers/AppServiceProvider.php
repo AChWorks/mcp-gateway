@@ -159,6 +159,12 @@ class AppServiceProvider extends ServiceProvider
                 'failure',
                 null,
                 $errorCode,
+                [
+                    'failure_origin' => 'gateway_admission',
+                    'failure_stage' => 'admission',
+                    'request_not_sent' => true,
+                    'mcp_boundary' => ['http_status' => 429, 'result_kind' => 'http_rejected', 'observation' => 'http_only'],
+                ],
             );
 
             $id = $request->input('id');

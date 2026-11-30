@@ -5,6 +5,7 @@ namespace App\Infrastructure\OAuth\League\Repositories;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\League\Entities\AccessTokenEntity;
 use App\Infrastructure\OAuth\OAuthAuthorizationStore;
+use App\Infrastructure\OAuth\OAuthClientAuthDiagnostic;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use League\OAuth2\Server\Entities\AccessTokenEntityInterface;
@@ -84,7 +85,12 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
 
     public function isAccessTokenRevoked(string $tokenId): bool
     {
-        return ! $this->tokenUsable($this->findToken($tokenId));
+        $reason = $this->tokenRejectionReason($this->findToken($tokenId));
+        if ($reason !== null) {
+            OAuthClientAuthDiagnostic::remember('resource_token', $reason);
+        }
+
+        return $reason !== null;
     }
 
     /**
@@ -96,25 +102,38 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
         string $tokenId, int $userId, string $clientId, string $profileKey, int $profileGeneration,
     ): ?string {
         $row = $this->findToken($tokenId);
-        if ($row === null || ! $this->tokenUsable($row)
-            || (int) $row->user_id !== $userId
-            || (int) $row->authorization_user_id !== $userId
-            || ! hash_equals((string) $row->client_id, $clientId)
-            || ! hash_equals((string) $row->client_profile_key, $profileKey)
-            || (int) $row->client_profile_generation !== $profileGeneration
-            || (string) $row->authorization_resource !== (string) config('oauth.resource')
-            || ! hash_equals((string) $row->authorization_resource_hash,
-                hash('sha256', (string) config('oauth.resource')))) {
+        $reason = $this->tokenRejectionReason($row);
+        if ($row === null || $reason !== null) {
+            OAuthClientAuthDiagnostic::remember('resource_token', $reason ?? 'token_record_unavailable');
+
+            return null;
+        }
+        $reason = match (true) {
+            (int) $row->user_id !== $userId || (int) $row->authorization_user_id !== $userId => 'token_user_mismatch',
+            ! hash_equals((string) $row->client_id, $clientId) => 'token_client_mismatch',
+            ! hash_equals((string) $row->client_profile_key, $profileKey)
+                || (int) $row->client_profile_generation !== $profileGeneration => 'token_profile_mismatch',
+            (string) $row->authorization_resource !== (string) config('oauth.resource')
+                || ! hash_equals((string) $row->authorization_resource_hash, hash('sha256', (string) config('oauth.resource'))) => 'consent_resource_mismatch',
+            default => null,
+        };
+        if ($reason !== null) {
+            OAuthClientAuthDiagnostic::remember('resource_binding', $reason);
+
             return null;
         }
 
         $scope = (string) config('oauth.scope');
         $tokenScopes = json_decode((string) $row->scopes, true);
         $consentScopes = json_decode((string) $row->authorization_scopes, true);
+        if (! is_array($tokenScopes) || ! in_array($scope, $tokenScopes, true)
+            || ! is_array($consentScopes) || ! in_array($scope, $consentScopes, true)) {
+            OAuthClientAuthDiagnostic::remember('resource_binding', 'token_or_consent_scope_mismatch');
 
-        return is_array($tokenScopes) && in_array($scope, $tokenScopes, true)
-            && is_array($consentScopes) && in_array($scope, $consentScopes, true)
-            ? (string) $row->authorization_id : null;
+            return null;
+        }
+
+        return (string) $row->authorization_id;
     }
 
     private function findToken(string $tokenId): ?object
@@ -145,22 +164,30 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
             ->first();
     }
 
-    private function tokenUsable(?object $row): bool
+    private function tokenRejectionReason(?object $row): ?string
     {
-        return $row !== null
-            && $row->revoked_at === null
-            && $row->authorization_revoked_at === null
-            && (bool) $row->user_access_enabled
-            && (bool) $row->user_ai_access_enabled
-            && (int) $row->user_id === (int) $row->authorization_user_id
-            && hash_equals((string) $row->client_id, (string) $row->authorization_client_id)
-            && $this->profiles->authorizes(
+        if ($row === null) {
+            // The joined record can be absent for a missing token, consent
+            // or user. Do not infer which record disappeared.
+            return 'token_record_unavailable';
+        }
+
+        return match (true) {
+            $row->revoked_at !== null => 'token_revoked',
+            $row->authorization_revoked_at !== null => 'consent_revoked',
+            ! (bool) $row->user_access_enabled => 'user_access_disabled',
+            ! (bool) $row->user_ai_access_enabled => 'user_ai_access_disabled',
+            (int) $row->user_id !== (int) $row->authorization_user_id => 'token_user_mismatch',
+            ! hash_equals((string) $row->client_id, (string) $row->authorization_client_id) => 'token_client_mismatch',
+            ! $this->profiles->authorizes(
                 (string) $row->client_id,
                 is_string($row->client_profile_key) ? $row->client_profile_key : null,
                 $row->client_profile_generation === null ? null : (int) $row->client_profile_generation,
-            )
-            && (string) $row->resource === (string) config('oauth.resource')
-            && now()->lt($row->expires_at);
+            ) => 'token_profile_unavailable',
+            (string) $row->resource !== (string) config('oauth.resource') => 'token_resource_mismatch',
+            ! now()->lt($row->expires_at) => 'token_expired',
+            default => null,
+        };
     }
 
     /** @param ScopeEntityInterface[] $scopes

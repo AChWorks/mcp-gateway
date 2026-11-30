@@ -75,10 +75,10 @@ final readonly class TargetBatchMcpToolHandlers
     }
 
     /** @return array<string,mixed> */
-    public function status(Request $request, User $user, string $batchId, int $offset = 0, int $limit = 50): array
+    public function status(Request $request, User $user, string $batchId, int $offset = 0, int $limit = 50, string $view = 'full'): array
     {
         return $this->safe(fn (): array => $this->batches->status(
-            $user, $this->authority->captureMcp($user, $request), $batchId, $offset, $limit,
+            $user, $this->authority->captureMcp($user, $request), $batchId, $offset, $limit, $view,
         ));
     }
 

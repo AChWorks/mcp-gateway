@@ -6,6 +6,7 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Http\PublicIpAddressPolicy;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Mcp\Schema\Enum\ProtocolVersion;
 use Throwable;
 
 /**
@@ -88,6 +89,7 @@ final class OperationDiagnostics
             'client_identity', 'client_profile', 'client_auth_method', 'client_assertion',
             'dcr_client_auth', 'jwt_header', 'jwks_resolution', 'jwt_signature',
             'jwt_time', 'jwt_claims', 'jwt_audience', 'jwt_replay', 'request_execution',
+            'resource_token', 'resource_binding',
         ];
         $oauthReasons = [
             'client_id_missing_or_invalid', 'client_profile_unavailable', 'profile_lookup_failed',
@@ -99,6 +101,12 @@ final class OperationDiagnostics
             'verified_header_mismatch', 'assertion_claims_invalid', 'assertion_lifetime_invalid',
             'assertion_audience_invalid', 'assertion_replayed', 'metadata_temporarily_unavailable',
             'unexpected_authentication_failure', 'unhandled_exception',
+            'bearer_invalid', 'bearer_verification_failed', 'token_rejected_unclassified',
+            'token_record_unavailable', 'token_revoked', 'consent_revoked',
+            'user_access_disabled', 'user_ai_access_disabled', 'token_user_mismatch',
+            'token_client_mismatch', 'token_profile_unavailable', 'token_profile_mismatch',
+            'token_resource_mismatch', 'consent_resource_mismatch', 'token_expired',
+            'token_or_consent_scope_mismatch', 'token_user_invalid', 'token_user_unavailable', 'token_id_missing',
         ];
         $oauthStage = $details['oauth_failure_stage'] ?? null;
         if (is_string($oauthStage) && in_array($oauthStage, $oauthStages, true)) {
@@ -295,6 +303,52 @@ final class OperationDiagnostics
             }
             if ($identity !== []) {
                 $safe['api_operation'] = $identity;
+            }
+        }
+
+        // MCP boundary observations are server-derived metadata. No caller
+        // IDs, headers, arguments, schemas, session IDs or result bodies.
+        $boundary = $details['mcp_boundary'] ?? null;
+        if (is_array($boundary)) {
+            $fields = [];
+            foreach ([
+                'method' => ['initialize', 'server/discover', 'tools/list', 'tools/call', 'ping', 'resources/list', 'resources/read', 'prompts/list', 'prompts/get', 'session_delete', 'other', 'unknown'],
+                'result_kind' => ['inventory', 'initialized', 'discovered', 'jsonrpc_error', 'tool_error', 'http_rejected', 'http_only', 'server_exception'],
+                'observation' => ['sdk_response', 'wire_envelope', 'http_only', 'server_exception'],
+            ] as $key => $values) {
+                if (in_array($boundary[$key] ?? null, $values, true)) {
+                    $fields[$key] = $boundary[$key];
+                }
+            }
+            $version = $boundary['protocol_version'] ?? null;
+            if (is_string($version) && ProtocolVersion::tryFrom($version) !== null) {
+                $fields['protocol_version'] = $version;
+            }
+            foreach (['duration_ms', 'sdk_response_count', 'observed_failure_count', 'tool_count'] as $key) {
+                if (is_int($boundary[$key] ?? null) && $boundary[$key] >= 0) {
+                    $fields[$key] = $boundary[$key];
+                }
+            }
+            if (is_int($boundary['http_status'] ?? null) && $boundary['http_status'] >= 100 && $boundary['http_status'] <= 599) {
+                $fields['http_status'] = $boundary['http_status'];
+            }
+            if (is_int($boundary['jsonrpc_code'] ?? null)) {
+                $fields['jsonrpc_code'] = $boundary['jsonrpc_code'];
+            }
+            if (is_string($boundary['inventory_sha256'] ?? null) && preg_match('/^[a-f0-9]{64}$/D', $boundary['inventory_sha256']) === 1) {
+                $fields['inventory_sha256'] = $boundary['inventory_sha256'];
+            }
+            foreach (['has_more', 'message_omitted'] as $key) {
+                if (is_bool($boundary[$key] ?? null)) {
+                    $fields[$key] = $boundary[$key];
+                }
+            }
+            $exception = $boundary['exception_class'] ?? null;
+            if (is_string($exception) && strlen($exception) <= 256 && ctype_alnum(str_replace(['\\', '_'], '', $exception))) {
+                $fields['exception_class'] = $exception;
+            }
+            if ($fields !== []) {
+                $safe['mcp_boundary'] = $fields;
             }
         }
 

@@ -141,16 +141,41 @@ final readonly class TargetBatchCoordinator
     /** @param array<string,mixed> $origin
      * @return array<string,mixed>
      */
-    public function status(User $user, array $origin, string $id, int $offset = 0, int $limit = 50): array
+    public function status(User $user, array $origin, string $id, int $offset = 0, int $limit = 50, string $view = 'full'): array
     {
         $batch = $this->owned($user, $origin, $id);
-        if ($offset < 0 || $limit < 1 || $limit > 100) {
-            throw new InvalidArgumentException('Invalid Batch result window.');
+        if ($offset < 0 || $limit < 1 || $limit > 100 || ! in_array($view, ['summary', 'items', 'full'], true)) {
+            throw new InvalidArgumentException('Invalid Batch result window or view.');
         }
-        $rows = DB::table('target_batch_items')->where('batch_id', $batch->id)
-            ->orderBy('position')->offset($offset)->limit($limit)->get();
+        if ($view === 'summary') {
+            return [...$this->summary($batch), 'view' => 'summary'];
+        }
+
+        $query = DB::table('target_batch_items')->where('batch_id', $batch->id)
+            ->select(['target_id_snapshot', 'status', 'error_code', 'started_at', 'finished_at', 'diagnostic_reference'])
+            ->orderBy('position')->offset($offset)->limit($limit);
+        if ($view === 'items') {
+            // Presence is not proof that ciphertext can still be decoded.
+            // No retained result body crosses the DB/PHP boundary in this view.
+            $query->selectRaw("CASE WHEN result_ciphertext IS NULL OR result_ciphertext = '' THEN 0 ELSE 1 END AS result_retained");
+        } else {
+            $query->addSelect('result_ciphertext');
+        }
+
         $items = [];
-        foreach ($rows as $item) {
+        foreach ($query->get() as $item) {
+            $metadata = [
+                'target_id' => $item->target_id_snapshot,
+                'status' => $item->status, 'error_code' => $item->error_code,
+                'started_at' => $item->started_at, 'finished_at' => $item->finished_at,
+                'diagnostic_reference' => $item->diagnostic_reference,
+            ];
+            if ($view === 'items') {
+                $items[] = [...$metadata, 'result_state' => (bool) $item->result_retained ? 'retained_unchecked' : 'not_retained'];
+
+                continue;
+            }
+
             $result = null;
             if (is_string($item->result_ciphertext) && $item->result_ciphertext !== '') {
                 try {
@@ -159,16 +184,10 @@ final readonly class TargetBatchCoordinator
                     $result = ['unavailable' => 'Encrypted result could not be decoded; do not assume success.'];
                 }
             }
-            $items[] = [
-                'target_id' => $item->target_id_snapshot,
-                'status' => $item->status, 'error_code' => $item->error_code,
-                'started_at' => $item->started_at, 'finished_at' => $item->finished_at,
-                'diagnostic_reference' => $item->diagnostic_reference,
-                'result' => $result,
-            ];
+            $items[] = [...$metadata, 'result' => $result];
         }
 
-        return [...$this->summary($batch), 'items' => $items,
+        return [...$this->summary($batch), ...($view === 'items' ? ['view' => 'items'] : []), 'items' => $items,
             'offset' => $offset, 'next_offset' => $offset + count($items) < (int) $batch->target_count
                 ? $offset + count($items) : null];
     }

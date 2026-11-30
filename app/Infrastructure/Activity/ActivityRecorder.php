@@ -38,7 +38,7 @@ final class ActivityRecorder
                     ...$diagnostics,
                     ...($outcome === 'unknown' ? ['retry_safe' => false] : []),
                 ])
-                : ($outcome === 'success' && (isset($diagnostics['timing']) || isset($diagnostics['api_operation'])
+                : ($outcome === 'success' && (isset($diagnostics['timing']) || isset($diagnostics['api_operation']) || isset($diagnostics['mcp_boundary'])
                     || ($operation === 'ssh-script-run' && isset($diagnostics['script_stage'])) || $attribution !== null)
                     ? OperationDiagnostics::safeContext($diagnostics)
                     : []);
@@ -56,7 +56,7 @@ final class ActivityRecorder
                 && ($safeDetails['request_not_sent'] ?? null) === true;
             if (in_array($outcome, ['failure', 'unknown'], true)
                 && ! $routineContention
-                && ! in_array($errorCode, ['target_not_found', 'forbidden', 'invalid_input', 'mcp_principal_rate_limited', 'mcp_edge_rate_limited'], true)) {
+                && ! in_array($errorCode, ['target_not_found', 'forbidden', 'invalid_input', 'mcp_principal_rate_limited', 'mcp_edge_rate_limited', 'mcp_protocol_rejected', 'mcp_auth_rejected'], true)) {
                 OperationDiagnostics::failure($operation, $errorCode ?? 'operation_failed', $target, [
                     ...$diagnostics,
                     'retry_safe' => $outcome === 'unknown' ? false : ($diagnostics['retry_safe'] ?? null),
@@ -191,6 +191,12 @@ final class ActivityRecorder
             if ($actorId !== null) {
                 return ['oauth_user', $actorId, $clientHash];
             }
+        }
+
+        // An unauthenticated MCP edge request cannot inherit a browser
+        // guard identity. The middleware must establish its own principal.
+        if ($request->is('mcp', 'mcp/*')) {
+            return ['anonymous', null, null];
         }
 
         $user = $request->user();

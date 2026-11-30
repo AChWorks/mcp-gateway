@@ -212,6 +212,72 @@ final class TargetBatchCoreTest extends TestCase
             ['command' => 'different', 'timeout_seconds' => 10], $preview['preview_token'], 'rolling', false, 3);
     }
 
+    public function test_status_projections_poll_without_loading_result_bodies_and_preserve_exact_evidence(): void
+    {
+        $user = $this->owner();
+        $targets = $this->targets(3);
+        $origin = $this->web($user);
+        $core = app(TargetBatchCoordinator::class);
+        $ids = array_map(static fn (Target $target): string => $target->target_id, $targets);
+        $arguments = ['command' => 'uptime', 'timeout_seconds' => 10];
+        $preview = $core->preview($user, $origin, 'ssh.command.run', $ids, $arguments);
+        $batch = $core->create($user, $origin, (string) Str::uuid(), 'ssh.command.run', $ids, $arguments, $preview['preview_token']);
+        $id = $batch['batch_id'];
+        $summary = $core->status($user, $origin, $id, view: 'summary');
+        self::assertSame('queued', $summary['status']);
+        self::assertSame(['queued' => 3], $summary['counts']);
+        self::assertArrayNotHasKey('items', $summary);
+        self::assertSame('not_retained', $core->status($user, $origin, $id, view: 'items')['items'][0]['result_state']);
+
+        $worker = app(TargetBatchWorker::class);
+        self::assertSame('completed', $worker->workOnce()['status']);
+        $partial = $core->status($user, $origin, $id, view: 'summary');
+        self::assertSame(1, $partial['counts']['completed']);
+        self::assertSame(2, $partial['counts']['queued']);
+        $this->fake->simulateLostResponse = true;
+        self::assertSame('outcome_unknown', $worker->workOnce()['status']);
+        $core->cancel($user, $origin, $id);
+        $full = $core->status($user, $origin, $id);
+        self::assertSame($full, $core->status($user, $origin, $id, view: 'full'));
+        $queries = [];
+        DB::listen(static function (QueryExecuted $event) use (&$queries): void {
+            $queries[] = $event->sql;
+        });
+        $summary = $core->status($user, $origin, $id, view: 'summary');
+        self::assertSame($full['counts'], $summary['counts']);
+        self::assertArrayNotHasKey('items', $summary);
+        foreach ($queries as $sql) {
+            self::assertStringNotContainsString('result_ciphertext', $sql);
+        }
+        $queries = [];
+        $metadata = $core->status($user, $origin, $id, 0, 2, 'items');
+        self::assertSame(2, $metadata['next_offset']);
+        self::assertSame('items', $metadata['view']);
+        self::assertSame('retained_unchecked', $metadata['items'][0]['result_state']);
+        self::assertSame('outcome_unknown', $metadata['items'][1]['status']);
+        self::assertSame($full['items'][1]['diagnostic_reference'], $metadata['items'][1]['diagnostic_reference']);
+        self::assertArrayNotHasKey('result', $metadata['items'][0]);
+        $itemQuery = array_values(array_filter($queries, static fn (string $sql): bool => str_contains($sql, 'result_retained')));
+        self::assertCount(1, $itemQuery);
+        self::assertStringNotContainsString('select *', strtolower($itemQuery[0]));
+        $last = $core->status($user, $origin, $id, 2, 2, 'items');
+        self::assertNull($last['next_offset']);
+        self::assertSame('canceled', $last['items'][0]['status']);
+        self::assertSame('not_retained', $last['items'][0]['result_state']);
+
+        DB::table('target_batch_items')->where('batch_id', $id)->where('position', 0)->update(['result_ciphertext' => 'invalid-fixture-ciphertext']);
+        self::assertSame('retained_unchecked', $core->status($user, $origin, $id, view: 'items')['items'][0]['result_state']);
+        self::assertArrayHasKey('unavailable', $core->status($user, $origin, $id)['items'][0]['result']);
+        foreach (['summary', 'items', 'full'] as $view) {
+            try {
+                $core->status($user, [...$origin, 'client_identity_hash' => str_repeat('0', 64)], $id, view: $view);
+                self::fail('Another client must not read any projection.');
+            } catch (InvalidArgumentException $exception) {
+                self::assertSame('Batch not found or not authorized.', $exception->getMessage());
+            }
+        }
+    }
+
     public function test_original_request_id_recovers_after_preview_expires_and_target_access_or_binding_changes(): void
     {
         $user = $this->owner();
