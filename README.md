@@ -77,7 +77,7 @@ See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported con
 
 ## MCP tools
 
-Gateway v3.1.1 source registers **31 standard MCP Tools**, grouped below by purpose (v3.0.x registered 30). Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
+Gateway v3.2.0 source registers **31 standard MCP Tools**, grouped below by purpose (v3.0.x registered 30). Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
 
 | Area | Tools | Purpose |
 | --- | --- | --- |
@@ -93,6 +93,8 @@ Gateway v3.1.1 source registers **31 standard MCP Tools**, grouped below by purp
 | Shared Batch (3) | `target-batch-status`, `target-batches-list`, `target-batch-cancel` | Child outcomes, recovery and cancellation |
 
 No general `execute-anything` Tool, automatic WordPress bulk publishing, or arbitrary ArvanCloud Batch provider is claimed.
+
+For efficient polling, `target-batch-status` accepts `view=summary` (aggregate state/counts), `view=items` (paged child metadata), or `view=full` (default, retained results). Read the full evidence for acceptance or reconciliation. See the [Batch and recovery contract](docs/DEVELOPMENT.md#v3-batch-developer-validation-non-production-evidence).
 
 ## Updates and recovery
 
