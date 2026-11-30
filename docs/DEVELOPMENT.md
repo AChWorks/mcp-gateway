@@ -46,6 +46,9 @@ Original Batch admission and response recovery are separate. Retrying the **same
 
 The CLI Worker must finalize authoritative durable Child Journal state **before** publishing success Activity or returning CLI completion. If a second Worker has already reconciled an expired dispatch lease, the original late response remains separate unknown diagnostic evidence and may not overwrite the Journal or trigger replay. Deferred Activity is attributed from the saved User, source channel, verified OAuth client ID/profile and Batch identity (never from bearer/refresh tokens). Native SSH and WordPress failure stages, original downstream references and safe provider codes/details remain discoverable to the authorized actor/client through existing scoped `operation-diagnostics-read`; unrelated clients cannot read them.
 
+Web and MCP share Batch request failure evidence. A typed admission denial retains its exact safe reason; unexpected creation/cancellation failures report an unconfirmed request, not a denial. Recover creation with the same request ID and inspect cancellation on the original Batch. A post-claim worker failure preserves the Batch/child/attempt reference and failure stage in Activity or the operational fallback log; it does not settle the journal or grant another dispatch. Lease reconciliation remains authoritative.
+
+
 A forensic two-process test reproduced signer-key replacement when two test processes used the same OAuth key paths. `ChatGptOAuthFlowTest` therefore overrides the **test-only** signing-key paths per process before key generation; controlled parallel and isolated tests passed. The earlier intermittent HTTP 401 was compatible with this race, but its historical causal chain was not directly instrumented. This change does not alter runtime OAuth configuration or rotate installed keys.
 
 In the isolated application:

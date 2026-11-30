@@ -56,7 +56,7 @@ final class ActivityRecorder
                 && ($safeDetails['request_not_sent'] ?? null) === true;
             if (in_array($outcome, ['failure', 'unknown'], true)
                 && ! $routineContention
-                && ! in_array($errorCode, ['target_not_found', 'forbidden', 'invalid_input', 'mcp_principal_rate_limited', 'mcp_edge_rate_limited', 'mcp_protocol_rejected', 'mcp_auth_rejected'], true)) {
+                && ! in_array($errorCode, ['target_not_found', 'forbidden', 'invalid_input', 'mcp_principal_rate_limited', 'mcp_edge_rate_limited', 'mcp_protocol_rejected', 'mcp_auth_rejected', 'batch_not_admitted'], true)) {
                 OperationDiagnostics::failure($operation, $errorCode ?? 'operation_failed', $target, [
                     ...$diagnostics,
                     'retry_safe' => $outcome === 'unknown' ? false : ($diagnostics['retry_safe'] ?? null),
@@ -83,6 +83,10 @@ final class ActivityRecorder
                     'outcome' => $outcome,
                     'error_code' => $errorCode,
                     'failure_stage' => 'activity_persist',
+                    // Preserve the original safe operation evidence even
+                    // when the Activity insert failed. Never use raw context
+                    // if filtering itself failed.
+                    'diagnostic_context' => $safeDetails ?? [],
                     ...$diagnostics,
                 ]);
             } catch (Throwable) {

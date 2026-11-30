@@ -11,10 +11,15 @@ use App\Infrastructure\OAuth\OAuthHttpBridge;
 use App\Infrastructure\OAuth\OAuthServerManager;
 use App\Models\User;
 use App\Support\CorrelationId;
+use App\Support\OperationDiagnostics;
 use Closure;
 use Illuminate\Http\Request;
+use Lcobucci\JWT\Validation\Constraint\SignedWith;
+use Lcobucci\JWT\Validation\RequiredConstraintsViolated;
+use Lcobucci\JWT\Validation\ValidAt;
 use League\OAuth2\Server\Exception\OAuthServerException;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final readonly class RequireMcpAccessToken
 {
@@ -36,6 +41,35 @@ final readonly class RequireMcpAccessToken
             return $this->challenge(401);
         }
 
+        $stage = 'resource_token';
+        try {
+            $rejection = $this->authenticate($request, $stage);
+        } catch (Throwable $exception) {
+            // Unexpected dependency failure is not proof of invalid consent.
+            // Do not let the framework report raw token/SQL exception text.
+            $request->attributes->set('gateway_error_logged', true);
+            $this->activity->record(CorrelationId::current(), 'mcp-access', 'failure', null, 'mcp_auth_server_failure', [
+                'failure_origin' => 'gateway_admission',
+                'failure_stage' => 'admission',
+                'request_not_sent' => true,
+                'oauth_failure_stage' => $stage,
+                'oauth_failure_reason' => 'unhandled_exception',
+                'mcp_boundary' => ['http_status' => 500, 'result_kind' => 'http_rejected', 'observation' => 'http_only'],
+                ...OperationDiagnostics::unexpectedExceptionContext($exception),
+            ]);
+
+            $response = $request->expectsJson()
+                ? response()->json(['message' => 'Server Error'], 500)
+                : response('Server Error', 500);
+
+            return $response->header('Cache-Control', 'no-store');
+        }
+
+        return $rejection ?? $next($request);
+    }
+
+    private function authenticate(Request $request, string &$stage): ?Response
+    {
         try {
             $validated = $this->servers->resourceServer()->validateAuthenticatedRequest(
                 $this->bridge->request($request),
@@ -46,7 +80,7 @@ final readonly class RequireMcpAccessToken
                 // League hints may quote malformed token data. Retain the
                 // first known phase and exception class, never JWT contents.
                 $reason = match ($exception->getHint()) {
-                    'Access token could not be verified' => 'bearer_verification_failed',
+                    'Access token could not be verified' => self::verificationReason($exception->getPrevious()),
                     'Access token has been revoked' => 'token_rejected_unclassified',
                     default => 'bearer_invalid',
                 };
@@ -56,6 +90,7 @@ final readonly class RequireMcpAccessToken
             return $this->rejected($request, 401, 'invalid_token');
         }
 
+        $stage = 'resource_binding';
         $clientId = $validated->getAttribute('oauth_client_id');
         $userId = $validated->getAttribute('oauth_user_id');
         $scopes = $validated->getAttribute('oauth_scopes');
@@ -107,7 +142,24 @@ final readonly class RequireMcpAccessToken
         $request->attributes->set('oauth_access_token_id', $tokenId);
         $request->attributes->set('oauth_scopes', $scopes);
 
-        return $next($request);
+        return null;
+    }
+
+    private static function verificationReason(?Throwable $cause): string
+    {
+        // Use the validator's typed constraints, not token claims or parsed
+        // exception messages. More than one failed constraint is ambiguous.
+        if ($cause instanceof RequiredConstraintsViolated && count($cause->violations()) === 1) {
+            $constraint = $cause->violations()[0]->constraint;
+            if ($constraint !== null && is_a($constraint, ValidAt::class, true)) {
+                return 'bearer_time_invalid';
+            }
+            if ($constraint === SignedWith::class) {
+                return 'bearer_signature_invalid';
+            }
+        }
+
+        return 'bearer_verification_failed';
     }
 
     private function rejected(Request $request, int $status, string $error, ?string $reason = null): Response

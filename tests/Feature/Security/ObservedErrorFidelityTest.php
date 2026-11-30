@@ -347,6 +347,27 @@ final class ObservedErrorFidelityTest extends TestCase
         self::assertSame($safe, OperationDiagnostics::safeContext($safe));
     }
 
+    public function test_oauth_callback_credentials_are_masked_without_losing_generic_provider_codes_or_states(): void
+    {
+        $safe = OperationDiagnostics::safeContext([
+            'source_error_message' => 'Callback at https://example.test/oauth/callback?code=FIXTURE_CODE&state=FIXTURE_STATE&status=failed. Provider code=422 state=failed.',
+            'source_error_code' => 'provider-422',
+            'source_error_details' => [
+                'code' => 'invalid_grant', 'state' => 'failed',
+                'oauth_state' => 'FIXTURE_OAUTH_STATE',
+                'authorization_code' => 'FIXTURE_AUTHORIZATION_CODE',
+                'code_verifier' => 'FIXTURE_PKCE',
+                'url' => 'https://example.test/callback?state=FIXTURE_NESTED',
+            ],
+        ]);
+        self::assertStringNotContainsString('FIXTURE_', json_encode($safe, JSON_THROW_ON_ERROR));
+        self::assertStringContainsString('code=[REDACTED]&state=[REDACTED]&status=failed', $safe['source_error_message']);
+        self::assertStringContainsString('Provider code=422 state=failed', $safe['source_error_message']);
+        self::assertSame('invalid_grant', $safe['source_error_details']['code']);
+        self::assertSame('failed', $safe['source_error_details']['state']);
+        self::assertSame($safe, OperationDiagnostics::safeContext($safe));
+    }
+
     public function test_signed_url_credentials_are_redacted_before_explicit_message_truncation(): void
     {
         config()->set('activity.diagnostic_message_max_bytes', 1024);

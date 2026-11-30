@@ -69,7 +69,10 @@ final class ActivityRecorderFailureTest extends TestCase
     {
         Log::spy();
         Schema::drop('activity_events');
-        app(ActivityRecorder::class)->record((string) Str::uuid(), 'target-batch-dispatch', 'failure');
+        app(ActivityRecorder::class)->record((string) Str::uuid(), 'target-batch-dispatch', 'failure', null, 'downstream_rejected', [
+            'source_error_code' => 'fixture-native-failure',
+            'source_error_message' => 'Provider error at /srv/fixture.php token=FIXTURE_SECRET',
+        ]);
 
         Log::shouldHaveReceived('warning')->once()
             ->withArgs(static function (string $message, array $context): bool {
@@ -78,6 +81,9 @@ final class ActivityRecorderFailureTest extends TestCase
                     && str_contains((string) ($context['exception_class'] ?? ''), 'QueryException')
                     && is_string($context['source_error_code'] ?? null)
                     && str_contains((string) ($context['gateway_error_message'] ?? ''), 'activity_events')
+                    && ($context['diagnostic_context']['source_error_code'] ?? null) === 'fixture-native-failure'
+                    && str_contains((string) ($context['diagnostic_context']['source_error_message'] ?? ''), '/srv/fixture.php')
+                    && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'FIXTURE_SECRET')
                     && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'insert into');
             });
     }

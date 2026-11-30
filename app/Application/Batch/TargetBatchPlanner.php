@@ -6,7 +6,6 @@ use App\Application\Access\AccessControl;
 use App\Application\Operations\OperationalSettings;
 use App\Domain\Targets\Target;
 use App\Models\User;
-use InvalidArgumentException;
 
 /** Read-only selection, authorization, exact identity proof and approval token. */
 final readonly class TargetBatchPlanner
@@ -31,19 +30,19 @@ final readonly class TargetBatchPlanner
     ): array {
         $provider = $this->providers->find($capability);
         if ($provider === null || ! $provider->validArguments($arguments)) {
-            throw new InvalidArgumentException('Unsupported Batch capability or invalid bounded arguments.');
+            throw new BatchRequestRejection('invalid_capability_or_arguments', 'Unsupported Batch capability or invalid bounded arguments.');
         }
         if (! in_array($mode, ['concurrent', 'rolling'], true)
             || $parallelism < 1 || $parallelism > $this->settings->batchLimits()['max_parallelism']) {
-            throw new InvalidArgumentException('Invalid Batch execution mode or Owner-configured parallelism.');
+            throw new BatchRequestRejection('invalid_execution_plan', 'Invalid Batch execution mode or Owner-configured parallelism.');
         }
         if ($targetIds === [] || ! array_is_list($targetIds)) {
-            throw new InvalidArgumentException('Batch requires an explicit nonempty Target selection.');
+            throw new BatchRequestRejection('invalid_selection', 'Batch requires an explicit nonempty Target selection.');
         }
         $ids = [];
         foreach ($targetIds as $id) {
             if (! is_string($id) || preg_match('/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D', $id) !== 1) {
-                throw new InvalidArgumentException('Batch Target IDs must be valid exact registered identifiers.');
+                throw new BatchRequestRejection('invalid_selection', 'Batch Target IDs must be valid exact registered identifiers.');
             }
             $ids[$id] = true;
         }
@@ -52,7 +51,7 @@ final readonly class TargetBatchPlanner
         if (! $currentUser instanceof User || ! $this->authority->allows(
             (object) ['actor_user_id' => (int) $user->getKey(), ...$origin], $currentUser,
         )) {
-            throw new InvalidArgumentException('Batch origin or current user authorization is no longer valid.');
+            throw new BatchRequestRejection('origin_unauthorized', 'Batch origin or current user authorization is no longer valid.');
         }
 
         // Chunk to avoid driver parameter ceilings. No in-memory fleet scan or
@@ -145,12 +144,12 @@ final readonly class TargetBatchPlanner
         array $arguments, string $mode, bool $stopOnFailure, int $parallelism,
     ): string {
         if ($targetIds === [] || ! array_is_list($targetIds)) {
-            throw new InvalidArgumentException('Batch requires a nonempty exact Target selection.');
+            throw new BatchRequestRejection('invalid_selection', 'Batch requires a nonempty exact Target selection.');
         }
         $ids = [];
         foreach ($targetIds as $id) {
             if (! is_string($id) || preg_match('/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D', $id) !== 1) {
-                throw new InvalidArgumentException('Batch Target identifiers are invalid.');
+                throw new BatchRequestRejection('invalid_selection', 'Batch Target identifiers are invalid.');
             }
             $ids[$id] = true;
         }

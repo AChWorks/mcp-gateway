@@ -26,7 +26,11 @@ final readonly class GatewayMcpEndpoint
         } catch (Throwable $exception) {
             $observation->failed($request, $exception);
 
-            throw $exception;
+            // This is a failure constructing a response, not proof of
+            // downstream rollback. Avoid framework logging of raw SQL/inputs.
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Server Error'], 500)
+                : response('Server Error', 500);
         }
     }
 
@@ -34,6 +38,7 @@ final readonly class GatewayMcpEndpoint
     {
         $builder = Server::builder()
             ->setEventDispatcher($observation)
+            ->setLogger($observation)
             ->setServerInfo(
                 name: 'mcp-gateway',
                 version: (string) config('app.release_version'),
@@ -61,6 +66,8 @@ final readonly class GatewayMcpEndpoint
 
         $host = parse_url((string) config('oauth.resource'), PHP_URL_HOST);
         if (! is_string($host) || $host === '') {
+            $observation->rejected($request, 503, 'resource_host_misconfigured');
+
             return new Response('Gateway MCP resource host is misconfigured.', 503);
         }
 

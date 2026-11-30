@@ -3,6 +3,7 @@
 namespace Tests\Feature\Batch;
 
 use App\Application\Batch\BatchProviderResolver;
+use App\Application\Batch\BatchWorkerFailure;
 use App\Application\Batch\DeferredBatchAuthority;
 use App\Application\Batch\TargetBatchBinding;
 use App\Application\Batch\TargetBatchCoordinator;
@@ -276,6 +277,53 @@ final class TargetBatchCoreTest extends TestCase
                 self::assertSame('Batch not found or not authorized.', $exception->getMessage());
             }
         }
+    }
+
+    public function test_post_effect_finalize_failure_preserves_attempt_evidence_and_never_replays(): void
+    {
+        if (DB::getDriverName() !== 'sqlite') {
+            $this->markTestSkipped('Isolated SQLite finalize failure fixture.');
+        }
+        $user = $this->owner();
+        $origin = $this->web($user);
+        $targets = $this->targets(1);
+        $id = $this->create($user, $origin, $targets);
+        $this->fake->afterEffect = static function (): void {
+            DB::unprepared("CREATE TEMP TRIGGER reject_batch_finalize BEFORE UPDATE OF result_ciphertext ON target_batch_items BEGIN SELECT RAISE(ABORT, 'fixture-private-finalize-detail'); END");
+        };
+        try {
+            app(TargetBatchWorker::class)->workOnce();
+            self::fail('A failed journal write must halt the worker.');
+        } catch (BatchWorkerFailure $exception) {
+            $ref = $exception->reference;
+            self::assertTrue(Str::isUuid($ref));
+        } finally {
+            DB::unprepared('DROP TRIGGER IF EXISTS reject_batch_finalize');
+        }
+        $row = DB::table('activity_events')->where('correlation_id', $ref)->sole();
+        $context = json_decode((string) $row->diagnostic_context, true, flags: JSON_THROW_ON_ERROR);
+        $child = DB::table('target_batch_items')->where('batch_id', $id)->sole();
+        self::assertSame('dispatching', $child->status);
+        self::assertTrue((bool) $child->effect_admitted);
+        self::assertSame('unknown', $row->outcome);
+        self::assertSame('batch_finalize', $context['failure_stage']);
+        self::assertSame($id, $context['batch_id']);
+        self::assertSame($child->id, $context['batch_child_id']);
+        self::assertSame($child->dispatch_attempt_id, $context['attempt_id']);
+        self::assertTrue($context['effect_unconfirmed']);
+        self::assertFalse($context['retry_safe']);
+        self::assertStringNotContainsString('fixture-private-finalize-detail', (string) $row->diagnostic_context);
+        self::assertSame('outcome_unknown', $this->reconcileExpiredFixture($id, $user, $origin));
+        self::assertSame([$targets[0]->target_id], $this->fake->effects);
+    }
+
+    /** @param array<string,mixed> $origin */
+    private function reconcileExpiredFixture(string $id, User $user, array $origin): string
+    {
+        DB::table('target_batch_items')->where('batch_id', $id)->update(['lease_expires_at' => now()->subMinute()]);
+        self::assertNull(app(TargetBatchWorker::class)->workOnce());
+
+        return app(TargetBatchCoordinator::class)->status($user, $origin, $id)['status'];
     }
 
     public function test_original_request_id_recovers_after_preview_expires_and_target_access_or_binding_changes(): void

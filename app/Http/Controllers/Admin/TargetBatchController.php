@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Application\Batch\BatchRequestBoundary;
 use App\Application\Batch\DeferredBatchAuthority;
 use App\Application\Batch\TargetBatchCoordinator;
 use App\Http\Controllers\Controller;
@@ -9,8 +10,6 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
-use InvalidArgumentException;
-use RuntimeException;
 
 /** Human/Web entrypoint: session + CSRF, never forwarded MCP bearer state. */
 final class TargetBatchController extends Controller
@@ -18,6 +17,7 @@ final class TargetBatchController extends Controller
     public function __construct(
         private readonly TargetBatchCoordinator $batches,
         private readonly DeferredBatchAuthority $authority,
+        private readonly BatchRequestBoundary $boundary,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -27,7 +27,7 @@ final class TargetBatchController extends Controller
             'limit' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
-        return $this->safe(fn (User $user, array $origin): array => $this->batches->list(
+        return $this->safe('target-batches-list', fn (User $user, array $origin): array => $this->batches->list(
             $user, $origin, $input['cursor'] ?? null, (int) ($input['limit'] ?? 20),
         ), $request);
     }
@@ -36,7 +36,7 @@ final class TargetBatchController extends Controller
     {
         $input = $this->planInput($request);
 
-        return $this->safe(fn (User $user, array $origin): array => $this->batches->preview(
+        return $this->safe('target-batch-preview', fn (User $user, array $origin): array => $this->batches->preview(
             $user, $origin, $input['capability'], $input['target_ids'],
             $input['arguments'] ?? [], $input['execution_mode'] ?? 'concurrent',
             (bool) ($input['stop_on_failure'] ?? false), (int) ($input['parallelism'] ?? 1),
@@ -47,7 +47,7 @@ final class TargetBatchController extends Controller
     {
         $input = $this->planInput($request, true);
 
-        return $this->safe(fn (User $user, array $origin): array => $this->batches->create(
+        return $this->safe('target-batch-create', fn (User $user, array $origin): array => $this->batches->create(
             $user, $origin, $input['request_id'], $input['capability'],
             $input['target_ids'], $input['arguments'] ?? [], $input['preview_token'],
             $input['execution_mode'] ?? 'concurrent', (bool) ($input['stop_on_failure'] ?? false),
@@ -62,14 +62,14 @@ final class TargetBatchController extends Controller
             'limit' => ['sometimes', 'integer', 'min:1', 'max:100'],
         ]);
 
-        return $this->safe(fn (User $user, array $origin): array => $this->batches->status(
+        return $this->safe('target-batch-status', fn (User $user, array $origin): array => $this->batches->status(
             $user, $origin, $batch, (int) ($input['offset'] ?? 0), (int) ($input['limit'] ?? 50),
         ), $request);
     }
 
     public function cancel(Request $request, string $batch): JsonResponse
     {
-        return $this->safe(fn (User $user, array $origin): array => $this->batches->cancel(
+        return $this->safe('target-batch-cancel', fn (User $user, array $origin): array => $this->batches->cancel(
             $user, $origin, $batch,
         ), $request);
     }
@@ -94,18 +94,20 @@ final class TargetBatchController extends Controller
     }
 
     /** @param callable(User,array<string,mixed>):array<string,mixed> $operation */
-    private function safe(callable $operation, Request $request): JsonResponse
+    private function safe(string $name, callable $operation, Request $request): JsonResponse
     {
         $user = $request->user();
         abort_unless($user instanceof User, 401);
-        try {
-            $origin = $this->authority->captureWeb($user, $request);
-
-            return response()->json($operation($user, $origin));
-        } catch (InvalidArgumentException|RuntimeException $exception) {
-            return response()->json(['ok' => false, 'error' => [
-                'code' => 'batch_not_admitted', 'message' => $exception->getMessage(),
-            ]], 422);
+        $result = $this->boundary->run($name, fn (): array => $operation($user, $this->authority->captureWeb($user, $request)));
+        $status = match ($result['error']['code'] ?? null) {
+            'batch_not_admitted' => 422,
+            'batch_request_failed', 'batch_request_unconfirmed' => 500,
+            default => 200,
+        };
+        if ($status === 500) {
+            $request->attributes->set('gateway_error_logged', true);
         }
+
+        return response()->json($result, $status);
     }
 }

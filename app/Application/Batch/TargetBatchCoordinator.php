@@ -7,7 +7,6 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -51,7 +50,7 @@ final readonly class TargetBatchCoordinator
         string $mode = 'concurrent', bool $stopOnFailure = false, int $parallelism = 1,
     ): array {
         if (! Str::isUuid($requestId)) {
-            throw new InvalidArgumentException('request_id must be a stable UUID.');
+            throw new BatchRequestRejection('invalid_request_id', 'request_id must be a stable UUID.');
         }
         // First recover the *original* immutable request. A lost response
         // remains recoverable after Preview expiry, ACL or Target drift.
@@ -70,10 +69,10 @@ final readonly class TargetBatchCoordinator
             $user, $origin, $capability, $targetIds, $arguments, $mode, $stopOnFailure, $parallelism,
         );
         if (! $this->planner->tokenValid($previewToken, $preview['fingerprint'])) {
-            throw new InvalidArgumentException('Batch preview expired or exact Target, binding, operation or arguments changed. Preview again.');
+            throw new BatchRequestRejection('preview_invalid_or_stale', 'Batch preview expired or exact Target, binding, operation or arguments changed. Preview again.');
         }
         if ($preview['eligible_count'] === 0) {
-            throw new InvalidArgumentException('No currently authorized, connected Target supports this operation.');
+            throw new BatchRequestRejection('no_eligible_targets', 'No currently authorized, connected Target supports this operation.');
         }
 
         $id = (string) Str::ulid();
@@ -145,7 +144,7 @@ final readonly class TargetBatchCoordinator
     {
         $batch = $this->owned($user, $origin, $id);
         if ($offset < 0 || $limit < 1 || $limit > 100 || ! in_array($view, ['summary', 'items', 'full'], true)) {
-            throw new InvalidArgumentException('Invalid Batch result window or view.');
+            throw new BatchRequestRejection('invalid_result_window', 'Invalid Batch result window or view.');
         }
         if ($view === 'summary') {
             return [...$this->summary($batch), 'view' => 'summary'];
@@ -229,7 +228,7 @@ final readonly class TargetBatchCoordinator
     public function list(User $user, array $origin, ?string $cursor = null, int $limit = 20): array
     {
         if ($limit < 1 || $limit > 100 || ($cursor !== null && ! Str::isUlid($cursor))) {
-            throw new InvalidArgumentException('Invalid Batch history cursor or page size.');
+            throw new BatchRequestRejection('invalid_history_window', 'Invalid Batch history cursor or page size.');
         }
         $query = DB::table('target_batches')
             ->where('actor_user_id', $user->getKey())
@@ -263,7 +262,7 @@ final readonly class TargetBatchCoordinator
     private function recoverExisting(object $batch, User $user, array $origin, string $intent): array
     {
         if (! hash_equals((string) $batch->request_intent_hash, $intent)) {
-            throw new InvalidArgumentException('request_id is already bound to different original Batch input.');
+            throw new BatchRequestRejection('request_intent_mismatch', 'request_id is already bound to different original Batch input.');
         }
 
         // Existing-request recovery is READ-only. The entrypoint has already
@@ -276,7 +275,7 @@ final readonly class TargetBatchCoordinator
         if (! $currentUser instanceof User || ! $this->authority->allows(
             (object) [...$origin, 'actor_user_id' => (int) $user->getKey()], $currentUser,
         )) {
-            throw new InvalidArgumentException('Original Batch is not readable under current User/Client authorization.');
+            throw new BatchRequestRejection('batch_unavailable', 'Original Batch is not readable under current User/Client authorization.');
         }
 
         return $this->summary($batch);
@@ -302,14 +301,14 @@ final readonly class TargetBatchCoordinator
     private function owned(User $user, array $origin, string $id): object
     {
         if (! Str::isUlid($id)) {
-            throw new InvalidArgumentException('Batch not found or not authorized.');
+            throw new BatchRequestRejection('batch_unavailable', 'Batch not found or not authorized.');
         }
         $batch = DB::table('target_batches')->where('id', $id)
             ->where('actor_user_id', $user->getKey())
             ->where('source_channel', $origin['source_channel'])
             ->where('client_identity_hash', $origin['client_identity_hash'])->first();
         if ($batch === null) {
-            throw new InvalidArgumentException('Batch not found or not authorized.');
+            throw new BatchRequestRejection('batch_unavailable', 'Batch not found or not authorized.');
         }
 
         return $batch;

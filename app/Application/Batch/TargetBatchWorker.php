@@ -194,7 +194,13 @@ final readonly class TargetBatchWorker
                         break;
                     }
                     if ($claimed !== null) {
-                        return $this->perform($claimed['batch'], $claimed['item'], $claimed['attempt']);
+                        try {
+                            return $this->perform($claimed['batch'], $claimed['item'], $claimed['attempt']);
+                        } catch (BatchWorkerFailure $exception) {
+                            throw $exception;
+                        } catch (Throwable $exception) {
+                            throw $this->halted($claimed['batch'], $claimed['item'], $claimed['attempt'], 'batch_dispatch', $exception);
+                        }
                     }
                 }
             } while (! $stale && $candidates->count() === 64);
@@ -247,7 +253,7 @@ final readonly class TargetBatchWorker
             } catch (Throwable $exception) {
                 $outcome = ['ok' => false, 'status' => 'outcome_unknown',
                     'error_code' => 'worker_exception_after_claim',
-                    'diagnostics' => ['exception_class' => $exception::class, 'effect_unconfirmed' => true]];
+                    'diagnostics' => [...OperationDiagnostics::unexpectedExceptionContext($exception), 'effect_unconfirmed' => true]];
             }
         } elseif ($gate !== null) {
             $outcome['error_code'] = $gate->denial() ?? ($user === null ? 'authorization_revoked' : 'target_changed');
@@ -264,74 +270,78 @@ final readonly class TargetBatchWorker
         $reference = (string) Str::uuid();
 
         // Commit native result/evidence before any best-effort Activity.
-        $journal = DB::transaction(function () use ($batch, $item, $attempt, $outcome, $reference): array {
-            $current = DB::table('target_batches')->where('id', $batch->id)->lockForUpdate()->first();
-            $child = DB::table('target_batch_items')->where('id', $item->id)->lockForUpdate()->first();
-            $same = $current !== null && $child !== null
-                && hash_equals((string) $child->dispatch_attempt_id, $attempt);
-            $accepted = $same && in_array($child->status, ['dispatching', 'cancel_requested'], true);
-            $neverAdmitted = $same && $child->effect_admitted !== null && ! (bool) $child->effect_admitted;
-            $state = in_array($outcome['status'] ?? null, ['completed', 'failed', 'blocked', 'outcome_unknown'], true)
-                ? $outcome['status'] : 'outcome_unknown';
-            $error = is_string($outcome['error_code'] ?? null) ? $outcome['error_code'] : null;
-            $providerState = $state;
-            if ($neverAdmitted && $state === 'completed') {
-                // A provider reporting success without the mandatory marker
-                // is contradictory evidence, not proof of an unsent request.
-                $state = 'outcome_unknown';
-                $error = 'dispatch_evidence_missing';
-                $outcome['diagnostics'] = [...($outcome['diagnostics'] ?? []), 'effect_unconfirmed' => true];
-                $neverAdmitted = false;
-            }
-            if ($neverAdmitted) {
-                if ($state === 'outcome_unknown' && in_array($error, ['worker_exception_after_claim', 'ssh_execution_unexpected'], true)) {
-                    // No new protected effect was admitted by this attempt.
-                    // Do not erase provider-native recovery/transport evidence.
-                    $state = 'blocked';
-                    $outcome['diagnostics']['effect_unconfirmed'] = false;
+        try {
+            $journal = DB::transaction(function () use ($batch, $item, $attempt, $outcome, $reference): array {
+                $current = DB::table('target_batches')->where('id', $batch->id)->lockForUpdate()->first();
+                $child = DB::table('target_batch_items')->where('id', $item->id)->lockForUpdate()->first();
+                $same = $current !== null && $child !== null
+                    && hash_equals((string) $child->dispatch_attempt_id, $attempt);
+                $accepted = $same && in_array($child->status, ['dispatching', 'cancel_requested'], true);
+                $neverAdmitted = $same && $child->effect_admitted !== null && ! (bool) $child->effect_admitted;
+                $state = in_array($outcome['status'] ?? null, ['completed', 'failed', 'blocked', 'outcome_unknown'], true)
+                    ? $outcome['status'] : 'outcome_unknown';
+                $error = is_string($outcome['error_code'] ?? null) ? $outcome['error_code'] : null;
+                $providerState = $state;
+                if ($neverAdmitted && $state === 'completed') {
+                    // A provider reporting success without the mandatory marker
+                    // is contradictory evidence, not proof of an unsent request.
+                    $state = 'outcome_unknown';
+                    $error = 'dispatch_evidence_missing';
+                    $outcome['diagnostics'] = [...($outcome['diagnostics'] ?? []), 'effect_unconfirmed' => true];
+                    $neverAdmitted = false;
                 }
-                if ($error === 'batch_canceled') {
-                    $state = 'canceled';
-                    $error = null;
-                } elseif (in_array($error, ['dispatch_lease_expired', 'dispatch_attempt_retired', 'authorization_revoked', 'target_changed', 'target_paused', 'target_unavailable'], true)) {
-                    $state = 'blocked';
+                if ($neverAdmitted) {
+                    if ($state === 'outcome_unknown' && in_array($error, ['worker_exception_after_claim', 'ssh_execution_unexpected'], true)) {
+                        // No new protected effect was admitted by this attempt.
+                        // Do not erase provider-native recovery/transport evidence.
+                        $state = 'blocked';
+                        $outcome['diagnostics']['effect_unconfirmed'] = false;
+                    }
+                    if ($error === 'batch_canceled') {
+                        $state = 'canceled';
+                        $error = null;
+                    } elseif (in_array($error, ['dispatch_lease_expired', 'dispatch_attempt_retired', 'authorization_revoked', 'target_changed', 'target_paused', 'target_unavailable'], true)) {
+                        $state = 'blocked';
+                    }
                 }
-            }
-            if ($same && $child->effect_admitted !== null) {
-                $outcome['diagnostics']['batch_effect_admitted'] = (bool) $child->effect_admitted;
-            }
-            $outcome['status'] = $state;
-            $outcome['ok'] = $state === 'completed';
-            $outcome['error_code'] = $error;
-            if ($accepted) {
-                DB::table('target_batch_items')->where('id', $child->id)->update([
-                    'status' => $state, 'error_code' => $error,
-                    'result_ciphertext' => Crypt::encryptString(json_encode($outcome, JSON_THROW_ON_ERROR)),
-                    'diagnostic_reference' => $reference,
-                    'finished_at' => now(), 'updated_at' => now(),
-                ]);
-                $this->journal->aggregate($batch->id);
-            } elseif ($same && $child->late_observation_ciphertext === null) {
-                DB::table('target_batch_items')->where('id', $child->id)->update([
-                    'late_observation_ciphertext' => Crypt::encryptString(json_encode([
-                        'attempt_id' => $attempt, 'observed_at' => now()->toISOString(),
-                        'diagnostic_reference' => $reference, 'observation' => $outcome,
-                    ], JSON_THROW_ON_ERROR)),
-                    'diagnostic_reference' => $child->diagnostic_reference ?? $reference,
-                    'updated_at' => now(),
-                ]);
-            }
-            $authoritative = DB::table('target_batch_items')->where('id', $item->id)->first();
+                if ($same && $child->effect_admitted !== null) {
+                    $outcome['diagnostics']['batch_effect_admitted'] = (bool) $child->effect_admitted;
+                }
+                $outcome['status'] = $state;
+                $outcome['ok'] = $state === 'completed';
+                $outcome['error_code'] = $error;
+                if ($accepted) {
+                    DB::table('target_batch_items')->where('id', $child->id)->update([
+                        'status' => $state, 'error_code' => $error,
+                        'result_ciphertext' => Crypt::encryptString(json_encode($outcome, JSON_THROW_ON_ERROR)),
+                        'diagnostic_reference' => $reference,
+                        'finished_at' => now(), 'updated_at' => now(),
+                    ]);
+                    $this->journal->aggregate($batch->id);
+                } elseif ($same && $child->late_observation_ciphertext === null) {
+                    DB::table('target_batch_items')->where('id', $child->id)->update([
+                        'late_observation_ciphertext' => Crypt::encryptString(json_encode([
+                            'attempt_id' => $attempt, 'observed_at' => now()->toISOString(),
+                            'diagnostic_reference' => $reference, 'observation' => $outcome,
+                        ], JSON_THROW_ON_ERROR)),
+                        'diagnostic_reference' => $child->diagnostic_reference ?? $reference,
+                        'updated_at' => now(),
+                    ]);
+                }
+                $authoritative = DB::table('target_batch_items')->where('id', $item->id)->first();
 
-            return [
-                'accepted' => $accepted, 'never_admitted' => $neverAdmitted,
-                'provider_status' => $providerState, 'diagnostics' => $outcome['diagnostics'] ?? [],
-                'status' => $authoritative === null ? 'outcome_unknown' : $authoritative->status,
-                'error_code' => $authoritative === null
-                    ? 'batch_journal_unavailable' : $authoritative->error_code,
-                'diagnostic_reference' => $authoritative?->diagnostic_reference,
-            ];
-        }, 3);
+                return [
+                    'accepted' => $accepted, 'never_admitted' => $neverAdmitted,
+                    'provider_status' => $providerState, 'diagnostics' => $outcome['diagnostics'] ?? [],
+                    'status' => $authoritative === null ? 'outcome_unknown' : $authoritative->status,
+                    'error_code' => $authoritative === null
+                        ? 'batch_journal_unavailable' : $authoritative->error_code,
+                    'diagnostic_reference' => $authoritative?->diagnostic_reference,
+                ];
+            }, 3);
+        } catch (Throwable $exception) {
+            throw $this->halted($batch, $item, $attempt, 'batch_finalize', $exception);
+        }
 
         $accepted = $journal['accepted'];
         $actualState = $journal['status'];
@@ -391,5 +401,36 @@ final readonly class TargetBatchWorker
             'status' => $actualState, 'error_code' => $actualError,
             'diagnostic_reference' => $journal['diagnostic_reference'] ?? $reference,
         ];
+    }
+
+    private function halted(object $batch, object $item, string $attempt, string $stage, Throwable $cause): BatchWorkerFailure
+    {
+        $reference = (string) Str::uuid();
+        $details = [
+            ...OperationDiagnostics::unexpectedExceptionContext($cause),
+            'batch_id' => $batch->id,
+            'batch_child_id' => $item->id,
+            'attempt_id' => $attempt,
+            'failure_origin' => 'gateway_runtime',
+            'failure_stage' => $stage,
+            'retry_safe' => false,
+            'effect_unconfirmed' => true,
+        ];
+        // Resolve the exact persisted Target if available, never a reused
+        // public slug. A failed DB may prevent both lookup and Activity;
+        // the fallback operational log still carries the attempt identity.
+        try {
+            $target = Target::query()->find($item->target_record_id);
+            if (! $target instanceof Target) {
+                OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, $details, $reference);
+            } else {
+                $this->activity->record($reference, 'target-batch-worker', 'unknown', $target,
+                    'batch_worker_halted', $details, ActivityAttribution::fromBatch($batch));
+            }
+        } catch (Throwable) {
+            OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, $details, $reference);
+        }
+
+        return new BatchWorkerFailure($reference, $cause);
     }
 }

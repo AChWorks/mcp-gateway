@@ -19,6 +19,10 @@ use Throwable;
  */
 final class OperationDiagnostics
 {
+    /** Known method labels for bounded observations, not a dispatch allowlist. */
+    public const MCP_METHODS = ['initialize', 'server/discover', 'tools/list', 'tools/call', 'ping',
+        'resources/list', 'resources/read', 'prompts/list', 'prompts/get', 'server/listen'];
+
     /**
      * Best-effort report. Reporting must not change a remote operation outcome.
      *
@@ -50,6 +54,32 @@ final class OperationDiagnostics
     }
 
     /**
+     * Unknown exceptions may include arbitrary inputs/SQL bindings in their
+     * messages. Preserve native type and numeric/SQLSTATE codes, explicitly
+     * marking the omitted text. Known domain/provider errors use their own
+     * observed, selectively redacted evidence instead.
+     *
+     * @return array<string,mixed>
+     */
+    public static function unexpectedExceptionContext(Throwable $exception): array
+    {
+        $details = ['exception_class' => $exception::class, 'exception_message_omitted' => true];
+        $cause = $exception->getPrevious();
+        if ($cause !== null) {
+            $details['cause_exception_class'] = $cause::class;
+        }
+        $code = $exception->getCode();
+        if (is_int($code) || (is_string($code) && preg_match('/^[A-Z0-9]{5}$/D', $code) === 1)) {
+            $details['source_error_code'] = $code;
+        }
+        if ($cause instanceof \PDOException && is_int($cause->errorInfo[1] ?? null)) {
+            $details['driver_error_code'] = $cause->errorInfo[1];
+        }
+
+        return $details;
+    }
+
+    /**
      * Canonical redacted diagnostic context shared by Activity, MCP, Admin and logs.
      * Keep source messages/codes as received, marking configured truncation.
      * The same selective redaction applies on both storage and retrieval.
@@ -65,7 +95,7 @@ final class OperationDiagnostics
         }
         $origin = $details['failure_origin'] ?? null;
         if (is_string($origin) && in_array($origin, [
-            'gateway_admission', 'gateway_transport', 'gateway_response',
+            'gateway_admission', 'gateway_transport', 'gateway_response', 'gateway_runtime',
             'downstream_http', 'downstream_mcp', 'unknown',
         ], true)) {
             $safe['failure_origin'] = $origin;
@@ -101,7 +131,7 @@ final class OperationDiagnostics
             'verified_header_mismatch', 'assertion_claims_invalid', 'assertion_lifetime_invalid',
             'assertion_audience_invalid', 'assertion_replayed', 'metadata_temporarily_unavailable',
             'unexpected_authentication_failure', 'unhandled_exception',
-            'bearer_invalid', 'bearer_verification_failed', 'token_rejected_unclassified',
+            'bearer_invalid', 'bearer_verification_failed', 'bearer_time_invalid', 'bearer_signature_invalid', 'token_rejected_unclassified',
             'token_record_unavailable', 'token_revoked', 'consent_revoked',
             'user_access_disabled', 'user_ai_access_disabled', 'token_user_mismatch',
             'token_client_mismatch', 'token_profile_unavailable', 'token_profile_mismatch',
@@ -312,7 +342,9 @@ final class OperationDiagnostics
         if (is_array($boundary)) {
             $fields = [];
             foreach ([
-                'method' => ['initialize', 'server/discover', 'tools/list', 'tools/call', 'ping', 'resources/list', 'resources/read', 'prompts/list', 'prompts/get', 'session_delete', 'other', 'unknown'],
+                'method' => [...self::MCP_METHODS, 'session_delete', 'other', 'unknown'],
+                'requested_method' => [...self::MCP_METHODS, 'other'],
+                'reason' => ['resource_host_misconfigured'],
                 'result_kind' => ['inventory', 'initialized', 'discovered', 'jsonrpc_error', 'tool_error', 'http_rejected', 'http_only', 'server_exception'],
                 'observation' => ['sdk_response', 'wire_envelope', 'http_only', 'server_exception'],
             ] as $key => $values) {
@@ -342,10 +374,6 @@ final class OperationDiagnostics
                 if (is_bool($boundary[$key] ?? null)) {
                     $fields[$key] = $boundary[$key];
                 }
-            }
-            $exception = $boundary['exception_class'] ?? null;
-            if (is_string($exception) && strlen($exception) <= 256 && ctype_alnum(str_replace(['\\', '_'], '', $exception))) {
-                $fields['exception_class'] = $exception;
             }
             if ($fields !== []) {
                 $safe['mcp_boundary'] = $fields;
@@ -395,10 +423,18 @@ final class OperationDiagnostics
             }
         }
 
-        $exceptionClass = $details['exception_class'] ?? null;
-        if (is_string($exceptionClass) && strlen($exceptionClass) <= 256
-            && ctype_alnum(str_replace(['\\', '_'], '', $exceptionClass))) {
-            $safe['exception_class'] = $exceptionClass;
+        foreach (['exception_class', 'cause_exception_class'] as $field) {
+            $exceptionClass = $details[$field] ?? null;
+            if (is_string($exceptionClass) && strlen($exceptionClass) <= 256
+                && ctype_alnum(str_replace(['\\', '_'], '', $exceptionClass))) {
+                $safe[$field] = $exceptionClass;
+            }
+        }
+        if (is_bool($details['exception_message_omitted'] ?? null)) {
+            $safe['exception_message_omitted'] = $details['exception_message_omitted'];
+        }
+        if (is_int($details['driver_error_code'] ?? null)) {
+            $safe['driver_error_code'] = $details['driver_error_code'];
         }
 
         if (array_key_exists('source_error_details', $details)) {
