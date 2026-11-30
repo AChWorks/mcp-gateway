@@ -12,7 +12,7 @@ use Throwable;
 final class OutboundMcpFailure extends RuntimeException
 {
     /**
-     * @param  array<string, bool|int|string>  $details  Bounded nonsecret evidence only.
+     * @param  array<string, mixed>  $details  Bounded nonsecret evidence only.
      */
     public function __construct(
         public readonly string $reason,

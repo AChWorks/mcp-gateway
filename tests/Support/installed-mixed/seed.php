@@ -258,12 +258,35 @@ if ($mode === 'init') {
     $state = $read();
     $target = Target::query()->where('target_id', $state['wp_target'])->firstOrFail();
     $owner = User::query()->findOrFail($state['owner_id']);
-    $result = app(WordpressTargetOperations::class)->read($owner, $target->target_id, 'wp-ai-bridge/bridge-info');
-    if (! $result['ok']) {
-        fwrite(STDERR, 'Real downstream diagnostic: '.json_encode($result['error'], JSON_THROW_ON_ERROR)."\n");
-        exit(3);
+    installedMixedFixtureRoot($stateFile);
+    $operations = app(WordpressTargetOperations::class);
+    $modern = getenv('MIXED_MCP_ADAPTER_VERSION') !== '0.6.1';
+    $evidence = [];
+    foreach (['cold_read', 'warm_read', 'warm_execute'] as $phase) {
+        $readOnly = $phase !== 'warm_execute';
+        $name = $readOnly ? 'wordpress-abilities-read' : 'wordpress-ability-execute';
+        $before = DB::table('activity_events')->where('operation', $name)->where('target_id', $target->target_id)->pluck('id')->all();
+        $result = $readOnly
+            ? $operations->read($owner, $target->target_id, 'wp-ai-bridge/bridge-info')
+            : $operations->execute($owner, $target->target_id, 'wp-ai-bridge/bridge-info', []);
+        if (! $result['ok']) {
+            throw new RuntimeException('Real downstream diagnostic: '.json_encode($result['error'], JSON_THROW_ON_ERROR));
+        }
+        $event = DB::table('activity_events')->where('operation', $name)->where('target_id', $target->target_id)
+            ->whereNotIn('id', $before)->sole();
+        $details = json_decode((string) $event->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
+        $calls = $details['timing']['outbound_calls'] ?? null;
+        $expected = $modern ? ($readOnly ? 1 : 2) : ($readOnly ? 4 : 5);
+        if ($phase === 'cold_read') {
+            // A cold observation costs one extra server/discover request.
+            $expected++;
+        }
+        if ($calls !== $expected) {
+            throw new RuntimeException('Installed protocol traffic did not match '.$phase.': '.json_encode($calls, JSON_THROW_ON_ERROR));
+        }
+        $evidence[$phase] = ['expected_outbound_calls' => $expected, 'timing' => $details['timing']];
     }
-    echo 'Real downstream catalog probe: '.json_encode(['item_count' => count($result['catalog']['items'] ?? [])], JSON_THROW_ON_ERROR)."\n";
+    echo json_encode(['adapter' => getenv('MIXED_MCP_ADAPTER_VERSION'), 'operations' => $evidence], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
 } elseif ($mode === 'report') {
     $state = $read();
     $summary = [

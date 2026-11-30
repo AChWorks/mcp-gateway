@@ -43,6 +43,10 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
 
     private bool $pauseDuringCatalog = false;
 
+    private bool $modernPeer = false;
+
+    private bool $rejectModernCall = false;
+
     private ?string $rebindDuring = null;
 
     private ?string $chatFilePayload = null;
@@ -111,7 +115,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         self::assertNotNull($stored);
         $diagnostics = json_decode((string) $stored->diagnostic_context, true, 16, JSON_THROW_ON_ERROR);
         $timing = $diagnostics['timing'];
-        self::assertSame(4, $timing['outbound_calls']);
+        self::assertSame(6, $timing['outbound_calls']);
         self::assertSame(0, $timing['curl_observed_calls'], 'Fake HTTP must not invent cURL handshake timings.');
         foreach (['total_ms', 'target_lookup_ms', 'authorization_ms', 'credential_ms',
             'mcp_initialize_ms', 'mcp_classification_ms', 'mcp_execute_ms',
@@ -170,7 +174,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         self::assertNotNull($stored);
         self::assertSame('target_paused', $stored->error_code);
         $diagnostics = json_decode((string) $stored->diagnostic_context, true, 16, JSON_THROW_ON_ERROR);
-        self::assertSame(3, $diagnostics['timing']['outbound_calls']);
+        self::assertSame(5, $diagnostics['timing']['outbound_calls']);
         self::assertArrayHasKey('mcp_classification_ms', $diagnostics['timing']);
         self::assertArrayHasKey('mcp_close_ms', $diagnostics['timing']);
         self::assertArrayNotHasKey('mcp_execute_ms', $diagnostics['timing']);
@@ -237,7 +241,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
             $result = app(WordpressTargetMcpToolHandlers::class)->execute($owner, $phase, 'demo/read', []);
             self::assertFalse($result['ok']);
             self::assertSame('target_changed', $result['error']['code']);
-            self::assertSame($phase === 'initialize' ? ['initialize'] : ['initialize', 'tools/call'],
+            self::assertSame($phase === 'initialize' ? ['server/discover', 'initialize'] : ['server/discover', 'initialize', 'notifications/initialized', 'tools/call'],
                 array_column($this->sessionTraffic, 'method'));
             self::assertSame($phase === 'initialize' ? [] : ['wp-ai-bridge/abilities-read'],
                 array_column($this->downstream, 'ability'));
@@ -267,13 +271,45 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         $result = app(WordpressTargetMcpToolHandlers::class)->execute($owner, 'alpha', 'demo/read', []);
         self::assertTrue($result['ok']);
         self::assertSame(
-            ['initialize', 'tools/call', 'tools/call', 'DELETE'],
+            ['server/discover', 'initialize', 'notifications/initialized', 'tools/call', 'tools/call', 'DELETE'],
             array_column($this->sessionTraffic, 'method'),
         );
-        self::assertSame(['', 'test-session', 'test-session', 'test-session'],
+        self::assertSame(['', '', 'test-session', 'test-session', 'test-session', 'test-session'],
             array_column($this->sessionTraffic, 'session'));
         self::assertSame(['wp-ai-bridge/abilities-read', 'demo/read'],
             array_slice(array_column($this->downstream, 'ability'), -2));
+    }
+
+    public function test_modern_wordpress_negotiates_once_then_uses_only_fresh_classification_and_invocation(): void
+    {
+        $this->modernPeer = true;
+        $owner = $this->user('owner');
+        $this->pair('alpha');
+        $this->sessionTraffic = [];
+        $handlers = app(WordpressTargetMcpToolHandlers::class);
+
+        self::assertTrue($handlers->execute($owner, 'alpha', 'demo/read', [])['ok']);
+        self::assertSame(['server/discover', 'tools/call', 'tools/call'], array_column($this->sessionTraffic, 'method'));
+        self::assertSame(['', '', ''], array_column($this->sessionTraffic, 'session'));
+
+        $this->sessionTraffic = [];
+        self::assertTrue($handlers->execute($owner, 'alpha', 'demo/read', [])['ok']);
+        self::assertSame(['tools/call', 'tools/call'], array_column($this->sessionTraffic, 'method'));
+
+        // A remote protocol failure after dispatch is not permission to
+        // re-negotiate and replay an effect. A subsequent independently
+        // authorized request can negotiate again.
+        $this->sessionTraffic = [];
+        $this->rejectModernCall = true;
+        $result = $handlers->execute($owner, 'alpha', 'demo/write', []);
+        self::assertFalse($result['ok']);
+        self::assertSame('outcome_unknown', $result['error']['code']);
+        self::assertSame(['tools/call', 'tools/call'], array_column($this->sessionTraffic, 'method'));
+
+        $this->sessionTraffic = [];
+        $this->rejectModernCall = false;
+        self::assertTrue($handlers->execute($owner, 'alpha', 'demo/read', [])['ok']);
+        self::assertSame(['server/discover', 'tools/call', 'tools/call'], array_column($this->sessionTraffic, 'method'));
     }
 
     public function test_selected_group_execution_has_bounded_membership_queries_and_keeps_denials(): void
@@ -293,9 +329,10 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         $membershipQueries = array_filter($queries, static fn (string $sql): bool => str_contains($sql, 'target_group_users'));
         // One membership query for initial Target reachability, one for
         // request-entry permissions and one per new downstream dispatch
-        // (Initialize, Classification, Execute). No membership query per
+        // (Discovery, Initialize, Initialized notification, Classification, Execute).
+        // No membership query per
         // permission and no additional actor grant is required for cleanup.
-        self::assertCount(5, $membershipQueries,
+        self::assertCount(7, $membershipQueries,
             'Membership lookup must remain bounded across entry and fresh dispatch authorization.');
 
         DB::table('target_group_permission_denials')->insert([
@@ -509,6 +546,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
                     'id' => $payload['id'],
                     'result' => [
                         'isError' => false,
+                        'content' => [],
                         'structuredContent' => [
                             'success' => true,
                             'data' => ['items' => [[
@@ -1335,6 +1373,29 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         }
         if ($path === '/wp-json/wp-ai-bridge/v1/mcp' && $request->method() === 'POST') {
             $payload = $request->data();
+            if (($payload['method'] ?? null) === 'server/discover') {
+                if ($this->modernPeer) {
+                    self::assertTrue($request->hasHeader('Mcp-Method', 'server/discover'));
+                    self::assertTrue($request->hasHeader('MCP-Protocol-Version', '2026-07-28'));
+
+                    return Http::response([
+                        'jsonrpc' => '2.0', 'id' => $payload['id'],
+                        'result' => [
+                            'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0,
+                            'supportedVersions' => ['2026-07-28', '2025-11-25'],
+                            'capabilities' => ['tools' => (object) []],
+                        ],
+                    ], 200, ['Content-Type' => 'application/json']);
+                }
+
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $payload['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($payload['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($payload['method'] ?? null) === 'initialize') {
                 $this->rebindFixture('initialize', $host);
 
@@ -1346,6 +1407,18 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
             }
             if (($payload['method'] ?? null) === 'tools/call') {
                 $ability = (string) ($payload['params']['arguments']['ability_name'] ?? '');
+                if ($this->modernPeer) {
+                    self::assertTrue($request->hasHeader('Mcp-Method', 'tools/call'));
+                    self::assertTrue($request->hasHeader('Mcp-Name', 'mcp-adapter-execute-ability'));
+                    self::assertFalse($request->hasHeader('Mcp-Session-Id'));
+                    if ($this->rejectModernCall && $ability === 'demo/write') {
+                        return Http::response([
+                            'jsonrpc' => '2.0', 'id' => $payload['id'],
+                            'error' => ['code' => -32600, 'message' => 'Endpoint changed after dispatch.'],
+                        ], 500, ['Content-Type' => 'application/json']);
+                    }
+                }
+
                 $this->downstream[] = [
                     'host' => $host,
                     'ability' => $ability,
@@ -1407,7 +1480,9 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
                     'jsonrpc' => '2.0',
                     'id' => $payload['id'] ?? 2,
                     'result' => [
+                        ...($this->modernPeer ? ['resultType' => 'complete'] : []),
                         'isError' => false,
+                        'content' => [],
                         'structuredContent' => ['success' => true, 'data' => $data],
                     ],
                 ], 200);

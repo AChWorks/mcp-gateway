@@ -5,6 +5,7 @@ declare(strict_types=1);
 use GuzzleHttp\Client as Http;
 use Mcp\Client;
 use Mcp\Client\Transport\HttpTransport;
+use Mcp\Schema\Enum\ProtocolVersion;
 
 /**
  * Independent SDK measurements through the registered native Relay, with
@@ -25,7 +26,8 @@ function qualifyInstalledRelay(
     $relaySsh = $state['relay_ssh_target'];
     $wp = $state['wp_target'];
     $check($relaySsh === 'mixed-relay-ssh' && $wp === 'mixed-wp', 'Unexpected disposable Relay Targets.');
-    $direct = Client::builder()->setClientInfo('installed-relay-direct-control', '1')
+    $direct = Client::builder()->setProtocolVersion(getenv('MIXED_MCP_ADAPTER_VERSION') === '0.6.1' ? ProtocolVersion::V2025_11_25 : ProtocolVersion::V2026_07_28)
+        ->setClientInfo('installed-relay-direct-control', '1')
         ->setInitTimeout(8)->setRequestTimeout(30)->setMaxRetries(0)->build();
     $wpInput = str_repeat('x', $phase === 'online' ? 1000000 : 64);
     $expected = ['bytes' => strlen($wpInput), 'sha256' => hash('sha256', $wpInput), 'principal_id' => 1];

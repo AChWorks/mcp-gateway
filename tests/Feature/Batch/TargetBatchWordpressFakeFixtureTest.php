@@ -353,6 +353,15 @@ final class TargetBatchWordpressFakeFixtureTest extends TestCase
         }
         if ($path === '/wp-json/wp-ai-bridge/v1/mcp' && $request->method() === 'POST') {
             $data = $request->data();
+            if (($data['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $data['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($data['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($data['method'] ?? null) === 'initialize') {
                 if ($this->expireOnInitialize !== null) {
                     DB::table('target_batch_items')->where('batch_id', $this->expireOnInitialize)
@@ -393,6 +402,7 @@ final class TargetBatchWordpressFakeFixtureTest extends TestCase
 
                 return Http::response(['jsonrpc' => '2.0', 'id' => $data['id'] ?? 2,
                     'result' => ['isError' => false,
+                        'content' => [],
                         'structuredContent' => ['success' => true, 'data' => $result]],
                 ], 200);
             }

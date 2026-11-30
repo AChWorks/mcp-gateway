@@ -4328,10 +4328,19 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             if ($this->rejectProtectedCatalogProbe) {
                 return Http::response(['error' => 'invalid_token'], 401);
             }
+            if (($rpc['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $rpc['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($rpc['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($rpc['method'] ?? null) === 'initialize') {
                 return Http::response([
                     'jsonrpc' => '2.0', 'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => []],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
                 ], 200, ['Mcp-Session-Id' => 'verified-test-session']);
             }
             if (($rpc['method'] ?? null) === 'tools/call'
@@ -4342,7 +4351,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
                 return Http::response([
                     'jsonrpc' => '2.0', 'id' => 2,
-                    'result' => ['structuredContent' => ['success' => true,
+                    'result' => ['content' => [], 'structuredContent' => ['success' => true,
                         'data' => ['items' => [['name' => 'wp-ai-bridge/test']]]]],
                 ], 200);
             }

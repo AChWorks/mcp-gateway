@@ -781,11 +781,20 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             }
 
             $payload = $request->data();
+            if (($payload['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $payload['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($payload['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($payload['method'] ?? null) === 'initialize') {
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25'],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 
@@ -1009,11 +1018,20 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             }
 
             $payload = $request->data();
+            if (($payload['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $payload['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($payload['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($payload['method'] ?? null) === 'initialize') {
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25'],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 
@@ -1084,11 +1102,20 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             }
 
             $payload = $request->data();
+            if (($payload['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $payload['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($payload['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($payload['method'] ?? null) === 'initialize') {
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25'],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 
@@ -1221,6 +1248,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
                     'id' => $payload['id'] ?? null,
                     'result' => [
                         'isError' => false,
+                        'content' => [],
                         'structuredContent' => [
                             'success' => true,
                             'data' => ['large_read' => str_repeat('x', 2048)],
@@ -1968,6 +1996,15 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         }
 
         $payload = $request->data();
+        if (($payload['method'] ?? null) === 'server/discover') {
+            return Http::response([
+                'jsonrpc' => '2.0', 'id' => $payload['id'],
+                'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+            ], 400, ['Content-Type' => 'application/json']);
+        }
+        if (($payload['method'] ?? null) === 'notifications/initialized') {
+            return Http::response('', 202);
+        }
         if (($payload['method'] ?? null) === 'initialize') {
             // Real WordPress MCP Adapter validates the required empty object, not [].
             $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);

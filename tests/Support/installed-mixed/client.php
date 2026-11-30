@@ -5,6 +5,7 @@ use GuzzleHttp\Client as Http;
 use GuzzleHttp\TransferStats;
 use Mcp\Client;
 use Mcp\Client\Transport\HttpTransport;
+use Mcp\Schema\Enum\ProtocolVersion;
 
 $root = (string) getenv('MIXED_ROOT');
 require $root.'/gateway/vendor/autoload.php';
@@ -90,6 +91,11 @@ if (($argv[1] ?? '') === 'wp-oauth') {
     }
     $check(in_array($mode, ['direct', 'routed'], true), 'Unsupported disposable OAuth SDK probe.');
     $direct = $mode === 'direct';
+    if ($direct && getenv('MIXED_MCP_ADAPTER_VERSION') === '0.6.1') {
+        $client = Client::builder()->setProtocolVersion(ProtocolVersion::V2025_11_25)
+            ->setClientInfo('installed-oauth-legacy-bridge', '1.0')
+            ->setInitTimeout(8)->setRequestTimeout(30)->setMaxRetries(0)->build();
+    }
     $ability = 'gateway-mixed-test/digest-read';
     $input = ['payload' => 'idle-credential-probe'];
     try {
@@ -220,7 +226,8 @@ try {
     ];
     // Compare native Adapter and Gateway responses using the SAME ephemeral
     // WordPress OAuth grant (not a different WordPress account or ChatGPT).
-    $direct = Client::builder()->setClientInfo('installed-mixed-direct-bridge', '1.0')
+    $direct = Client::builder()->setProtocolVersion(getenv('MIXED_MCP_ADAPTER_VERSION') === '0.6.1' ? ProtocolVersion::V2025_11_25 : ProtocolVersion::V2026_07_28)
+        ->setClientInfo('installed-mixed-direct-bridge', '1.0')
         ->setInitTimeout(8)->setRequestTimeout(30)->setMaxRetries(0)->build();
     try {
         $direct->connect(new HttpTransport(

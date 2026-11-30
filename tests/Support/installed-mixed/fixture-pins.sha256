@@ -9,3 +9,7 @@
 ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c  wp-cli-2.12.0.phar
 f83cbf3d3f45f334db10eb39cebed9351d748e04ebd161d46f9f6f5d91377f2c  wp-ai-bridge-0.7.4.zip
 9168c18dbd018428ff14ee28e7018aa0399d4b8819b7c98b406f6610731c3a79  mcp-adapter-0.7.0.zip
+
+# Official GitHub release asset digests for the verified older and current protocol lanes.
+1c3cd47c32e99b4e7d8690a44a7890256e92a8b96f61776cbe1894e5483cf676  mcp-adapter-0.6.1.zip
+baab734f26bd347a87947d141bb0728a8594ab7f17af03d2ae2e95e31d828b5b  mcp-adapter-0.7.2.zip

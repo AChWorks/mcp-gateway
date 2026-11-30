@@ -228,11 +228,20 @@ final class IntegratedSafeguardsTest extends TestCase
             }
 
             $payload = $request->data();
+            if (($payload['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $payload['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($payload['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($payload['method'] ?? null) === 'initialize') {
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25'],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 
@@ -297,6 +306,15 @@ final class IntegratedSafeguardsTest extends TestCase
 
             $siteId = (string) strtok($host, '.');
             $payload = $request->data();
+            if (($payload['method'] ?? null) === 'server/discover') {
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $payload['id'],
+                    'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+                ], 400, ['Content-Type' => 'application/json']);
+            }
+            if (($payload['method'] ?? null) === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
             if (($payload['method'] ?? null) === 'initialize') {
                 if ($siteId === 'alpha' && ! $triggered) {
                     $triggered = true;
@@ -308,7 +326,7 @@ final class IntegratedSafeguardsTest extends TestCase
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25'],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
                 ], 200, ['Mcp-Session-Id' => 'session-'.$siteId]);
             }
 
@@ -317,6 +335,7 @@ final class IntegratedSafeguardsTest extends TestCase
                 'id' => $payload['id'] ?? null,
                 'result' => [
                     'isError' => false,
+                    'content' => [],
                     'structuredContent' => ['success' => true, 'data' => ['site' => $siteId]],
                 ],
             ], 200);

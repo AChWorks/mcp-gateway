@@ -4,6 +4,7 @@ namespace App\Infrastructure\Mcp;
 
 use App\Application\Targets\TargetOperationGate;
 use App\Domain\Targets\Target;
+use Closure;
 use InvalidArgumentException;
 use LogicException;
 
@@ -15,14 +16,18 @@ use LogicException;
  */
 final readonly class BoundMcpTarget
 {
+    /** @param Closure():void $admit */
     private function __construct(
         public string $recordId,
         public string $connectorType,
         public string $resourceUrl,
         private string $accessToken,
+        private Closure $admit,
+        private int $transportRevision,
     ) {}
 
-    public static function forRegisteredTarget(Target $target, string $resourceUrl, string $accessToken): self
+    /** @param Closure():void $admit Current owning-connector grant check. */
+    public static function forRegisteredTarget(Target $target, string $resourceUrl, string $accessToken, Closure $admit): self
     {
         if (! $target->exists || ! is_string($target->getKey()) || $target->getKey() === '') {
             throw new InvalidArgumentException('A persisted Gateway Target is required for downstream MCP.');
@@ -44,6 +49,8 @@ final readonly class BoundMcpTarget
             (string) $target->connector_type,
             $resourceUrl,
             $accessToken,
+            $admit,
+            (int) $target->transport_revision,
         );
     }
 
@@ -61,13 +68,19 @@ final readonly class BoundMcpTarget
         // object or a paused/deleted/disconnected Target is not an admission.
         if (! Target::query()->whereKey($this->recordId)
             ->where('connector_type', $this->connectorType)
-            ->where('connection_state', 'connected')->exists()
+            ->where('connection_state', 'connected')
+            ->where('transport_revision', $this->transportRevision)->exists()
             || TargetOperationGate::isPaused($target)) {
             throw new OutboundMcpFailure(
                 'target_unavailable', 'not_executed', 'admission',
                 'The bound Gateway Target is not connected or is paused.',
             );
         }
+    }
+
+    public function assertCurrentGrant(): void
+    {
+        ($this->admit)();
     }
 
     public function authorizationHeader(): string

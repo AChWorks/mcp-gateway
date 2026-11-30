@@ -691,6 +691,15 @@ final class MixedTargetAuthenticatedAcceptanceTest extends TestCase
             return Http::response('', 200);
         }
         $payload = $request->data();
+        if (($payload['method'] ?? null) === 'server/discover') {
+            return Http::response([
+                'jsonrpc' => '2.0', 'id' => $payload['id'],
+                'error' => ['code' => -32600, 'message' => 'Invalid Request: Missing Mcp-Session-Id header'],
+            ], 400, ['Content-Type' => 'application/json']);
+        }
+        if (($payload['method'] ?? null) === 'notifications/initialized') {
+            return Http::response('', 202);
+        }
         if (($payload['method'] ?? null) === 'initialize') {
             return Http::response([
                 'jsonrpc' => '2.0', 'id' => $payload['id'] ?? 1,
@@ -736,6 +745,7 @@ final class MixedTargetAuthenticatedAcceptanceTest extends TestCase
             'id' => $payload['id'] ?? 2,
             'result' => [
                 'isError' => false,
+                'content' => [],
                 'structuredContent' => ['success' => true, 'data' => $data],
             ],
         ], 200);
