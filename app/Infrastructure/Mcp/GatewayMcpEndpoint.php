@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\Mcp;
 
+use App\Infrastructure\Activity\ActivityRecorder;
 use Illuminate\Http\Request;
 use Mcp\Server;
 use Mcp\Server\Session\FileSessionStore;
@@ -11,13 +12,33 @@ use Mcp\Server\Transport\StreamableHttpTransport;
 use Symfony\Bridge\PsrHttpMessage\Factory\HttpFoundationFactory;
 use Symfony\Bridge\PsrHttpMessage\Factory\PsrHttpFactory;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 /** Transport and verified session boundary; tool registration is delegated. */
 final readonly class GatewayMcpEndpoint
 {
     public function handle(Request $request): Response
     {
+        $observation = new McpProtocolObservation(app(ActivityRecorder::class));
+
+        try {
+            return $this->serve($request, $observation);
+        } catch (Throwable $exception) {
+            $observation->failed($request, $exception);
+
+            // This is a failure constructing a response, not proof of
+            // downstream rollback. Avoid framework logging of raw SQL/inputs.
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Server Error'], 500)
+                : response('Server Error', 500);
+        }
+    }
+
+    private function serve(Request $request, McpProtocolObservation $observation): Response
+    {
         $builder = Server::builder()
+            ->setEventDispatcher($observation)
+            ->setLogger($observation)
             ->setServerInfo(
                 name: 'mcp-gateway',
                 version: (string) config('app.release_version'),
@@ -45,6 +66,8 @@ final readonly class GatewayMcpEndpoint
 
         $host = parse_url((string) config('oauth.resource'), PHP_URL_HOST);
         if (! is_string($host) || $host === '') {
+            $observation->rejected($request, 503, 'resource_host_misconfigured');
+
             return new Response('Gateway MCP resource host is misconfigured.', 503);
         }
 
@@ -58,7 +81,9 @@ final readonly class GatewayMcpEndpoint
             maxBodyBytes: max(1024, (int) config('oauth.mcp.max_body_bytes')),
         );
         $psrResponse = $server->run($transport);
+        $response = (new HttpFoundationFactory)->createResponse($psrResponse, true);
+        $observation->finish($request, $psrResponse);
 
-        return (new HttpFoundationFactory)->createResponse($psrResponse, true);
+        return $response;
     }
 }

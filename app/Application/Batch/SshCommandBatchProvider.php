@@ -9,6 +9,7 @@ use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityAttribution;
 use App\Models\User;
+use App\Support\OperationDiagnostics;
 use Closure;
 use Throwable;
 
@@ -79,7 +80,7 @@ final readonly class SshCommandBatchProvider implements TargetBatchOperationProv
                 ]];
         } catch (Throwable $exception) {
             return ['ok' => false, 'status' => 'outcome_unknown', 'error_code' => 'ssh_execution_unexpected',
-                'diagnostics' => ['exception_class' => $exception::class, 'effect_unconfirmed' => true]];
+                'diagnostics' => [...OperationDiagnostics::unexpectedExceptionContext($exception), 'effect_unconfirmed' => true]];
         }
 
         if (($result['status'] ?? null) === 'outcome_unknown') {

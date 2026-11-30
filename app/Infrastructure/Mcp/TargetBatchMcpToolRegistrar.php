@@ -89,14 +89,15 @@ final readonly class TargetBatchMcpToolRegistrar
                 'required' => ['request_id', 'target_ids', 'preview_token'],
                 'additionalProperties' => false],
         )->addTool(
-            handler: fn (string $batch_id, int $offset = 0, int $limit = 50): array => $this->handlers->status($request, $this->caller->user($request), $batch_id, $offset, $limit),
+            handler: fn (string $batch_id, int $offset = 0, int $limit = 50, string $view = 'full'): array => $this->handlers->status($request, $this->caller->user($request), $batch_id, $offset, $limit, $view),
             name: 'target-batch-status',
-            description: 'Read retained per-Target Batch evidence using the initiating verified OAuth client identity, even after the original HTTP request ended. Unknown, failed and cancel_requested never imply successful remote effects.',
+            description: 'Poll an exact retained Batch with view=summary (aggregate state/counts, no item bodies). Use view=items for paged per-Target states and diagnostic references, or full (default) for actual retained results. Presence is not verified readability. Unknown, failed and cancel_requested never imply successful effects. Requires the initiating verified User and Client identity.',
             annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: false),
             inputSchema: ['type' => 'object', 'properties' => [
                 'batch_id' => $batchId,
                 'offset' => ['type' => 'integer', 'minimum' => 0, 'default' => 0],
-                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 50]],
+                'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 50],
+                'view' => ['type' => 'string', 'enum' => ['summary', 'items', 'full'], 'default' => 'full']],
                 'required' => ['batch_id'], 'additionalProperties' => false],
         )->addTool(
             handler: fn (?string $cursor = null, int $limit = 20): array => $this->handlers->list($request, $this->caller->user($request), $cursor, $limit),

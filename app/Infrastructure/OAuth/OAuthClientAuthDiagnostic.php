@@ -7,7 +7,7 @@ use Psr\Http\Message\ServerRequestInterface;
 use Throwable;
 
 /**
- * Server-side evidence for a rejected OAuth client authentication attempt.
+ * Server-side evidence for a rejected OAuth authentication or resource-access attempt.
  * Never attach a JWT, client secret, token, claims or input-derived message.
  * The wire response deliberately remains the same generic invalid_client.
  */

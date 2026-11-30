@@ -6,6 +6,7 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Http\PublicIpAddressPolicy;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Mcp\Schema\Enum\ProtocolVersion;
 use Throwable;
 
 /**
@@ -18,6 +19,10 @@ use Throwable;
  */
 final class OperationDiagnostics
 {
+    /** Known method labels for bounded observations, not a dispatch allowlist. */
+    public const MCP_METHODS = ['initialize', 'server/discover', 'tools/list', 'tools/call', 'ping',
+        'resources/list', 'resources/read', 'prompts/list', 'prompts/get', 'server/listen'];
+
     /**
      * Best-effort report. Reporting must not change a remote operation outcome.
      *
@@ -49,6 +54,40 @@ final class OperationDiagnostics
     }
 
     /**
+     * Unknown exceptions may include arbitrary inputs/SQL bindings in their
+     * messages. Preserve native type and numeric/SQLSTATE codes, explicitly
+     * marking the omitted text. Known domain/provider errors use their own
+     * observed, selectively redacted evidence instead.
+     *
+     * @return array<string,mixed>
+     */
+    public static function unexpectedExceptionContext(Throwable $exception): array
+    {
+        $details = ['exception_class' => $exception::class, 'exception_message_omitted' => true];
+        $cause = $exception->getPrevious();
+        if ($cause !== null) {
+            $details['cause_exception_class'] = $cause::class;
+        }
+        foreach (['exception_location' => $exception, 'cause_exception_location' => $cause] as $key => $error) {
+            if ($error !== null && str_starts_with($error->getFile(), base_path().DIRECTORY_SEPARATOR)) {
+                $details[$key] = substr($error->getFile(), strlen(base_path()) + 1).':'.$error->getLine();
+            }
+        }
+        // Exception subclasses can assign the native protected code property;
+        // do not assume that every unexpected exception follows its PHPDoc.
+        /** @var mixed $code */
+        $code = $exception->getCode();
+        if (is_int($code) || (is_string($code) && preg_match('/^[A-Z0-9]{5}$/D', $code) === 1)) {
+            $details['source_error_code'] = $code;
+        }
+        if ($cause instanceof \PDOException && is_int($cause->errorInfo[1] ?? null)) {
+            $details['driver_error_code'] = $cause->errorInfo[1];
+        }
+
+        return $details;
+    }
+
+    /**
      * Canonical redacted diagnostic context shared by Activity, MCP, Admin and logs.
      * Keep source messages/codes as received, marking configured truncation.
      * The same selective redaction applies on both storage and retrieval.
@@ -64,7 +103,7 @@ final class OperationDiagnostics
         }
         $origin = $details['failure_origin'] ?? null;
         if (is_string($origin) && in_array($origin, [
-            'gateway_admission', 'gateway_transport', 'gateway_response',
+            'gateway_admission', 'gateway_transport', 'gateway_response', 'gateway_runtime',
             'downstream_http', 'downstream_mcp', 'unknown',
         ], true)) {
             $safe['failure_origin'] = $origin;
@@ -88,6 +127,7 @@ final class OperationDiagnostics
             'client_identity', 'client_profile', 'client_auth_method', 'client_assertion',
             'dcr_client_auth', 'jwt_header', 'jwks_resolution', 'jwt_signature',
             'jwt_time', 'jwt_claims', 'jwt_audience', 'jwt_replay', 'request_execution',
+            'resource_token', 'resource_binding',
         ];
         $oauthReasons = [
             'client_id_missing_or_invalid', 'client_profile_unavailable', 'profile_lookup_failed',
@@ -99,6 +139,12 @@ final class OperationDiagnostics
             'verified_header_mismatch', 'assertion_claims_invalid', 'assertion_lifetime_invalid',
             'assertion_audience_invalid', 'assertion_replayed', 'metadata_temporarily_unavailable',
             'unexpected_authentication_failure', 'unhandled_exception',
+            'bearer_invalid', 'bearer_verification_failed', 'bearer_time_invalid', 'bearer_signature_invalid', 'token_rejected_unclassified',
+            'token_record_unavailable', 'token_revoked', 'consent_revoked',
+            'user_access_disabled', 'user_ai_access_disabled', 'token_user_mismatch',
+            'token_client_mismatch', 'token_profile_unavailable', 'token_profile_mismatch',
+            'token_resource_mismatch', 'consent_resource_mismatch', 'token_expired',
+            'token_or_consent_scope_mismatch', 'token_user_invalid', 'token_user_unavailable', 'token_id_missing',
         ];
         $oauthStage = $details['oauth_failure_stage'] ?? null;
         if (is_string($oauthStage) && in_array($oauthStage, $oauthStages, true)) {
@@ -180,7 +226,7 @@ final class OperationDiagnostics
                 // canonical filtering without accepting nested compounds or
                 // interpreting cleanup certainty as launch certainty.
                 $cleanup = self::safeContext(array_diff_key($details['script_cleanup_diagnostics'], [
-                    'script_stage' => true, 'script_cleanup_diagnostics' => true,
+                    'script_stage' => true, 'script_cleanup_diagnostics' => true, 'provider_observation' => true,
                     'script_staging_path' => true, 'temporary_cleanup_confirmed' => true,
                 ]));
                 if ($cleanup !== []) {
@@ -298,6 +344,50 @@ final class OperationDiagnostics
             }
         }
 
+        // MCP boundary observations are server-derived metadata. No caller
+        // IDs, headers, arguments, schemas, session IDs or result bodies.
+        $boundary = $details['mcp_boundary'] ?? null;
+        if (is_array($boundary)) {
+            $fields = [];
+            foreach ([
+                'method' => [...self::MCP_METHODS, 'session_delete', 'other', 'unknown'],
+                'requested_method' => [...self::MCP_METHODS, 'other'],
+                'reason' => ['resource_host_misconfigured', 'tool_not_registered', 'tool_arguments_invalid'],
+                'result_kind' => ['inventory', 'initialized', 'discovered', 'jsonrpc_error', 'tool_error', 'http_rejected', 'http_only', 'server_exception'],
+                'observation' => ['sdk_response', 'wire_envelope', 'http_only', 'server_exception'],
+            ] as $key => $values) {
+                if (in_array($boundary[$key] ?? null, $values, true)) {
+                    $fields[$key] = $boundary[$key];
+                }
+            }
+            $version = $boundary['protocol_version'] ?? null;
+            if (is_string($version) && ProtocolVersion::tryFrom($version) !== null) {
+                $fields['protocol_version'] = $version;
+            }
+            foreach (['duration_ms', 'sdk_response_count', 'observed_failure_count', 'tool_count'] as $key) {
+                if (is_int($boundary[$key] ?? null) && $boundary[$key] >= 0) {
+                    $fields[$key] = $boundary[$key];
+                }
+            }
+            if (is_int($boundary['http_status'] ?? null) && $boundary['http_status'] >= 100 && $boundary['http_status'] <= 599) {
+                $fields['http_status'] = $boundary['http_status'];
+            }
+            if (is_int($boundary['jsonrpc_code'] ?? null)) {
+                $fields['jsonrpc_code'] = $boundary['jsonrpc_code'];
+            }
+            if (is_string($boundary['inventory_sha256'] ?? null) && preg_match('/^[a-f0-9]{64}$/D', $boundary['inventory_sha256']) === 1) {
+                $fields['inventory_sha256'] = $boundary['inventory_sha256'];
+            }
+            foreach (['has_more', 'message_omitted'] as $key) {
+                if (is_bool($boundary[$key] ?? null)) {
+                    $fields[$key] = $boundary[$key];
+                }
+            }
+            if ($fields !== []) {
+                $safe['mcp_boundary'] = $fields;
+            }
+        }
+
         // Timings are server-derived, numeric and bounded. Never accept
         // arbitrary stage labels, URLs or payload-shaped diagnostic fields.
         $timing = $details['timing'] ?? null;
@@ -341,10 +431,40 @@ final class OperationDiagnostics
             }
         }
 
-        $exceptionClass = $details['exception_class'] ?? null;
-        if (is_string($exceptionClass) && strlen($exceptionClass) <= 256
-            && ctype_alnum(str_replace(['\\', '_'], '', $exceptionClass))) {
-            $safe['exception_class'] = $exceptionClass;
+        foreach (['exception_class', 'cause_exception_class'] as $field) {
+            $exceptionClass = $details[$field] ?? null;
+            if (is_string($exceptionClass) && strlen($exceptionClass) <= 256
+                && ctype_alnum(str_replace(['\\', '_'], '', $exceptionClass))) {
+                $safe[$field] = $exceptionClass;
+            }
+        }
+        foreach (['exception_location', 'cause_exception_location'] as $field) {
+            $value = $details[$field] ?? null;
+            if (is_string($value) && strlen($value) <= 512
+                && preg_match('~^(?:app|vendor|bootstrap|routes|tests)/[A-Za-z0-9_./-]+\.php:[0-9]+$~D', $value) === 1) {
+                $safe[$field] = $value;
+            }
+        }
+        foreach (['settlement_reference_attached', 'settlement_unconfirmed', 'activity_persisted'] as $field) {
+            if (is_bool($details[$field] ?? null)) {
+                $safe[$field] = $details[$field];
+            }
+        }
+        if (is_array($details['provider_observation'] ?? null)) {
+            // A nested provider observation is evidence, not journal state.
+            // Remove recursive containers; apply the same bounded filtering.
+            $provider = self::safeContext(array_diff_key($details['provider_observation'], [
+                'provider_observation' => true, 'script_cleanup_diagnostics' => true,
+            ]));
+            if ($provider !== []) {
+                $safe['provider_observation'] = $provider;
+            }
+        }
+        if (is_bool($details['exception_message_omitted'] ?? null)) {
+            $safe['exception_message_omitted'] = $details['exception_message_omitted'];
+        }
+        if (is_int($details['driver_error_code'] ?? null)) {
+            $safe['driver_error_code'] = $details['driver_error_code'];
         }
 
         if (array_key_exists('source_error_details', $details)) {

@@ -16,6 +16,7 @@ final class DiagnosticRedactor
         'client_secret', 'private_key', 'password', 'passwd', 'secret',
         'authorization', 'set_cookie', 'cookie', 'session_id', 'session',
         'credential', 'credentials', 'passphrase', 'client_assertion',
+        'authorization_code', 'oauth_code', 'oauth_state', 'code_verifier', 'pkce_verifier',
         'body', 'payload', 'raw_data', 'raw_request', 'raw_response',
         'request_body', 'response_body', 'file_content', 'file_contents',
         'content_base64', 'attachment', 'arguments', 'user_input',
@@ -33,6 +34,9 @@ final class DiagnosticRedactor
         foreach ([
             ['~-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----~s', '[REDACTED PRIVATE KEY]'],
             ['~(?i)\b(Bearer|Basic)(\s+)[a-z0-9._\~+/=-]+~', '$1$2[REDACTED]'],
+            // OAuth callback query values may be opaque credentials even
+            // though generic provider error code/state fields are not.
+            ['~(?i)((?:[?&]|&amp;)(?:code|state)=)[^&\s#\x22\x27<>\\\\]*~', '$1[REDACTED]'],
             // Preserve the URI scheme, host and path while masking userinfo.
             // JSON-serialized messages may escape each URI slash with one or
             // more backslashes; retain the original representation and context.
@@ -187,7 +191,7 @@ final class DiagnosticRedactor
     private static function isSensitiveField(string $field): bool
     {
         return preg_match(
-            '~(?:^|_)(?:password|passwd|passphrase|secret|token|authorization|cookie|credentials?|private_key|api_key|session_id|client_assertion|body|payload|raw_data|raw_request|raw_response|file_content|file_contents|content_base64|attachment|arguments|user_input|content(?!_(?:type|length|encoding|disposition|range)(?:$|_))|headers|file_bytes|raw_output|x_amz_signature|x_goog_signature|x_amz_credential|x_goog_credential|x_amz_security_token)(?:$|_)~',
+            '~(?:^|_)(?:password|passwd|passphrase|secret|token|authorization|cookie|credentials?|private_key|api_key|session_id|client_assertion|oauth_code|oauth_state|code_verifier|pkce_verifier|body|payload|raw_data|raw_request|raw_response|file_content|file_contents|content_base64|attachment|arguments|user_input|content(?!_(?:type|length|encoding|disposition|range)(?:$|_))|headers|file_bytes|raw_output|x_amz_signature|x_goog_signature|x_amz_credential|x_goog_credential|x_amz_security_token)(?:$|_)~',
             self::normalizedFieldName($field),
         ) === 1;
     }

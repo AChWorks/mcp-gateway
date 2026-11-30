@@ -153,12 +153,17 @@ class AppServiceProvider extends ServiceProvider
         $perMinute = max(1, $perMinute);
         $response = static function (Request $request, array $headers) use ($errorCode) {
             $correlationId = CorrelationId::current();
-            app(ActivityRecorder::class)->record(
+            app(ActivityRecorder::class)->recordRoutine(
                 $correlationId,
                 'mcp-rate-limit',
                 'failure',
-                null,
                 $errorCode,
+                [
+                    'failure_origin' => 'gateway_admission',
+                    'failure_stage' => 'admission',
+                    'request_not_sent' => true,
+                    'mcp_boundary' => ['http_status' => 429, 'result_kind' => 'http_rejected', 'observation' => 'http_only'],
+                ],
             );
 
             $id = $request->input('id');

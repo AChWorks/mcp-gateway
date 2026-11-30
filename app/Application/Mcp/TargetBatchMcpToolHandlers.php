@@ -2,12 +2,11 @@
 
 namespace App\Application\Mcp;
 
+use App\Application\Batch\BatchRequestBoundary;
 use App\Application\Batch\DeferredBatchAuthority;
 use App\Application\Batch\TargetBatchCoordinator;
 use App\Models\User;
 use Illuminate\Http\Request;
-use InvalidArgumentException;
-use RuntimeException;
 
 /** The MCP adapter supplies only the middleware-proven authenticated origin. */
 final readonly class TargetBatchMcpToolHandlers
@@ -15,6 +14,7 @@ final readonly class TargetBatchMcpToolHandlers
     public function __construct(
         private TargetBatchCoordinator $batches,
         private DeferredBatchAuthority $authority,
+        private BatchRequestBoundary $boundary,
     ) {}
 
     /** @param list<string> $targetIds
@@ -24,7 +24,7 @@ final readonly class TargetBatchMcpToolHandlers
         Request $request, User $user, array $targetIds, string $command,
         int $timeoutSeconds = 10, string $mode = 'concurrent', bool $stopOnFailure = false, int $parallelism = 1,
     ): array {
-        return $this->safe(fn (): array => $this->batches->preview(
+        return $this->boundary->run('target-batch-preview', fn (): array => $this->batches->preview(
             $user, $this->authority->captureMcp($user, $request), 'ssh.command.run',
             $targetIds, ['command' => $command, 'timeout_seconds' => $timeoutSeconds],
             $mode, $stopOnFailure, $parallelism,
@@ -39,7 +39,7 @@ final readonly class TargetBatchMcpToolHandlers
         string $command, string $previewToken, int $timeoutSeconds = 10,
         string $mode = 'concurrent', bool $stopOnFailure = false, int $parallelism = 1,
     ): array {
-        return $this->safe(fn (): array => $this->batches->create(
+        return $this->boundary->run('target-batch-create', fn (): array => $this->batches->create(
             $user, $this->authority->captureMcp($user, $request), $requestId,
             'ssh.command.run', $targetIds,
             ['command' => $command, 'timeout_seconds' => $timeoutSeconds], $previewToken,
@@ -54,7 +54,7 @@ final readonly class TargetBatchMcpToolHandlers
         Request $request, User $user, array $targetIds, string $mode = 'concurrent',
         bool $stopOnFailure = false, int $parallelism = 1,
     ): array {
-        return $this->safe(fn (): array => $this->batches->preview(
+        return $this->boundary->run('target-batch-preview', fn (): array => $this->batches->preview(
             $user, $this->authority->captureMcp($user, $request), 'wordpress.bridge.info',
             $targetIds, [], $mode, $stopOnFailure, $parallelism,
         ));
@@ -67,7 +67,7 @@ final readonly class TargetBatchMcpToolHandlers
         Request $request, User $user, string $requestId, array $targetIds, string $previewToken,
         string $mode = 'concurrent', bool $stopOnFailure = false, int $parallelism = 1,
     ): array {
-        return $this->safe(fn (): array => $this->batches->create(
+        return $this->boundary->run('target-batch-create', fn (): array => $this->batches->create(
             $user, $this->authority->captureMcp($user, $request), $requestId,
             'wordpress.bridge.info', $targetIds, [], $previewToken,
             $mode, $stopOnFailure, $parallelism,
@@ -75,17 +75,17 @@ final readonly class TargetBatchMcpToolHandlers
     }
 
     /** @return array<string,mixed> */
-    public function status(Request $request, User $user, string $batchId, int $offset = 0, int $limit = 50): array
+    public function status(Request $request, User $user, string $batchId, int $offset = 0, int $limit = 50, string $view = 'full'): array
     {
-        return $this->safe(fn (): array => $this->batches->status(
-            $user, $this->authority->captureMcp($user, $request), $batchId, $offset, $limit,
+        return $this->boundary->run('target-batch-status', fn (): array => $this->batches->status(
+            $user, $this->authority->captureMcp($user, $request), $batchId, $offset, $limit, $view,
         ));
     }
 
     /** @return array<string,mixed> */
     public function cancel(Request $request, User $user, string $batchId): array
     {
-        return $this->safe(fn (): array => $this->batches->cancel(
+        return $this->boundary->run('target-batch-cancel', fn (): array => $this->batches->cancel(
             $user, $this->authority->captureMcp($user, $request), $batchId,
         ));
     }
@@ -93,20 +93,8 @@ final readonly class TargetBatchMcpToolHandlers
     /** @return array<string,mixed> */
     public function list(Request $request, User $user, ?string $cursor = null, int $limit = 20): array
     {
-        return $this->safe(fn (): array => $this->batches->list(
+        return $this->boundary->run('target-batches-list', fn (): array => $this->batches->list(
             $user, $this->authority->captureMcp($user, $request), $cursor, $limit,
         ));
-    }
-
-    /** @return array<string,mixed> */
-    private function safe(callable $run): array
-    {
-        try {
-            return $run();
-        } catch (InvalidArgumentException|RuntimeException $exception) {
-            return ['ok' => false, 'error' => [
-                'code' => 'batch_not_admitted', 'message' => $exception->getMessage(),
-            ]];
-        }
     }
 }

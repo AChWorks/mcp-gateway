@@ -7,6 +7,7 @@ use App\Application\Access\VerifiedExecutionContext;
 use App\Application\Batch\BatchProviderResolver;
 use App\Application\Batch\TargetBatchOperationProvider;
 use App\Application\Batch\TargetBatchWorker;
+use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Access\GatewayPermission;
@@ -29,13 +30,16 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Mcp\Exception\ToolNotFoundException;
 use Tests\TestCase;
 
 final class ChatGptOAuthFlowTest extends TestCase
@@ -67,6 +71,243 @@ final class ChatGptOAuthFlowTest extends TestCase
         Artisan::call('gateway:oauth-keygen', ['--force' => true]);
         [$this->clientPrivateKey, $this->clientJwk] = $this->newClientKeypair();
         $this->bindClientMetadataFixture();
+    }
+
+    public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void
+    {
+        $user = $this->operator();
+        $user->forceFill(['target_scope_mode' => TargetScopeMode::Selected->value])->save();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $headers = [
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+        ];
+        $meta = [
+            'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities' => (object) [],
+            'io.modelcontextprotocol/clientInfo' => ['name' => 'boundary-test', 'version' => '1.0'],
+        ];
+        $observe = static function (TestResponse $response, string $operation = 'mcp-protocol'): array {
+            $row = DB::table('activity_events')->where('correlation_id', $response->headers->get(CorrelationId::HEADER))
+                ->where('operation', $operation)->sole();
+            $details = json_decode((string) $row->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
+
+            return ['outcome' => $row->outcome, 'error_code' => $row->error_code, 'actor_type' => $row->actor_type, ...$details];
+        };
+        $modern = fn (string $method, array $params = [], ?string $headerMethod = null): TestResponse => $this->withHeaders([
+            ...$headers, 'MCP-Protocol-Version' => '2026-07-28', 'Mcp-Method' => $headerMethod ?? $method,
+            ...($method === 'tools/call' ? ['Mcp-Name' => $params['name']] : []),
+        ])->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 21, 'method' => $method,
+            'params' => [...$params, '_meta' => $meta],
+        ]);
+
+        $discovery = $modern('server/discover')->assertOk();
+        self::assertSame('discovered', $observe($discovery)['mcp_boundary']['result_kind']);
+        $list = $modern('tools/list')->assertOk();
+        $inventory = $observe($list);
+        self::assertSame('success', $inventory['outcome']);
+        self::assertSame('oauth_user', $inventory['actor_type']);
+        self::assertSame('2026-07-28', $inventory['mcp_boundary']['protocol_version']);
+        self::assertSame(count($list->json('result.tools')), $inventory['mcp_boundary']['tool_count']);
+        self::assertSame('inventory', $inventory['mcp_boundary']['result_kind']);
+        self::assertSame(200, $inventory['mcp_boundary']['http_status']);
+
+        $rejected = $modern('tools/list', [], 'tools/call')->assertStatus(400);
+        $wire = $observe($rejected);
+        self::assertSame('failure', $wire['outcome']);
+        self::assertSame('wire_envelope', $wire['mcp_boundary']['observation']);
+        self::assertSame($rejected->json('error.code'), $wire['mcp_boundary']['jsonrpc_code']);
+        self::assertSame('tools/call', $wire['mcp_boundary']['requested_method']);
+        $inventoryReference = $list->headers->get(CorrelationId::HEADER);
+        $lookup = $modern('tools/call', ['name' => 'operation-diagnostics-read',
+            'arguments' => ['diagnostic_reference' => $inventoryReference]])->assertOk();
+        $lookup->assertJsonPath('result.structuredContent.events.0.diagnostics.mcp_boundary.inventory_sha256', $inventory['mcp_boundary']['inventory_sha256']);
+        // A second browser/actor must not obtain the first client's rich evidence.
+        $other = User::query()->create([
+            'name' => 'Second boundary operator', 'email' => 'second-boundary@example.test',
+            'password' => Hash::make('fixture-password'), 'role' => GatewayRole::Operator->value,
+            'target_scope_mode' => TargetScopeMode::All->value, 'access_enabled' => true, 'ai_access_enabled' => true,
+        ]);
+        $deniedLookup = app(OperationDiagnosticsMcpToolHandlers::class)->read(
+            $other, $inventoryReference, null, 1, self::CLIENT_ID, 'chatgpt',
+        );
+        self::assertSame('diagnostic_unavailable', $deniedLookup['error']['code']);
+
+        $normal = $modern('tools/call', ['name' => 'targets-list', 'arguments' => (object) []])->assertOk();
+        self::assertSame(0, DB::table('activity_events')->where('correlation_id', $normal->headers->get(CorrelationId::HEADER))
+            ->where('operation', 'mcp-protocol')->count());
+
+        $this->withoutHeaders(['MCP-Protocol-Version', 'Mcp-Method', 'Mcp-Name']);
+        $initialize = $this->withHeaders($headers)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize',
+            'params' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [],
+                'clientInfo' => ['name' => 'legacy-boundary-test', 'version' => '1.0']],
+        ])->assertOk();
+        self::assertSame('initialized', $observe($initialize)['mcp_boundary']['result_kind']);
+        $session = $initialize->headers->get('Mcp-Session-Id');
+        $legacyHeaders = [...$headers, 'Mcp-Session-Id' => $session, 'MCP-Protocol-Version' => '2025-11-25'];
+        $legacyList = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list',
+        ])->assertOk();
+        self::assertSame($inventory['mcp_boundary']['inventory_sha256'], $observe($legacyList)['mcp_boundary']['inventory_sha256']);
+        $secret = 'SECRET_BOUNDARY_SENTINEL';
+        $schemaError = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call',
+            'params' => ['name' => 'target-context', 'arguments' => ['target_id' => [$secret]]],
+        ])->assertOk();
+        $error = $observe($schemaError);
+        self::assertSame('failure', $error['outcome']);
+        self::assertSame(-32602, $error['mcp_boundary']['jsonrpc_code']);
+        self::assertSame('sdk_response', $error['mcp_boundary']['observation']);
+        self::assertSame('tools/call', $error['mcp_boundary']['method']);
+        self::assertTrue($error['mcp_boundary']['message_omitted']);
+        self::assertSame('tool_arguments_invalid', $error['mcp_boundary']['reason']);
+        $missingTool = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 8, 'method' => 'tools/call',
+            'params' => ['name' => 'fixture-unregistered-'.$secret, 'arguments' => (object) []],
+        ])->assertOk()->assertJsonPath('error.code', -32602);
+        $missingEvidence = $observe($missingTool);
+        self::assertSame('tool_not_registered', $missingEvidence['mcp_boundary']['reason']);
+        self::assertSame(ToolNotFoundException::class, $missingEvidence['exception_class']);
+
+        $this->actingAs($user)->get('/admin/activity?diagnostic_reference='.$schemaError->headers->get(CorrelationId::HEADER))
+            ->assertOk()->assertSee('Mcp Boundary')->assertSee('jsonrpc_code')->assertSee('-32602')
+            ->assertDontSee($secret);
+
+        // A database read failure inside a real Tool is flattened by the
+        // SDK to -32603; our request-local logger retains only typed cause.
+        if (DB::getDriverName() === 'sqlite') {
+            DB::unprepared('ALTER TABLE targets RENAME TO fixture_targets_unavailable');
+            try {
+                $internal = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+                    'jsonrpc' => '2.0', 'id' => 5, 'method' => 'tools/call',
+                    'params' => ['name' => 'targets-list', 'arguments' => (object) []],
+                ])->assertOk()->assertJsonPath('error.code', -32603);
+            } finally {
+                DB::unprepared('ALTER TABLE fixture_targets_unavailable RENAME TO targets');
+            }
+            $internalEvidence = $observe($internal);
+            self::assertSame('mcp_protocol_server_failure', $internalEvidence['error_code']);
+            self::assertSame(QueryException::class, $internalEvidence['exception_class']);
+            self::assertTrue($internalEvidence['exception_message_omitted']);
+
+            DB::unprepared('ALTER TABLE oauth_access_tokens RENAME TO fixture_access_tokens_unavailable');
+            try {
+                $authFailure = $this->withHeaders($headers)->postJson('/mcp', [
+                    'jsonrpc' => '2.0', 'id' => 6, 'method' => 'tools/list',
+                ])->assertStatus(500);
+            } finally {
+                DB::unprepared('ALTER TABLE fixture_access_tokens_unavailable RENAME TO oauth_access_tokens');
+            }
+            $authEvidence = $observe($authFailure, 'mcp-access');
+            self::assertSame('mcp_auth_server_failure', $authEvidence['error_code']);
+            self::assertSame(QueryException::class, $authEvidence['exception_class']);
+            self::assertTrue($authEvidence['request_not_sent']);
+        }
+
+        // Malformed JSON never reached a Tool handler. The SDK/HTTP
+        // boundary owns the observed failure rather than a remote result.
+        $malformed = $this->withHeaders($headers)->call('POST', '/mcp', [], [], [], [
+            'CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json',
+            'HTTP_MCP_PROTOCOL_VERSION' => '2026-07-28', 'HTTP_MCP_METHOD' => 'tools/list',
+            'HTTP_AUTHORIZATION' => 'Bearer '.$bearer, 'HTTP_HOST' => $headers['Host'],
+        ], '{"jsonrpc":"2.0","method":')->assertStatus(400);
+        $malformedEvidence = $observe($malformed);
+        self::assertSame('failure', $malformedEvidence['outcome']);
+        self::assertSame(400, $malformedEvidence['mcp_boundary']['http_status']);
+
+        $segments = explode('.', $bearer);
+        // Alter the fixture signature, never send a live or external token.
+        $segments[2][0] = $segments[2][0] === 'A' ? 'B' : 'A';
+        $invalid = $this->withHeaders([...$headers, 'Authorization' => 'Bearer '.implode('.', $segments)])->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/list',
+        ])->assertUnauthorized();
+        self::assertSame('bearer_signature_invalid', $observe($invalid, 'mcp-access')['oauth_failure_reason']);
+
+        $authorizationId = DB::table('oauth_access_tokens')->where('id', $this->accessTokenIdentifier($bearer))->value('authorization_id');
+        DB::table('oauth_authorizations')->where('id', $authorizationId)->update(['revoked_at' => now()]);
+        $denied = $this->withHeaders($headers)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 4, 'method' => 'tools/list',
+        ])->assertUnauthorized();
+        $auth = $observe($denied, 'mcp-access');
+        self::assertSame('anonymous', $auth['actor_type']);
+        self::assertSame('consent_revoked', $auth['oauth_failure_reason']);
+        self::assertSame('resource_token', $auth['oauth_failure_stage']);
+        self::assertTrue($auth['request_not_sent']);
+        self::assertSame(401, $auth['mcp_boundary']['http_status']);
+        $dump = (string) $this->databaseDump('activity_events');
+        self::assertStringNotContainsString($secret, $dump);
+        self::assertStringNotContainsString($bearer, $dump);
+        self::assertStringNotContainsString((string) $session, $dump);
+    }
+
+    public function test_repeated_mcp_observations_keep_wire_results_and_bound_writes_and_storage_failure_logs(): void
+    {
+        $user = $this->operator();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $headers = [
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            'MCP-Protocol-Version' => '2026-07-28', 'Mcp-Method' => 'tools/list',
+        ];
+        $payload = [
+            'jsonrpc' => '2.0', 'id' => 21, 'method' => 'tools/list',
+            'params' => ['_meta' => [
+                'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities' => (object) [],
+                'io.modelcontextprotocol/clientInfo' => ['name' => 'bounded-observation-test', 'version' => '1.0'],
+            ]],
+        ];
+        $header = ActivityRecorder::ROUTINE_STATE_HEADER;
+        Log::spy();
+        // A busy observation lock must not prevent successful discovery or
+        // consume the reservation budget. The omitted response is explicit.
+        $lock = Cache::store(config('cache.limiter'))->getStore()->lock('activity:routine:discovery:reserve', 5);
+        self::assertTrue($lock->get());
+        try {
+            $omitted = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()
+                ->assertHeader($header, 'omitted_observation_unavailable');
+            self::assertSame(0, DB::table('activity_events')->where('operation', 'mcp-protocol')->count());
+        } finally {
+            $lock->release();
+        }
+        $first = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()->assertHeader($header, 'retained');
+        $tools = $first->json('result.tools');
+        self::assertSame($tools, $omitted->json('result.tools'));
+        for ($i = 0; $i < 20; $i++) {
+            $repeat = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()->assertHeader($header, 'omitted_routine_repeat');
+            self::assertSame($tools, $repeat->json('result.tools'));
+            self::assertNotSame($first->headers->get(CorrelationId::HEADER), $repeat->headers->get(CorrelationId::HEADER));
+        }
+        self::assertSame(1, DB::table('activity_events')->where('operation', 'mcp-protocol')->count());
+
+        $invalid = [...$headers, 'Authorization' => 'Bearer fixture-invalid-token'];
+        $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'retained');
+        for ($i = 0; $i < 20; $i++) {
+            $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'omitted_routine_repeat');
+        }
+        self::assertSame(1, DB::table('activity_events')->where('operation', 'mcp-access')->count());
+        Log::shouldNotHaveReceived('warning');
+
+        if (DB::getDriverName() === 'sqlite') {
+            // New signature, not a replay of the earlier sampled record.
+            $this->travel(61)->minutes();
+            DB::unprepared("CREATE TEMP TRIGGER reject_routine_activity BEFORE INSERT ON activity_events BEGIN SELECT RAISE(ABORT, 'fixture-activity-unavailable'); END");
+            try {
+                $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'omitted_storage_unavailable');
+                for ($i = 0; $i < 20; $i++) {
+                    $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'omitted_routine_repeat');
+                }
+                Log::shouldHaveReceived('warning')->once()->withArgs(static function (string $message, array $context): bool {
+                    return $message === 'Gateway activity persistence failed.'
+                        && ($context['operation'] ?? null) === 'mcp-access';
+                });
+            } finally {
+                DB::unprepared('DROP TRIGGER IF EXISTS reject_routine_activity');
+                $this->travelBack();
+            }
+        }
     }
 
     public function test_mcp_batch_survives_access_expiry_but_not_revoked_client_consent(): void
@@ -134,7 +375,10 @@ final class ChatGptOAuthFlowTest extends TestCase
                 }
                 $this->targetIds[] = $target->target_id;
 
-                return ['ok' => true, 'status' => 'completed', 'result' => ['target_id' => $target->target_id]];
+                return ['ok' => true, 'status' => 'completed', 'result' => [
+                    'target_id' => $target->target_id, 'exit_code' => 0,
+                    'stdout' => str_repeat("fixture output line\n", 128),
+                ]];
             }
         };
         $resolver = new class($effects) implements BatchProviderResolver
@@ -224,8 +468,26 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame('authorization_revoked', $blocked['error_code']);
         self::assertSame([$ids[0]], $effects->targetIds);
         self::assertSame('partial', DB::table('target_batches')->where('id', $batchId)->value('status'));
-        $call('target-batch-status', ['batch_id' => $batchId])
+        $fullResponse = $call('target-batch-status', ['batch_id' => $batchId])
             ->assertOk()->assertJsonPath('result.structuredContent.status', 'partial');
+        $summaryResponse = $call('target-batch-status', ['batch_id' => $batchId, 'view' => 'summary'])
+            ->assertOk()->assertJsonPath('result.structuredContent.view', 'summary')
+            ->assertJsonPath('result.structuredContent.counts.completed', 1)
+            ->assertJsonMissingPath('result.structuredContent.items');
+        $itemsResponse = $call('target-batch-status', ['batch_id' => $batchId, 'view' => 'items', 'limit' => 1])
+            ->assertOk()->assertJsonPath('result.structuredContent.view', 'items')
+            ->assertJsonPath('result.structuredContent.items.0.result_state', 'retained_unchecked')
+            ->assertJsonPath('result.structuredContent.next_offset', 1)
+            ->assertJsonMissingPath('result.structuredContent.items.0.result');
+        $metadataPage = $call('target-batch-status', ['batch_id' => $batchId, 'view' => 'items'])
+            ->assertOk()->assertJsonCount(2, 'result.structuredContent.items');
+        self::assertLessThan(strlen($fullResponse->streamedContent()), strlen($metadataPage->streamedContent()));
+        foreach ([$fullResponse, $summaryResponse, $metadataPage, $itemsResponse] as $response) {
+            self::assertSame($response->json('result.structuredContent'),
+                json_decode((string) $response->json('result.content.0.text'), true, flags: JSON_THROW_ON_ERROR));
+        }
+        self::assertLessThan(strlen($fullResponse->streamedContent()), strlen($summaryResponse->streamedContent()));
+        self::assertSame($fullResponse->json('result.structuredContent.counts'), $summaryResponse->json('result.structuredContent.counts'));
 
         // A deliberate profile disable + enable increments the generation
         // and invalidates B's token. C is new middleware-authenticated consent

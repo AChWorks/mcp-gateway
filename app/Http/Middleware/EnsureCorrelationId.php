@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Infrastructure\Activity\ActivityRecorder;
 use App\Support\CorrelationId;
 use App\Support\OperationDiagnostics;
 use Closure;
@@ -17,6 +18,10 @@ final class EnsureCorrelationId
 
         $response = $next($request);
         $response->headers->set(CorrelationId::HEADER, $correlationId);
+        $state = $request->attributes->get(ActivityRecorder::ROUTINE_STATE_ATTRIBUTE);
+        if (is_string($state)) {
+            $response->headers->set(ActivityRecorder::ROUTINE_STATE_HEADER, $state);
+        }
 
         // Catch otherwise unclassified 5xx responses without logging a second
         // time on MCP routes that also install this middleware locally.

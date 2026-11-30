@@ -218,6 +218,41 @@ final class OperationDiagnosticsLookupTest extends TestCase
         $this->actingAs($operator)->get('/admin/activity')->assertForbidden();
     }
 
+    public function test_selected_scope_can_recover_own_exact_request_evidence_without_expanding_target_scope(): void
+    {
+        $user = $this->user('operator', 'selected');
+        $other = $this->user('operator', 'selected');
+        $target = $this->target('not-granted', 'ssh_direct');
+        $this->asOauthActor($user);
+        $recorder = app(ActivityRecorder::class);
+        $reference = (string) Str::uuid();
+        $recorder->record($reference, 'target-batch-create', 'failure', null, 'batch_request_unconfirmed',
+            ['source_error_code' => 'fixture-admission']);
+        $bound = (string) Str::uuid();
+        $recorder->record($bound, 'target-batch-create', 'failure', $target, 'batch_request_unconfirmed');
+        $global = (string) Str::uuid();
+        $recorder->record($global, 'oauth', 'failure', null, 'server_error');
+        $tool = app(OperationDiagnosticsMcpToolHandlers::class);
+        self::assertSame('fixture-admission', $this->readAsOAuth($user, $reference)['events'][0]['diagnostics']['source_error_code']);
+        foreach ([
+            $tool->read($user, $reference, null, 1, 'unrelated-client', 'fixture'),
+            $tool->read($user, $reference, null, 1, 'test-client', 'other-profile'),
+            $this->readAsOAuth($other, $reference),
+            $this->readAsOAuth($user, $bound),
+            $this->readAsOAuth($user, $global),
+            $this->readAsOAuth($user, $reference, 'not-granted'),
+        ] as $denied) {
+            self::assertSame('diagnostic_unavailable', $denied['error']['code']);
+        }
+        $this->actingAs($user)->get('/admin/activity?diagnostic_reference='.$reference)->assertOk()->assertSee('fixture-admission');
+        $this->actingAs($other)->get('/admin/activity?diagnostic_reference='.$reference)->assertOk()->assertDontSee('fixture-admission');
+        DB::table('user_permission_denials')->insert([
+            'user_id' => $user->getKey(), 'permission' => GatewayPermission::ActivityView->value,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        self::assertSame('diagnostic_unavailable', $this->readAsOAuth($user, $reference)['error']['code']);
+    }
+
     public function test_direct_and_group_activity_denials_hide_error_details_from_admin_and_ai(): void
     {
         $operator = $this->user('operator', 'selected');

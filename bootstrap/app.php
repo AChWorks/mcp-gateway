@@ -37,8 +37,9 @@ return Application::configure(basePath: dirname(__DIR__))
             headers: Request::HEADER_X_FORWARDED_FOR | Request::HEADER_X_FORWARDED_PROTO,
         );
         // Admin, OAuth, MCP and future HTTP routes share a request reference.
-        // Existing MCP-local middleware reuses the attribute already set.
-        $middleware->append(EnsureCorrelationId::class);
+        // Correlate responses produced before route dispatch (including
+        // application maintenance). MCP-local middleware reuses this ID.
+        $middleware->prepend(EnsureCorrelationId::class);
         // Enclose route matching, web CSRF and Admin authorization/throttles.
         // Appends inside the web group miss early 419/auth rejections.
         $middleware->prepend(SecureAdminResponses::class);

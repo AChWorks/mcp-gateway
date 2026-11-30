@@ -2,8 +2,10 @@
 
 namespace Tests\Feature\Security;
 
+use App\Infrastructure\Activity\ActivityRecorder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -46,6 +48,34 @@ final class ActivityRetentionTest extends TestCase
             ->assertSuccessful();
 
         self::assertDatabaseHas('activity_events', ['target_id' => 'recent']);
+    }
+
+    public function test_routine_budget_and_overflow_preserve_individually_correlated_operational_evidence(): void
+    {
+        config()->set('activity.max_rows', 384);
+        $recorder = app(ActivityRecorder::class);
+        Log::spy();
+        $important = (string) Str::uuid();
+        $recorder->record($important, 'ssh-command-run', 'unknown', null, 'outcome_unknown', ['effect_unconfirmed' => true]);
+        $this->travel(1)->minutes();
+        foreach (range(0, 9) as $index) {
+            $recorder->recordRoutine((string) Str::uuid(), 'mcp-protocol', 'success', null, [
+                'mcp_boundary' => ['method' => 'tools/list', 'result_kind' => 'inventory', 'inventory_sha256' => hash('sha256', (string) $index)],
+            ]);
+            self::assertSame($index === 0 ? 'retained' : 'omitted_routine_budget',
+                request()->attributes->get(ActivityRecorder::ROUTINE_STATE_ATTRIBUTE));
+        }
+        self::assertSame(1, DB::table('activity_events')->where('operation', 'mcp-protocol')->count());
+        $this->travel(61)->minutes();
+        $recorder->recordRoutine((string) Str::uuid(), 'mcp-protocol', 'success', null, [
+            'mcp_boundary' => ['method' => 'tools/list', 'result_kind' => 'inventory', 'inventory_sha256' => hash('sha256', 'new-hour')],
+        ]);
+        self::assertSame('retained', request()->attributes->get(ActivityRecorder::ROUTINE_STATE_ATTRIBUTE));
+        config()->set('activity.max_rows', 1);
+        $this->artisan('activity:prune')->assertSuccessful();
+        self::assertSame([$important], DB::table('activity_events')->pluck('correlation_id')->all());
+        Log::shouldHaveReceived('warning')->once();
+        $this->travelBack();
     }
 
     private function insertActivity(string $siteId, mixed $createdAt): void

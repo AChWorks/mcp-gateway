@@ -2,8 +2,10 @@
 
 namespace App\Console\Commands;
 
+use App\Application\Batch\BatchWorkerFailure;
 use App\Application\Batch\TargetBatchWorker;
 use App\Application\Operations\OperationalSettings;
+use App\Support\OperationDiagnostics;
 use Illuminate\Console\Command;
 use Throwable;
 
@@ -34,7 +36,13 @@ final class ProcessTargetBatch extends Command
                 // A post-claim exception may mean a remote effect has started.
                 // Do not retry this invocation blindly; recovery keeps the
                 // dispatch journal outcome unknown after its lease.
-                $this->components->error('Batch worker halted: '.$exception::class.' '.$exception->getMessage());
+                $reference = $exception instanceof BatchWorkerFailure
+                    ? $exception->reference
+                    : OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, [
+                        ...OperationDiagnostics::unexpectedExceptionContext($exception),
+                        'retry_safe' => false,
+                    ]);
+                $this->components->error('Batch worker halted. Inspect diagnostic reference: '.$reference);
 
                 return self::FAILURE;
             }

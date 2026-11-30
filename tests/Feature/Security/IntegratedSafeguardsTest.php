@@ -29,6 +29,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
@@ -37,6 +38,29 @@ use Tests\TestCase;
 final class IntegratedSafeguardsTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_application_maintenance_response_has_reference_before_route_dispatch(): void
+    {
+        self::assertFalse(app()->isDownForMaintenance());
+        Log::spy();
+        try {
+            $this->artisan('down')->assertSuccessful();
+            $response = $this->postJson('/mcp', [
+                'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list',
+            ])->assertStatus(503)->assertHeader(CorrelationId::HEADER);
+            $reference = (string) $response->headers->get(CorrelationId::HEADER);
+            self::assertTrue(Str::isUuid($reference));
+            Log::shouldHaveReceived('warning')->once()->with(
+                'Gateway operation failure.',
+                \Mockery::on(static fn (array $context): bool => ($context['correlation_id'] ?? null) === $reference
+                    && ($context['operation'] ?? null) === 'http-response'
+                    && ($context['remote_http_status'] ?? null) === 503),
+            );
+            self::assertSame(0, DB::table('activity_events')->where('correlation_id', $reference)->count());
+        } finally {
+            $this->artisan('up')->assertSuccessful();
+        }
+    }
 
     public function test_mcp_correlation_id_is_shared_with_safe_activity_and_response_header(): void
     {

@@ -8,7 +8,6 @@ use App\Infrastructure\OAuth\League\Repositories\AccessTokenRepository;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use RuntimeException;
 
 /** Captures the middleware-proven grant without copying bearer/refresh tokens. */
 final readonly class DeferredBatchAuthority
@@ -29,7 +28,7 @@ final readonly class DeferredBatchAuthority
             || $context->authorizationId !== $this->tokens->dispatchAuthorizationId(
                 $context->tokenId, $context->actorId, $context->clientId, $context->profileKey, $context->profileGeneration,
             )) {
-            throw new RuntimeException('MCP Batch requires a currently valid, middleware-verified token and consent.');
+            throw new BatchRequestRejection('origin_unauthorized', 'MCP Batch requires a currently valid, middleware-verified token and consent.');
         }
         $client = $context->clientId;
         $profile = $context->profileKey;
@@ -51,7 +50,7 @@ final readonly class DeferredBatchAuthority
     {
         if ($request->user()?->getAuthIdentifier() !== $user->getAuthIdentifier()
             || ! $user->access_enabled) {
-            throw new RuntimeException('Web Batch must originate from an authenticated user session.');
+            throw new BatchRequestRejection('origin_unauthorized', 'Web Batch must originate from an authenticated user session.');
         }
 
         return [

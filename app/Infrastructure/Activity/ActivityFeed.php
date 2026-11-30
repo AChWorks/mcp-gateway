@@ -89,12 +89,26 @@ final readonly class ActivityFeed
         }
 
         if (! $this->access->hasUnrestrictedTargetScope($user)) {
-            $query->where(function ($query) use ($user, $allowedTargets): void {
+            $query->where(function ($query) use ($user, $allowedTargets, $oauthReader, $correlationId, $targetId): void {
                 if ($this->access->hasAllTargetScope($user)) {
                     $query->whereNull('target_record_id')
                         ->orWhereIn('target_record_id', $allowedTargets);
                 } else {
                     $query->whereIn('target_record_id', $allowedTargets);
+                    // Exact reference to own request-level metadata is not a
+                    // grant to any Target or global Activity sweep.
+                    if ($correlationId !== null && $targetId === null) {
+                        $query->orWhere(function ($requestLevel) use ($user, $oauthReader): void {
+                            $requestLevel->whereNull('target_record_id')->whereNull('target_id')
+                                ->where('actor_id', (string) $user->getAuthIdentifier())
+                                ->whereIn('actor_type', $oauthReader !== null ? ['oauth_user'] : ['administrator', 'oauth_user'])
+                                ->whereIn('operation', [
+                                    'mcp-protocol', 'mcp-rate-limit',
+                                    'target-batch-preview', 'target-batch-create', 'target-batch-status',
+                                    'target-batch-cancel', 'target-batches-list',
+                                ]);
+                        });
+                    }
                 }
             });
         }
