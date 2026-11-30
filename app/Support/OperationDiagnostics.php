@@ -68,6 +68,9 @@ final class OperationDiagnostics
         if ($cause !== null) {
             $details['cause_exception_class'] = $cause::class;
         }
+        // Exception subclasses can assign the native protected code property;
+        // do not assume that every unexpected exception follows its PHPDoc.
+        /** @var mixed $code */
         $code = $exception->getCode();
         if (is_int($code) || (is_string($code) && preg_match('/^[A-Z0-9]{5}$/D', $code) === 1)) {
             $details['source_error_code'] = $code;
