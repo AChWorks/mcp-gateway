@@ -11,7 +11,7 @@ This index helps contributors and operators find the **appropriate maintained re
 | Stable Target identity, connector registry/lifecycle and authorization rules | [Target and connector foundation](TARGET-CONNECTOR-FOUNDATION.md) |
 | New provider/Target adapter integration and conformance | [Connector integration guide](CONNECTOR-INTEGRATION-GUIDE.md) |
 | Registered ArvanCloud Machine User REST/OpenAPI Targets, authorization and request limits | [ArvanCloud API connector](ARVANCLOUD-API-CONNECTOR.md) |
-| Reviewed, bounded downstream MCP-over-HTTPS wire primitive (not a generic Target) | [Outbound MCP transport](OUTBOUND-MCP-TRANSPORT.md) |
+| Shared downstream MCP-over-HTTPS wire profiles and WordPress negotiation (not a generic Target) | [Outbound MCP transport](OUTBOUND-MCP-TRANSPORT.md) |
 | Result completeness, independently typed limits, file integrity and outcome uncertainty | [Remote I/O contract](REMOTE-IO-CONTRACT.md) |
 | SSH trust, OS execution, Jobs and SFTP | [Direct SSH connector](DIRECT-SSH-CONNECTOR.md) |
 | v3 SSH diagnostics and conditional patch/verification contracts | [SSH operator capabilities](SSH-OPERATOR-CAPABILITIES.md) |
