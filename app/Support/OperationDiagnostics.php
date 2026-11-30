@@ -115,9 +115,13 @@ final class OperationDiagnostics
             'connection_setup', 'relay_socks_connect', 'response_transfer', 'response_body',
             'remote_http', 'operation', 'admission', 'unknown',
             'batch_dispatch', 'batch_finalize', 'batch_reconciliation',
-            'prepublication',
+            'prepublication', 'discovery', 'initialize', 'initialized_notification',
         ], true)) {
             $safe['failure_stage'] = $stage;
+        }
+        $downstreamMethod = $details['downstream_mcp_method'] ?? null;
+        if (is_string($downstreamMethod) && in_array($downstreamMethod, [...self::MCP_METHODS, 'notifications/initialized'], true)) {
+            $safe['downstream_mcp_method'] = $downstreamMethod;
         }
         // Trusted OAuth authenticators record exact rejected phases/reasons
         // without copying request bodies, JWT claims, secrets or provider text.
@@ -186,6 +190,11 @@ final class OperationDiagnostics
         $status = $details['http_status'] ?? $details['remote_http_status'] ?? null;
         if (is_int($status) && $status >= 100 && $status <= 599) {
             $safe['remote_http_status'] = $status;
+        }
+        $upstreamRequestId = $details['upstream_request_id'] ?? null;
+        if (is_string($upstreamRequestId) && $upstreamRequestId !== '' && strlen($upstreamRequestId) <= 128
+            && preg_match('/[\x00-\x1f\x7f]/', $upstreamRequestId) !== 1) {
+            $safe['upstream_request_id'] = DiagnosticRedactor::text($upstreamRequestId);
         }
         $notSent = $details['pre_dispatch'] ?? $details['request_not_sent'] ?? null;
         if (is_bool($notSent)) {

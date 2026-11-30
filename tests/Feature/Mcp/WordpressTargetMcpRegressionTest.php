@@ -25,6 +25,7 @@ use App\Infrastructure\OAuth\OAuthAuthorizationStore;
 use App\Models\User;
 use DateTimeImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
@@ -794,7 +795,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'serverInfo' => ['name' => 'fixture', 'version' => '1']],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 
@@ -1031,7 +1032,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'serverInfo' => ['name' => 'fixture', 'version' => '1']],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 
@@ -1045,7 +1046,9 @@ final class WordpressTargetMcpRegressionTest extends TestCase
                 if ($ability === 'demo/write') {
                     $targetCalls++;
 
-                    return Http::failedConnection();
+                    // A ConnectException proves no connection; model a
+                    // genuinely lost response without that no-send proof.
+                    throw new ConnectionException('Synthetic response lost after dispatch.');
                 }
             }
 
@@ -1115,7 +1118,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'serverInfo' => ['name' => 'fixture', 'version' => '1']],
                 ], 200, ['Mcp-Session-Id' => 'session-alpha']);
             }
 

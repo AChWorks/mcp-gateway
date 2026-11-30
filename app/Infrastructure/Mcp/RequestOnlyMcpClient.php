@@ -6,7 +6,6 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
-use App\Support\OperationDiagnostics;
 use Closure;
 use Mcp\Schema\Enum\ProtocolVersion;
 
@@ -165,31 +164,15 @@ final readonly class RequestOnlyMcpClient
                 $this->relays->httpRouteAtEpoch($bound->recordId, $epoch, $relay, true);
                 $bound->assertCurrentGrant();
             }, $responseLimit, requestLimit: $requestLimit, toolSchema: $toolSchema);
-        } catch (UnsafeOutboundTarget $exception) {
-            throw new OutboundMcpFailure(
-                'unsafe_target', 'not_executed', 'egress',
-                'The bound MCP destination did not pass outbound security policy.', $exception->diagnostics(), null, null, $exception,
-            );
-        } catch (OutboundRequestException $exception) {
-            throw new OutboundMcpFailure(
-                $exception->reason, $exception->preDispatch ? 'not_executed' : 'unknown', 'transport',
-                'Downstream MCP transport failed; the request was not replayed.',
-                $exception->details,
-                null, null, $exception,
-            );
+        } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
+            // Route resolution can fail before the shared HTTP boundary.
+            throw OutboundMcpTransport::transportFailure($exception, $method);
         }
 
-        $this->transport->requireHttpSuccess($response, $connection);
+        $this->transport->requireHttpSuccess($response, $connection, $rpcId);
         $wire = $this->transport->decode($response, $rpcId, $connection->protocol);
         if (property_exists($wire, 'error')) {
-            throw new OutboundMcpFailure(
-                'downstream_rpc_error', 'unknown', 'protocol',
-                'Downstream MCP returned a JSON-RPC error.', [
-                    'rpc_code' => $wire->error->code,
-                    ...OperationDiagnostics::safeContext(['source_error_message' => OutboundMcpTransport::redactText($wire->error->message, $bound->authorizationHeader())]),
-                ],
-                null, OutboundMcpTransport::safeId($response->header('X-Request-ID'), $bound->authorizationHeader()),
-            );
+            throw $this->transport->rpcFailure($response, $connection, $wire->error);
         }
 
         return get_object_vars($wire->result);

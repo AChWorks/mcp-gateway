@@ -31,6 +31,42 @@ final readonly class OutboundMcpConnection
         return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId);
     }
 
+    /**
+     * Exact known connection-secret replacement for application/diagnostic
+     * projections, never for the wire payload. JSON objects become arrays
+     * only at this projection boundary.
+     */
+    public function redactSecrets(mixed $value): mixed
+    {
+        $token = str_starts_with($this->authorization, 'Bearer ') ? substr($this->authorization, 7) : '';
+        $secrets = array_values(array_filter([$this->authorization, $token, $this->sessionId],
+            static fn (?string $secret): bool => $secret !== null && $secret !== ''));
+        usort($secrets, static fn (string $left, string $right): int => strlen($right) <=> strlen($left));
+
+        return self::redactValue($value, $secrets);
+    }
+
+    /** @param list<string> $secrets */
+    private static function redactValue(mixed $value, array $secrets): mixed
+    {
+        if (is_string($value)) {
+            return str_replace($secrets, '[redacted]', $value);
+        }
+        if ($value instanceof \stdClass) {
+            $value = get_object_vars($value);
+        }
+        if (! is_array($value)) {
+            return $value;
+        }
+        $result = [];
+        foreach ($value as $key => $item) {
+            $safeKey = is_string($key) ? str_replace($secrets, '[redacted]', $key) : $key;
+            $result[$safeKey] = self::redactValue($item, $secrets);
+        }
+
+        return $result;
+    }
+
     /** @return array<string, mixed> */
     public function __debugInfo(): array
     {

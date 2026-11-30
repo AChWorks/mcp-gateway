@@ -15,6 +15,7 @@ use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
+use Mcp\Schema\Wire\McpHeader;
 use Mcp\Server;
 use Tests\TestCase;
 
@@ -629,31 +630,53 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
             ->setServerInfo('independent-sdk-peer', '1.0.0')
             ->setHeaderValidator(true)
             ->addTool(
-                handler: static fn (string $subject): array => ['subject' => $subject],
+                handler: static fn (string $subject, array $context): array => ['subject' => $subject, 'nested' => $context['subject'] ?? null],
                 name: 'test.read',
                 description: 'An independent SDK tool.',
                 inputSchema: [
                     'type' => 'object',
-                    'properties' => ['subject' => ['type' => 'string', 'x-mcp-header' => 'Subject']],
-                    'required' => ['subject'],
+                    'properties' => [
+                        'subject' => ['type' => 'string', 'x-mcp-header' => 'Subject'],
+                        'context' => ['type' => 'object', 'properties' => [
+                            'subject' => ['type' => ['string', 'null'], 'x-mcp-header' => 'Nested'],
+                            // SDK server validation decodes empty objects as arrays. Assert the raw wire shape below.
+                            'empty_object' => [],
+                            'empty_list' => ['type' => 'array'],
+                        ], 'required' => ['empty_object', 'empty_list']],
+                    ],
+                    'required' => ['subject', 'context'],
                 ],
                 outputSchema: [
                     'type' => 'object',
-                    'properties' => ['subject' => ['type' => 'string']],
-                    'required' => ['subject'],
+                    'properties' => ['subject' => ['type' => 'string'], 'nested' => ['type' => ['string', 'null']]],
+                    'required' => ['subject', 'nested'],
                 ],
             )
             ->buildStateless();
 
-        Http::fake(function (Request $request) use ($server) {
+        $arguments = [];
+        Http::fake(function (Request $request) use ($server, &$arguments) {
             $headers = [];
             foreach ($request->headers() as $key => $values) {
                 $headers[$key] = $values[0];
             }
             if (($request->data()['method'] ?? null) === 'tools/call') {
                 self::assertTrue($request->hasHeader('Mcp-Param-Subject', 'independent'));
+                $wire = json_decode($request->body(), false, 512, JSON_THROW_ON_ERROR);
+                $context = $wire->params->arguments->context;
+                self::assertInstanceOf(\stdClass::class, $context);
+                self::assertInstanceOf(\stdClass::class, $context->empty_object);
+                self::assertSame([], $context->empty_list);
+                $nested = $context->subject ?? null;
+                if ($nested === null) {
+                    self::assertFalse($request->hasHeader('Mcp-Param-Nested'));
+                } else {
+                    self::assertTrue($request->hasHeader('Mcp-Param-Nested', McpHeader::encode($nested)));
+                }
+                $arguments[] = json_encode($wire->params->arguments, JSON_THROW_ON_ERROR);
             }
             $result = $server->handle($request->body(), $headers);
+            self::assertSame(200, $result->httpStatus, $result->toJson());
 
             return Http::response($result->toJson(), $result->httpStatus, ['Content-Type' => 'application/json']);
         });
@@ -664,9 +687,19 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         $tools = $client->listTools($target, $bound, 'corr-one')['tools'];
         self::assertCount(1, $tools);
         $schema = json_decode(json_encode($tools[0]->inputSchema, JSON_THROW_ON_ERROR), true, 64, JSON_THROW_ON_ERROR);
-        $result = $client->callTool($target, $bound, $tools[0]->name, ['subject' => 'independent'], false, 'corr-one', toolSchema: $schema);
-        self::assertSame('independent', $result['structuredContent']->subject);
-        Http::assertSentCount(3);
+        // The two PHP representations serialize to the same JSON object.
+        // Null and absent properties contribute no header; Unicode uses SDK encoding.
+        foreach ([['subject' => "Unicode \u{0633}\u{0644}\u{0627}\u{0645}"], ['subject' => null], []] as $mirrored) {
+            $context = [...$mirrored, 'empty_object' => (object) [], 'empty_list' => []];
+            foreach ([$context, (object) $context] as $representation) {
+                $result = $client->callTool($target, $bound, $tools[0]->name,
+                    ['subject' => 'independent', 'context' => $representation], false, 'corr-one', toolSchema: $schema);
+                self::assertSame('independent', $result['structuredContent']->subject);
+                self::assertSame($mirrored['subject'] ?? null, $result['structuredContent']->nested);
+            }
+            self::assertSame($arguments[count($arguments) - 2], $arguments[count($arguments) - 1]);
+        }
+        Http::assertSentCount(8);
     }
 
     public function test_generic_tool_fault_does_not_trust_provider_specific_outcome_claims(): void

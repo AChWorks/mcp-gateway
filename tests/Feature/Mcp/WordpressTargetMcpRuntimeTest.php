@@ -17,16 +17,22 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
 use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
+use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Mcp\GatewayMcpEndpoint;
+use App\Infrastructure\Mcp\OutboundMcpProtocolObservation;
 use App\Models\User;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpClientFactory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -310,6 +316,387 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         $this->rejectModernCall = false;
         self::assertTrue($handlers->execute($owner, 'alpha', 'demo/read', [])['ok']);
         self::assertSame(['server/discover', 'tools/call', 'tools/call'], array_column($this->sessionTraffic, 'method'));
+    }
+
+    public function test_discovery_rejection_needs_explicit_profile_evidence_and_retains_observed_diagnostics(): void
+    {
+        $owner = $this->user('owner');
+        $target = $this->pair('alpha');
+        $handler = app(WordpressTargetMcpToolHandlers::class);
+        $cases = [
+            ['legacy-session', 400, -32600, 'Invalid Request: Missing Mcp-Session-Id header', null, true, ''],
+            ['legacy-method', 200, -32601, 'Method not found', null, true, ''],
+            ['legacy-version', 426, -32022, 'Unsupported protocol version', ['requested' => '2026-07-28', 'supported' => ['2025-11-25']], true, ''],
+            ['unrelated-invalid', 400, -32600, 'Invalid Request: provider validation failed for alpha-access', null, false, 'protocol_error'],
+            ['unrelated-internal', 200, -32603, 'Internal error on /srv/provider.php', null, false, 'protocol_error'],
+            ['http-internal', 500, -32603, 'Internal error on /srv/provider.php', null, false, 'protocol_error'],
+            ['unproven-version', 426, -32022, 'Unsupported protocol version', ['supported' => ['2025-11-25']], false, 'protocol_error'],
+            ['auth-before-fallback', 401, -32600, 'Invalid Request: Missing Mcp-Session-Id header', null, false, 'downstream_auth'],
+        ];
+        foreach ($cases as [$name, $status, $code, $message, $data, $fallback, $publicCode]) {
+            OutboundMcpProtocolObservation::retire((string) $target->getKey());
+            $methods = [];
+            Http::swap(new HttpClientFactory);
+            Http::preventStrayRequests();
+            Http::fake(function (Request $request) use (&$methods, $status, $code, $message, $data) {
+                $rpc = $request->data();
+                $methods[] = $request->method() === 'DELETE' ? 'DELETE' : $rpc['method'];
+                if (($rpc['method'] ?? null) === 'server/discover') {
+                    return Http::response([
+                        'jsonrpc' => '2.0', 'id' => $rpc['id'],
+                        'error' => ['code' => $code, 'message' => $message, ...($data === null ? [] : ['data' => $data])],
+                    ], $status, ['Content-Type' => 'application/json', 'X-Request-ID' => 'provider-request-42']);
+                }
+
+                return $this->bridgeResponse($request);
+            });
+            $result = $handler->read($owner, 'alpha');
+            self::assertSame($fallback, $result['ok'], $name);
+            if ($fallback) {
+                self::assertSame(['server/discover', 'initialize', 'notifications/initialized', 'tools/call', 'DELETE'], $methods, $name);
+
+                continue;
+            }
+            self::assertSame(['server/discover'], $methods, $name);
+            self::assertSame($publicCode, $result['error']['code'], $name);
+            $event = $this->diagnosticEvent($owner, $result);
+            self::assertSame('failure', $event['outcome']);
+            $details = $event['diagnostics'];
+            self::assertSame('discovery', $details['failure_stage'], $name);
+            self::assertSame($status, $details['remote_http_status'], $name);
+            self::assertSame($code, $details['source_error_code'], $name);
+            self::assertSame(str_replace('alpha-access', '[redacted]', $message), $details['source_error_message'], $name);
+            self::assertSame('provider-request-42', $details['upstream_request_id']);
+            self::assertFalse($details['effect_unconfirmed']);
+        }
+    }
+
+    public function test_initialize_error_and_incomplete_initialize_result_preserve_evidence_without_tool_dispatch(): void
+    {
+        $owner = $this->user('owner');
+        $target = $this->pair('alpha');
+        $handler = app(WordpressTargetMcpToolHandlers::class);
+        foreach (['rpc-error', 'missing-server-info', 'wrong-capabilities'] as $case) {
+            OutboundMcpProtocolObservation::retire((string) $target->getKey());
+            $methods = [];
+            Http::swap(new HttpClientFactory);
+            Http::preventStrayRequests();
+            Http::fake(function (Request $request) use (&$methods, $case) {
+                $rpc = $request->data();
+                $methods[] = $request->method() === 'DELETE' ? 'DELETE' : $rpc['method'];
+                if (($rpc['method'] ?? null) === 'initialize') {
+                    $payload = $case === 'rpc-error'
+                        ? ['error' => ['code' => -32603, 'message' => 'Provider initialize failed: alpha-access / test-session /srv/plugin.php']]
+                        : ['result' => [
+                            'protocolVersion' => '2025-11-25',
+                            'capabilities' => $case === 'wrong-capabilities' ? [] : (object) [],
+                            ...($case === 'missing-server-info' ? [] : ['serverInfo' => ['name' => 'fixture', 'version' => '1']]),
+                        ]];
+
+                    return Http::response(['jsonrpc' => '2.0', 'id' => $rpc['id'], ...$payload], 200,
+                        ['Content-Type' => 'application/json', 'Mcp-Session-Id' => 'test-session']);
+                }
+
+                return $this->bridgeResponse($request);
+            });
+            $result = $handler->read($owner, 'alpha');
+            self::assertFalse($result['ok']);
+            self::assertSame('protocol_error', $result['error']['code']);
+            self::assertSame($case === 'rpc-error' ? ['server/discover', 'initialize'] : ['server/discover', 'initialize', 'DELETE'], $methods);
+            $details = $this->diagnosticEvent($owner, $result)['diagnostics'];
+            self::assertSame('initialize', $details['failure_stage']);
+            self::assertSame(200, $details['remote_http_status']);
+            self::assertSame($case === 'rpc-error' ? -32603 : 'invalid_initialize', $details['source_error_code']);
+            if ($case === 'rpc-error') {
+                self::assertSame('Provider initialize failed: [redacted] / [redacted] /srv/plugin.php', $details['source_error_message']);
+            }
+        }
+    }
+
+    public function test_cold_and_warm_outbound_rejections_retain_proven_no_send_and_policy_evidence(): void
+    {
+        $owner = $this->user('owner');
+        $this->modernPeer = true;
+        $target = $this->pair('alpha');
+        $handler = app(WordpressTargetMcpToolHandlers::class);
+        foreach ([false, true] as $warm) {
+            foreach (['policy', 'deadline'] as $kind) {
+                OutboundMcpProtocolObservation::retire((string) $target->getKey());
+                $resolver = new class implements DnsResolver
+                {
+                    public int $calls = 0;
+
+                    public int $failAt = PHP_INT_MAX;
+
+                    public string $kind = 'policy';
+
+                    public function resolve(string $host, ?int $deadlineNs = null): array
+                    {
+                        if (++$this->calls === $this->failAt) {
+                            if ($this->kind === 'deadline') {
+                                throw new OutboundRequestException('network_failure', 'Fixture deadline before dispatch.', ['failure_stage' => 'dns_timeout'], true);
+                            }
+
+                            return ['127.0.0.1'];
+                        }
+
+                        return ['1.1.1.1'];
+                    }
+                };
+                $this->app->instance(DnsResolver::class, $resolver);
+                $handler = app(WordpressTargetMcpToolHandlers::class);
+                if ($warm) {
+                    self::assertTrue($handler->read($owner, 'alpha')['ok']);
+                }
+                $resolver->calls = 0;
+                $resolver->failAt = $warm ? 2 : 1;
+                $resolver->kind = $kind;
+                $this->sessionTraffic = [];
+                $this->downstream = [];
+                $result = $handler->execute($owner, 'alpha', 'demo/write', []);
+                self::assertFalse($result['ok']);
+                self::assertSame($kind === 'policy' ? 'unsafe_target' : 'network_failure', $result['error']['code']);
+                self::assertSame($warm ? ['tools/call'] : [], array_column($this->sessionTraffic, 'method'));
+                self::assertSame($warm ? ['wp-ai-bridge/abilities-read'] : [], array_column($this->downstream, 'ability'));
+                $event = $this->diagnosticEvent($owner, $result);
+                self::assertSame('failure', $event['outcome']);
+                $details = $event['diagnostics'];
+                self::assertTrue($details['request_not_sent']);
+                self::assertFalse($details['effect_unconfirmed']);
+                self::assertSame($warm ? 'tools/call' : 'server/discover', $details['downstream_mcp_method']);
+                if ($kind === 'policy') {
+                    self::assertSame('dns_non_public', $details['outbound_rejection_reason']);
+                    self::assertSame('127.0.0.1', $details['outbound_rejected_address']);
+                    self::assertSame('gateway_admission', $details['failure_origin']);
+                } else {
+                    self::assertSame('dns_timeout', $details['failure_stage']);
+                    self::assertSame('gateway_transport', $details['failure_origin']);
+                }
+            }
+        }
+    }
+
+    public function test_dispatched_mutation_http_and_lost_response_failures_remain_unknown_without_replay(): void
+    {
+        $owner = $this->user('owner');
+        $this->modernPeer = true;
+        $target = $this->pair('alpha');
+        $handler = app(WordpressTargetMcpToolHandlers::class);
+        foreach ([400, 426, 500, 401, 'timeout'] as $failure) {
+            OutboundMcpProtocolObservation::retire((string) $target->getKey());
+            Http::swap(new HttpClientFactory);
+            Http::preventStrayRequests();
+            $methods = [];
+            Http::fake(function (Request $request) use (&$methods, $failure) {
+                $rpc = $request->data();
+                $methods[] = $rpc['method'];
+                if (($rpc['params']['arguments']['ability_name'] ?? null) === 'demo/write') {
+                    if ($failure === 'timeout') {
+                        throw new ConnectionException('cURL error 28: synthetic response lost after dispatch.');
+                    }
+
+                    return Http::response([
+                        'jsonrpc' => '2.0', 'id' => $rpc['id'],
+                        'error' => ['code' => -32603, 'message' => 'Provider result unavailable on /srv/plugin.php'],
+                    ], $failure, ['Content-Type' => 'application/json']);
+                }
+
+                return $this->bridgeResponse($request);
+            });
+            self::assertTrue($handler->read($owner, 'alpha')['ok']);
+            $methods = [];
+            $result = $handler->execute($owner, 'alpha', 'demo/write', []);
+            self::assertSame('outcome_unknown', $result['error']['code']);
+            self::assertSame(['tools/call', 'tools/call'], $methods);
+            $event = $this->diagnosticEvent($owner, $result);
+            self::assertSame('unknown', $event['outcome']);
+            self::assertTrue($event['diagnostics']['effect_unconfirmed']);
+            self::assertFalse($event['diagnostics']['request_not_sent']);
+            if (is_int($failure)) {
+                self::assertSame($failure, $event['diagnostics']['remote_http_status']);
+                self::assertSame(-32603, $event['diagnostics']['source_error_code']);
+            } else {
+                self::assertSame('request_timeout', $event['diagnostics']['failure_stage']);
+            }
+        }
+
+        OutboundMcpProtocolObservation::retire((string) $target->getKey());
+        Http::swap(new HttpClientFactory);
+        Http::preventStrayRequests();
+        $methods = [];
+        Http::fake(static function (Request $request) use (&$methods) {
+            $methods[] = $request->data()['method'];
+            throw new ConnectionException('Synthetic discovery response lost.');
+        });
+        $cold = $handler->execute($owner, 'alpha', 'demo/write', []);
+        self::assertSame('network_failure', $cold['error']['code']);
+        self::assertSame(['server/discover'], $methods);
+        $event = $this->diagnosticEvent($owner, $cold);
+        self::assertSame('failure', $event['outcome']);
+        self::assertFalse($event['diagnostics']['request_not_sent']);
+        self::assertFalse($event['diagnostics']['effect_unconfirmed']);
+    }
+
+    public function test_legacy_tool_errors_remove_bearer_and_session_echoes_without_losing_other_evidence(): void
+    {
+        $owner = $this->user('owner');
+        $this->pair('alpha');
+        foreach (['rpc', 'tool'] as $kind) {
+            Http::swap(new HttpClientFactory);
+            Http::preventStrayRequests();
+            Http::fake(function (Request $request) use ($kind) {
+                $rpc = $request->data();
+                if (($rpc['params']['arguments']['ability_name'] ?? null) === 'demo/read') {
+                    $message = 'Provider error for alpha-access and test-session on /srv/plugin.php';
+                    $data = ['field' => 'menu', 'echo' => 'test-session'];
+                    $payload = $kind === 'rpc'
+                        ? ['error' => ['code' => -32602, 'message' => $message, 'data' => $data]]
+                        : ['result' => ['isError' => true, 'content' => [['type' => 'text', 'text' => $message]],
+                            'structuredContent' => ['error' => ['code' => 'plugin_error', 'data' => $data]]]];
+
+                    return Http::response(['jsonrpc' => '2.0', 'id' => $rpc['id'], ...$payload], 200);
+                }
+
+                return $this->bridgeResponse($request);
+            });
+            $result = app(WordpressTargetMcpToolHandlers::class)->execute($owner, 'alpha', 'demo/read', []);
+            self::assertSame($kind === 'rpc' ? 'protocol_error' : 'downstream_rejected', $result['error']['code']);
+            $details = $this->diagnosticEvent($owner, $result)['diagnostics'];
+            self::assertSame('Provider error for [redacted] and [redacted] on /srv/plugin.php', $details['source_error_message']);
+            self::assertSame('menu', $details['source_error_details']['field']);
+            self::assertSame('[redacted]', $details['source_error_details']['echo']);
+            self::assertStringNotContainsString('test-session', json_encode($details, JSON_THROW_ON_ERROR));
+            self::assertStringNotContainsString('alpha-access', json_encode($details, JSON_THROW_ON_ERROR));
+        }
+    }
+
+    public function test_real_file_cache_observation_replaces_credential_and_route_generations_and_retires_on_removal(): void
+    {
+        $owner = $this->user('owner');
+        $this->modernPeer = true;
+        $target = $this->pair('alpha');
+        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())->sole();
+        $vault = app(WpAiBridgeTargetVault::class);
+        $relay = ConnectionRelay::query()->create([
+            'relay_id' => 'observation-route', 'display_name' => 'Observation fixture',
+            'control_host' => '192.0.2.2', 'control_port' => 22, 'control_user' => 'fixture',
+            'control_host_key' => 'ssh-ed25519 '.base64_encode(pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat('c', 32)),
+            'local_socks_port' => 46082,
+        ]);
+        DB::table('connection_relays')->where('id', $relay->getKey())->update(['enabled' => true]);
+
+        $directory = sys_get_temp_dir().'/mcp-observation-'.Str::random(16);
+        File::ensureDirectoryExists($directory);
+        $previousFile = config('cache.stores.file');
+        $previousDefault = config('cache.default');
+        config()->set('cache.stores.file.path', $directory);
+        config()->set('cache.stores.file.lock_path', $directory);
+        config()->set('cache.default', 'file');
+        Cache::purge('file');
+        $id = (string) $target->getKey();
+        try {
+            $handler = app(WordpressTargetMcpToolHandlers::class);
+            $bindings = app(TargetTransportBinding::class);
+            $firstFiles = null;
+            $lastObservation = null;
+            for ($generation = 0; $generation < 8; $generation++) {
+                if ($generation > 0) {
+                    $material = $vault->openCredential($target, $credential);
+                    $credential->forceFill(['encrypted_payload' => $vault->sealCredential(
+                        $target, $material['client_id'], $material['resource_url'], 'alpha-access-'.$generation,
+                        'alpha-refresh-'.$generation, $material['access_expires_at'], $material['scopes'],
+                    )])->save();
+                    DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->increment('generation');
+                    $fresh = $target->fresh();
+                    self::assertTrue($bindings->change($fresh, $bindings->revision($fresh), $generation % 2 === 0 ? null : 'observation-route'));
+                }
+                $this->sessionTraffic = [];
+                self::assertTrue($handler->read($owner, 'alpha')['ok']);
+                self::assertSame(['server/discover', 'tools/call'], array_column($this->sessionTraffic, 'method'));
+                $observation = OutboundMcpProtocolObservation::read($id);
+                self::assertNotNull($observation);
+                self::assertNotSame($lastObservation, $observation);
+                $lastObservation = $observation;
+                $firstFiles ??= count(File::allFiles($directory));
+                self::assertSame($firstFiles, count(File::allFiles($directory)), 'Rotating material/route must not accumulate physical cache entries.');
+                $this->sessionTraffic = [];
+                self::assertTrue($handler->read($owner, 'alpha')['ok']);
+                self::assertSame(['tools/call'], array_column($this->sessionTraffic, 'method'));
+            }
+            self::assertGreaterThanOrEqual(1, $firstFiles);
+            DB::transaction(static fn () => $credential->delete());
+            self::assertNull(OutboundMcpProtocolObservation::read($id));
+            self::assertLessThan($firstFiles, count(File::allFiles($directory)));
+            // Target deletion cascades the credential, so the Target hook must
+            // also retire an observation without relying on credential events.
+            $removed = $this->pair('removed-observation');
+            $removedId = (string) $removed->getKey();
+            self::assertTrue($handler->read($owner, 'removed-observation')['ok']);
+            self::assertNotNull(OutboundMcpProtocolObservation::read($removedId));
+            DB::transaction(static fn () => $removed->delete());
+            self::assertNull(OutboundMcpProtocolObservation::read($removedId));
+        } finally {
+            config()->set('cache.default', $previousDefault);
+            config()->set('cache.stores.file', $previousFile);
+            Cache::purge('file');
+            File::deleteDirectory($directory);
+        }
+    }
+
+    public function test_same_endpoint_transitions_from_legacy_to_modern_and_back_without_replaying_failed_write(): void
+    {
+        $owner = $this->user('owner');
+        $this->pair('alpha');
+        $handler = app(WordpressTargetMcpToolHandlers::class);
+        $this->sessionTraffic = [];
+        self::assertTrue($handler->read($owner, 'alpha')['ok']);
+        self::assertSame(['server/discover', 'initialize', 'notifications/initialized', 'tools/call', 'DELETE'], array_column($this->sessionTraffic, 'method'));
+        $this->modernPeer = true;
+        $this->travel(301)->seconds();
+        try {
+            $this->sessionTraffic = [];
+            self::assertTrue($handler->read($owner, 'alpha')['ok']);
+            self::assertSame(['server/discover', 'tools/call'], array_column($this->sessionTraffic, 'method'));
+            Http::swap(new HttpClientFactory);
+            Http::preventStrayRequests();
+            $methods = [];
+            Http::fake(function (Request $request) use (&$methods) {
+                $rpc = $request->data();
+                $methods[] = $request->method() === 'DELETE' ? 'DELETE' : $rpc['method'];
+                if (($rpc['params']['arguments']['ability_name'] ?? null) === 'demo/write') {
+                    $this->modernPeer = false;
+
+                    return Http::response([
+                        'jsonrpc' => '2.0', 'id' => $rpc['id'],
+                        'error' => ['code' => -32022, 'message' => 'Unsupported protocol version',
+                            'data' => ['requested' => '2026-07-28', 'supported' => ['2025-11-25']]],
+                    ], 426, ['Content-Type' => 'application/json']);
+                }
+
+                return $this->bridgeResponse($request);
+            });
+            $write = $handler->execute($owner, 'alpha', 'demo/write', []);
+            self::assertSame('outcome_unknown', $write['error']['code']);
+            self::assertSame(['tools/call', 'tools/call'], $methods);
+            $methods = [];
+            self::assertTrue($handler->read($owner, 'alpha')['ok']);
+            self::assertSame(['server/discover', 'initialize', 'notifications/initialized', 'tools/call', 'DELETE'], $methods);
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    /** @param array<string,mixed> $result
+     * @return array<string,mixed>
+     */
+    private function diagnosticEvent(User $owner, array $result): array
+    {
+        $reference = $result['error']['diagnostic_reference'];
+        $lookup = app(OperationDiagnosticsMcpToolHandlers::class)->read($owner, $reference);
+        self::assertTrue($lookup['ok']);
+        self::assertCount(1, $lookup['events']);
+
+        return $lookup['events'][0];
     }
 
     public function test_selected_group_execution_has_bounded_membership_queries_and_keeps_denials(): void
@@ -1402,7 +1789,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
                 return Http::response([
                     'jsonrpc' => '2.0',
                     'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'serverInfo' => ['name' => 'fixture', 'version' => '1']],
                 ], 200, ['Mcp-Session-Id' => 'test-session']);
             }
             if (($payload['method'] ?? null) === 'tools/call') {

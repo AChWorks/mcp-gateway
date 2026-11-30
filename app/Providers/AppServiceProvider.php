@@ -8,11 +8,13 @@ use App\Application\Batch\TargetBatchProviderRegistry;
 use App\Application\Operations\OperationalSettings;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshTcpAddressPolicy;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Http\SystemDnsResolver;
+use App\Infrastructure\Mcp\OutboundMcpProtocolObservation;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Models\User;
 use App\Support\AtomicFileRateLimiter;
@@ -51,6 +53,17 @@ class AppServiceProvider extends ServiceProvider
         // without a DB or remote-network dependency. Deployment health checks the
         // persisted immutable bindings after migrations.
         app(ClientProfileRegistry::class)->configured();
+
+        // Protocol observations are advisory, but their physical cache
+        // lifecycle follows the immutable registered Target/binding.
+        Target::deleted(static function (Target $target): void {
+            $id = (string) $target->getKey();
+            $target->getConnection()->afterCommit(static fn () => OutboundMcpProtocolObservation::retire($id));
+        });
+        TargetCredential::deleted(static function (TargetCredential $credential): void {
+            $id = (string) $credential->target_record_id;
+            $credential->getConnection()->afterCommit(static fn () => OutboundMcpProtocolObservation::retire($id));
+        });
 
         foreach (GatewayPermission::cases() as $permission) {
             Gate::define(

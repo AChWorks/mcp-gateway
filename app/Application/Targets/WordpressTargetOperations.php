@@ -399,11 +399,11 @@ final readonly class WordpressTargetOperations
     private function safeDetails(WpAiBridgeTargetConnectionException|WpAiBridgeMcpException $exception): array
     {
         return [
+            // Keep the first evidenced local policy cause when supplied,
+            // rather than replace it with the connector wrapper message.
+            'gateway_error_message' => $exception->getMessage(),
             ...($exception instanceof WpAiBridgeMcpException
                 ? $exception->details : $exception->diagnostics),
-            // Preserve the actual Gateway/connector exception message for
-            // authorized operator diagnostics, not as the public MCP message.
-            'gateway_error_message' => $exception->getMessage(),
             'exception_class' => $exception::class,
         ];
     }

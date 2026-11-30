@@ -369,7 +369,7 @@ final class TargetBatchWordpressFakeFixtureTest extends TestCase
                 }
 
                 return Http::response(['jsonrpc' => '2.0', 'id' => 1,
-                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) []],
+                    'result' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'serverInfo' => ['name' => 'fixture', 'version' => '1']],
                 ], 200, ['Mcp-Session-Id' => 'batch-test-session']);
             }
             if (($data['method'] ?? null) === 'tools/call') {

@@ -228,25 +228,16 @@ final readonly class WpAiBridgeMcpClient
 
         try {
             return $this->transport->withConnection(
-                $endpoint, $scope,
+                $endpoint, $routing['target_record_id'], $scope,
                 $this->guard($routing, $authorize, admitRemoteEffect: $admitRemoteEffect),
-                $this->guard($routing, null, true), $operation, $timing,
+                $this->guard($routing, null, true),
+                fn () => $this->targetConnections->assertCurrentMcpCredential($routing),
+                $operation, $timing,
             );
-        } catch (OutboundRequestException $exception) {
-            throw new WpAiBridgeMcpException($exception->reason, 'WP AI Bridge MCP negotiation failed.', $exception, $exception->details);
         } catch (OutboundMcpFailure $exception) {
-            $auth = in_array($exception->reason, ['downstream_unauthenticated', 'downstream_forbidden'], true);
-            throw new WpAiBridgeMcpException(
-                $auth ? 'downstream_auth' : 'protocol_error',
-                $auth ? 'WP AI Bridge rejected the selected site credential.' : 'WP AI Bridge MCP negotiation failed.',
-                $exception, [
-                    ...$exception->details,
-                    'failure_origin' => $exception->phase === 'http' ? 'downstream_http' : 'downstream_mcp',
-                    'failure_stage' => $exception->phase === 'http' ? 'remote_http' : 'initialize',
-                    'source_error_code' => $exception->reason,
-                    'retry_safe' => false,
-                ],
-            );
+            // Discovery/initialize cannot execute the requested application
+            // Ability. Do not mask the original transport or RPC evidence.
+            throw $this->projectFailure($exception, false);
         }
     }
 
@@ -328,6 +319,7 @@ final readonly class WpAiBridgeMcpClient
      */
     private function callTool(OutboundMcpConnection $connection, string $ability, array $input, bool $mutationRisk, int $requestId, ?OperationTiming $timing, Closure $beforeDispatch): mixed
     {
+        $response = null;
         try {
             $response = $this->transport->post($connection, 'tools/call', [
                 'name' => self::EXECUTE_TOOL,
@@ -336,121 +328,34 @@ final readonly class WpAiBridgeMcpClient
                     'parameters' => $input === [] ? (object) [] : $input,
                 ],
             ], $requestId, $beforeDispatch, $mutationRisk ? null : $this->settings->responseLimitBytes(true), $timing);
-        } catch (OutboundRequestException $exception) {
-            if (! $mutationRisk && $exception->reason === 'response_too_large') {
-                throw new WpAiBridgeMcpException(
-                    'response_too_large',
-                    'The downstream read is larger than the Gateway response limit. Use a targeted/paginated read or adjust the bounded read limit.',
-                    $exception,
-                    [...$exception->details, 'failure_origin' => 'gateway_response'],
-                );
-            }
-
-            $reason = $mutationRisk ? 'outcome_unknown' : $exception->reason;
-            $message = $mutationRisk
-                ? 'The downstream mutation result is unknown and was not retried.'
-                : 'WP AI Bridge could not complete the downstream read.';
-            throw new WpAiBridgeMcpException($reason, $message, $exception, [
-                ...$exception->details,
-                'failure_origin' => $exception->reason === 'response_too_large'
-                    ? 'gateway_response' : 'gateway_transport',
-                'retry_safe' => false,
-            ]);
-        }
-
-        try {
-            $this->transport->requireHttpSuccess($response, $connection);
-        } catch (OutboundMcpFailure $exception) {
-            $evidence = [
-                'failure_origin' => 'downstream_http',
-                'failure_stage' => 'remote_http',
-                'http_status' => $response->status,
-                'retry_safe' => false,
-            ];
-            if ($response->status === 401 || $response->status === 403) {
-                throw new WpAiBridgeMcpException('downstream_auth', 'WP AI Bridge rejected the selected site credential.', $exception, $evidence);
-            }
-            if ($mutationRisk && ($response->status === 408 || $response->status === 429 || $response->status >= 500)) {
-                throw new WpAiBridgeMcpException('outcome_unknown', 'The downstream mutation result is unknown and was not retried.', $exception, $evidence);
-            }
-            throw new WpAiBridgeMcpException('protocol_error', 'WP AI Bridge returned an unexpected MCP HTTP status.', $exception, $evidence);
-        }
-
-        try {
+            $this->transport->requireHttpSuccess($response, $connection, $requestId);
             $wire = $this->transport->decode($response, $requestId, $connection->protocol);
-            if (isset($wire->result)) {
-                $this->transport->assertCompleteToolResult(get_object_vars($wire->result), $connection->protocol);
+            if (property_exists($wire, 'error')) {
+                throw $this->transport->rpcFailure($response, $connection, $wire->error);
             }
+            $this->transport->assertCompleteToolResult(get_object_vars($wire->result), $connection->protocol);
         } catch (OutboundMcpFailure $exception) {
-            $reason = $mutationRisk ? 'outcome_unknown' : 'protocol_error';
-            throw new WpAiBridgeMcpException($reason, $mutationRisk
-                ? 'The downstream mutation result is unknown and was not retried.'
-                : 'WP AI Bridge returned an invalid or incompatible MCP response.', $exception, [
-                    ...$exception->details,
-                    'failure_origin' => 'downstream_mcp',
-                    'failure_stage' => 'response_body',
-                    'source_error_code' => $exception->reason,
-                    'retry_safe' => false,
-                ]);
+            throw $this->projectFailure($exception, $mutationRisk, $response?->status);
         }
 
-        $payload = self::providerArrays($wire);
-        $authorization = $connection->authorizationHeader();
-
-        if (isset($payload['error'])) {
-            $reason = $mutationRisk ? 'outcome_unknown' : 'protocol_error';
-            $observed = is_array($payload['error']) ? $payload['error'] : [];
-            $evidence = [
-                'failure_origin' => 'downstream_mcp',
-                'failure_stage' => 'operation',
-                'effect_unconfirmed' => $mutationRisk,
-                'retry_safe' => false,
-            ];
-            if (is_string($observed['code'] ?? null) || is_int($observed['code'] ?? null)) {
-                $evidence['source_error_code'] = $this->redactBearerCredential(
-                    $observed['code'], $authorization,
-                );
-            }
-            if (is_string($observed['message'] ?? null)) {
-                $evidence['source_error_message'] = $this->redactBearerCredential(
-                    $observed['message'], $authorization,
-                );
-            }
-            if (array_key_exists('data', $observed)) {
-                $evidence['source_error_details'] = $this->redactBearerCredential(
-                    $observed['data'], $authorization,
-                );
-            }
-            $protocolFailure = in_array($observed['code'] ?? null, [-32600, -32601, -32022], true)
-                ? new OutboundMcpFailure('downstream_rpc_error', 'unknown', 'protocol', 'Downstream MCP rejected the message profile.')
-                : null;
-            throw new WpAiBridgeMcpException($reason, $mutationRisk
-                ? 'The downstream mutation result is unknown and was not retried.'
-                : 'WP AI Bridge returned an MCP protocol error.', $protocolFailure, $evidence);
-        }
-
-        $result = $payload['result'] ?? null;
-        if (! is_array($result)) {
-            $reason = $mutationRisk ? 'outcome_unknown' : 'protocol_error';
-            throw new WpAiBridgeMcpException($reason, $mutationRisk
-                ? 'The downstream mutation result is unknown and was not retried.'
-                : 'WP AI Bridge returned an invalid MCP tool result.');
-        }
+        // The shared wire validates object/list identity before the existing
+        // WordPress application-specific associative representation.
+        $result = self::providerArrays($wire->result);
 
         if (($result['isError'] ?? false) === true) {
             // Keep the original authenticated downstream error fields where
             // present. A provider WP_Error code may already be missing in the
             // upstream Adapter; do not manufacture it by parsing prose.
-            $observedMessage = $this->observedToolErrorMessage($result, $authorization);
+            $observedMessage = $this->observedToolErrorMessage($result, $connection);
             $structured = is_array($result['structuredContent'] ?? null)
                 ? $result['structuredContent'] : [];
             $remoteError = is_array($structured['error'] ?? null)
                 ? $structured['error'] : [];
-            $nativeCode = $this->redactBearerCredential(
-                $remoteError['code'] ?? $structured['error_code'] ?? null, $authorization,
+            $nativeCode = $connection->redactSecrets(
+                $remoteError['code'] ?? $structured['error_code'] ?? null,
             );
-            $nativeMessage = $this->redactBearerCredential(
-                $remoteError['message'] ?? $structured['error'] ?? null, $authorization,
+            $nativeMessage = $connection->redactSecrets(
+                $remoteError['message'] ?? $structured['error'] ?? null,
             );
             $nativeData = $remoteError['data'] ?? $structured['error_data'] ?? null;
             $details = [
@@ -459,6 +364,7 @@ final readonly class WpAiBridgeMcpClient
                 // Authenticated MCP-level error identity need not be the original
                 // provider/WordPress WP_Error identity (Adapter can strip it).
                 'provider_cause_unknown' => true,
+                'request_not_sent' => false,
                 'effect_unconfirmed' => $mutationRisk,
                 'retry_safe' => false,
             ];
@@ -472,7 +378,7 @@ final readonly class WpAiBridgeMcpClient
                 $details['source_error_structured_message'] = $nativeMessage;
             }
             if (array_key_exists('data', $remoteError) || array_key_exists('error_data', $structured)) {
-                $details['source_error_details'] = $this->redactBearerCredential($nativeData, $authorization);
+                $details['source_error_details'] = $connection->redactSecrets($nativeData);
             }
             throw new WpAiBridgeMcpException(
                 'downstream_rejected',
@@ -487,10 +393,48 @@ final readonly class WpAiBridgeMcpClient
             $reason = $mutationRisk ? 'outcome_unknown' : 'protocol_error';
             throw new WpAiBridgeMcpException($reason, $mutationRisk
                 ? 'The downstream mutation result is unknown and was not retried.'
-                : 'WP AI Bridge returned an incompatible Ability execution result.');
+                : 'WP AI Bridge returned an incompatible Ability execution result.', null, [
+                    'failure_origin' => 'downstream_mcp', 'failure_stage' => 'operation',
+                    'http_status' => $response->status, 'request_not_sent' => false,
+                    'effect_unconfirmed' => $mutationRisk, 'retry_safe' => false,
+                    'source_error_code' => 'invalid_provider_result',
+                ]);
         }
 
-        return $this->redactBearerCredential($structured['data'], $authorization);
+        return $connection->redactSecrets($structured['data']);
+    }
+
+    private function projectFailure(OutboundMcpFailure $exception, bool $mutationRisk, ?int $httpStatus = null): WpAiBridgeMcpException
+    {
+        $unknown = $mutationRisk && $exception->outcome === 'unknown';
+        $auth = in_array($exception->reason, ['downstream_unauthenticated', 'downstream_forbidden'], true);
+        $transport = in_array($exception->phase, ['transport', 'egress'], true);
+        $reason = match (true) {
+            $unknown => 'outcome_unknown',
+            $auth => 'downstream_auth',
+            $transport => $exception->reason,
+            default => 'protocol_error',
+        };
+        $message = match (true) {
+            $unknown => 'The downstream mutation result is unknown and was not retried.',
+            $auth => 'WP AI Bridge rejected the selected site credential.',
+            $reason === 'response_too_large' => 'The downstream read is larger than the Gateway response limit. Use a targeted/paginated read or adjust the bounded read limit.',
+            $reason === 'unsafe_target' => 'The bound WordPress MCP destination did not pass outbound security policy.',
+            $transport => 'WP AI Bridge could not complete the downstream request.',
+            default => 'WP AI Bridge returned an invalid or incompatible MCP response.',
+        };
+
+        return new WpAiBridgeMcpException($reason, $message, $exception, [
+            'failure_origin' => $exception->phase === 'input' ? 'gateway_admission' : 'downstream_mcp',
+            'failure_stage' => $exception->phase === 'input' ? 'admission' : 'response_body',
+            'source_error_code' => $exception->reason,
+            ...($httpStatus === null ? [] : ['http_status' => $httpStatus]),
+            ...$exception->details,
+            ...($exception->upstreamRequestId === null ? [] : ['upstream_request_id' => $exception->upstreamRequestId]),
+            'request_not_sent' => $exception->outcome === 'not_executed',
+            'effect_unconfirmed' => $unknown,
+            'retry_safe' => false,
+        ]);
     }
 
     /** Preserve the established WordPress application projection at the connector boundary. */
@@ -504,7 +448,7 @@ final readonly class WpAiBridgeMcpClient
     }
 
     /** @param array<string, mixed> $result */
-    private function observedToolErrorMessage(array $result, ?string $authorization): ?string
+    private function observedToolErrorMessage(array $result, OutboundMcpConnection $connection): ?string
     {
         $content = $result['content'] ?? null;
         if (! is_array($content)) {
@@ -518,43 +462,13 @@ final readonly class WpAiBridgeMcpClient
             }
 
             // Preserve the exact received wording and useful multi-block
-            // diagnostics; remove only the known Gateway credential here.
-            $message = $this->redactBearerCredential($block['text'], $authorization);
+            // diagnostics; remove only the exact connection secrets here.
+            $message = $connection->redactSecrets($block['text']);
             if (is_string($message) && trim($message) !== '') {
                 $texts[] = $message;
             }
         }
 
         return $texts === [] ? null : implode("\n", $texts);
-    }
-
-    private function redactBearerCredential(mixed $value, ?string $authorization): mixed
-    {
-        if (! is_string($authorization) || ! str_starts_with($authorization, 'Bearer ')) {
-            return $value;
-        }
-
-        $token = substr($authorization, 7);
-        if ($token === '') {
-            return $value;
-        }
-
-        if (is_string($value)) {
-            return str_replace([$authorization, $token], '[redacted]', $value);
-        }
-
-        if (! is_array($value)) {
-            return $value;
-        }
-
-        $redacted = [];
-        foreach ($value as $key => $item) {
-            $safeKey = is_string($key)
-                ? str_replace([$authorization, $token], '[redacted]', $key)
-                : $key;
-            $redacted[$safeKey] = $this->redactBearerCredential($item, $authorization);
-        }
-
-        return $redacted;
     }
 }
