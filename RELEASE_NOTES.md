@@ -1,3 +1,15 @@
+# MCP Gateway v3.3.0
+
+**Stable v3.3.0 — Shared downstream MCP transport and efficient WordPress protocol negotiation.**
+
+- **Shared MCP foundation:** a single SDK-backed outbound wire family supports the synchronous Streamable HTTP JSON profiles 2026-07-28 (request-only) and 2025-11-25 (legacy). WordPress uses it directly; future MCP-speaking connectors can reuse it with their own registered identity, credential lifecycle and grants. Native SSH and REST retain their own protocols. No generic arbitrary-URL Target or new public Tool is introduced.
+- **Automatic WordPress protocol selection:** prefer the modern request-only profile when supported; negotiate legacy only on explicit compatibility evidence. An advisory observation scoped to the exact Target, route, endpoint and credential avoids repeated warm discovery. Its bounded physical cache lifecycle survives credential/route rotation, concurrent refresh and invalidation; no session, catalog or execution authority is cached. Existing Ability classification and fresh dispatch checks remain in force.
+- **Correctness and diagnostics:** preserve JSON object/list identity and SDK schema-mirrored headers, typed local no-send versus uncertain remote effects, and observed downstream RPC/HTTP causes with safe diagnostic references. Remove exact bearer/session echoes without hiding useful evidence. No automatic replay of a possibly dispatched mutation or silent fallback after unrelated errors.
+- **Verified interoperability:** real installed WordPress 6.9 and WP AI Bridge 0.7.4 with official Adapter 0.6.1 and 0.7.2 both passed authenticated HTTPS/OAuth/MCP, dynamic Ability, transfer, permission and native SSH acceptance. Warm reads/classified executions required 4/5 downstream calls in the legacy session lane and 1/2 in the modern lane. These are isolated verified request counts, not a production latency or ChatGPT credit guarantee. General SSE streaming, subscriptions and interactive continuation are not implemented by this layer.
+- **Compatibility and delivery:** existing 31 standard MCP Tools, Admin UI, authorization, dependency versions, database schema and configuration remain unchanged. No new required service or migration beyond earlier v3 releases. Official fresh-install and separate checksummed browser Update ZIPs target the actual preceding v3.1.0, v3.1.1 and v3.2.0 baselines, subject to exact package qualification. Follow [deployment and recovery](docs/DEPLOYMENT.md); publication does not deploy any host.
+
+Source acceptance, exact independent review and installed fixture evidence: [Issue #366](https://github.com/AChWorks/mcp-gateway/issues/366), [PR #367](https://github.com/AChWorks/mcp-gateway/pull/367). Technical contract: [Shared outbound MCP transport](docs/OUTBOUND-MCP-TRANSPORT.md). Production and actual receiving-client acceptance remain separate under [#330](https://github.com/AChWorks/mcp-gateway/issues/330).
+
 # MCP Gateway v3.2.0
 
 **Stable v3.2.0 — Efficient Batch polling and correlated diagnostic recovery.**

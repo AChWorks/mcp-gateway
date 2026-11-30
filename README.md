@@ -46,6 +46,8 @@ For aaPanel/OpenLiteSpeed or a plain Nginx/PHP-FPM VPS, use the [deployment inst
 3. In **Targets → Add Target → WordPress**, enter a stable Target ID, name and canonical HTTPS WordPress URL; complete **Authorize WordPress** consent and assign the intended Gateway users/groups.
 4. Discover permitted operations with `wordpress-abilities-read`, then use `wordpress-ability-execute`. The separate `wordpress-content-publish-create` Tool creates a **live published post**, only under its additional explicit grant—never use publication as a connectivity test.
 
+WordPress automatically uses the supported modern request-only MCP profile when the downstream Adapter supports it, with explicit negotiation for the supported legacy profile. See the [shared downstream transport contract](docs/OUTBOUND-MCP-TRANSPORT.md) for compatibility and protocol boundaries.
+
 A saved or previously Connected Target does not prove its stored remote credential is currently valid. For expiry, revoke and uncertain refresh follow [connection recovery](docs/TARGET-DISCONNECT-RECOVERY.md).
 
 ### SSH
@@ -77,7 +79,7 @@ See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported con
 
 ## MCP tools
 
-Gateway v3.2.0 source registers **31 standard MCP Tools**, grouped below by purpose (v3.0.x registered 30). Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
+Gateway source registers **31 standard MCP Tools**, grouped below by purpose. Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
 
 | Area | Tools | Purpose |
 | --- | --- | --- |
