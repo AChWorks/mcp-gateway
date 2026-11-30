@@ -38,13 +38,12 @@ final class RoutineActivityBudget
                 return $decision;
             }
 
-            // The fast path is read-only. Reserve only a new signature under
-            // a short, nonblocking lock and re-read before changing the set.
-            // Four stable cache entries bound key count even for changing
-            // inventories, including on a lazily expiring file cache.
+            // Keep physical entries non-expiring: FileStore can delete an
+            // expired file after reading stale bytes outside this lock.
+            // Reset only the logical window under the reservation lock.
+            // Four stable, bounded sets need no physical expiry.
             $result = $store->lock($bucket.':reserve', 5)->get(static function () use ($cache, $bucket, $signature, $limit): string {
-                $timestamp = now()->timestamp;
-                $window = intdiv($timestamp, self::WINDOW_SECONDS);
+                $window = intdiv(now()->timestamp, self::WINDOW_SECONDS);
                 $signatures = self::signatures($cache->get($bucket), $window);
                 $decision = self::omission($signatures, $signature, $limit);
                 if ($decision !== null) {
@@ -52,8 +51,7 @@ final class RoutineActivityBudget
                 }
                 $signatures[$signature] = true;
 
-                return $cache->put($bucket, ['window' => $window, 'signatures' => $signatures],
-                    self::WINDOW_SECONDS - $timestamp % self::WINDOW_SECONDS)
+                return $cache->forever($bucket, ['window' => $window, 'signatures' => $signatures])
                     ? 'reserved' : 'omitted_observation_unavailable';
             });
 

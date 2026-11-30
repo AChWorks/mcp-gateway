@@ -33,6 +33,7 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -260,8 +261,20 @@ final class ChatGptOAuthFlowTest extends TestCase
         ];
         $header = ActivityRecorder::ROUTINE_STATE_HEADER;
         Log::spy();
+        // A busy observation lock must not prevent successful discovery or
+        // consume the reservation budget. The omitted response is explicit.
+        $lock = Cache::store(config('cache.limiter'))->getStore()->lock('activity:routine:discovery:reserve', 5);
+        self::assertTrue($lock->get());
+        try {
+            $omitted = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()
+                ->assertHeader($header, 'omitted_observation_unavailable');
+            self::assertSame(0, DB::table('activity_events')->where('operation', 'mcp-protocol')->count());
+        } finally {
+            $lock->release();
+        }
         $first = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()->assertHeader($header, 'retained');
         $tools = $first->json('result.tools');
+        self::assertSame($tools, $omitted->json('result.tools'));
         for ($i = 0; $i < 20; $i++) {
             $repeat = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()->assertHeader($header, 'omitted_routine_repeat');
             self::assertSame($tools, $repeat->json('result.tools'));
