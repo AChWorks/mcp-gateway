@@ -168,7 +168,7 @@ final readonly class RequireMcpAccessToken
             OAuthClientAuthDiagnostic::remember('resource_binding', $reason);
         }
         $observed = $request->attributes->get(OAuthClientAuthDiagnostic::ATTRIBUTE);
-        $this->activity->record(CorrelationId::current(), 'mcp-access', 'failure', null, 'mcp_auth_rejected', [
+        $this->activity->recordRoutine(CorrelationId::current(), 'mcp-access', 'failure', 'mcp_auth_rejected', [
             ...(is_array($observed) ? $observed : [
                 'oauth_failure_stage' => 'resource_binding',
                 'oauth_failure_reason' => 'token_rejected_unclassified',

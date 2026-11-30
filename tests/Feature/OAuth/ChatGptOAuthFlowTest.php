@@ -38,6 +38,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Mcp\Exception\ToolNotFoundException;
 use Tests\TestCase;
 
 final class ChatGptOAuthFlowTest extends TestCase
@@ -74,7 +75,7 @@ final class ChatGptOAuthFlowTest extends TestCase
     public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void
     {
         $user = $this->operator();
-        $user->forceFill(['target_scope_mode' => TargetScopeMode::All->value])->save();
+        $user->forceFill(['target_scope_mode' => TargetScopeMode::Selected->value])->save();
         [, $bearer] = $this->issueRefreshableToken($user);
         $headers = [
             'Authorization' => 'Bearer '.$bearer,
@@ -160,6 +161,15 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame('sdk_response', $error['mcp_boundary']['observation']);
         self::assertSame('tools/call', $error['mcp_boundary']['method']);
         self::assertTrue($error['mcp_boundary']['message_omitted']);
+        self::assertSame('tool_arguments_invalid', $error['mcp_boundary']['reason']);
+        $missingTool = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 8, 'method' => 'tools/call',
+            'params' => ['name' => 'fixture-unregistered-'.$secret, 'arguments' => (object) []],
+        ])->assertOk()->assertJsonPath('error.code', -32602);
+        $missingEvidence = $observe($missingTool);
+        self::assertSame('tool_not_registered', $missingEvidence['mcp_boundary']['reason']);
+        self::assertSame(ToolNotFoundException::class, $missingEvidence['exception_class']);
+
         $this->actingAs($user)->get('/admin/activity?diagnostic_reference='.$schemaError->headers->get(CorrelationId::HEADER))
             ->assertOk()->assertSee('Mcp Boundary')->assertSee('jsonrpc_code')->assertSee('-32602')
             ->assertDontSee($secret);
@@ -229,6 +239,62 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertStringNotContainsString($secret, $dump);
         self::assertStringNotContainsString($bearer, $dump);
         self::assertStringNotContainsString((string) $session, $dump);
+    }
+
+    public function test_repeated_mcp_observations_keep_wire_results_and_bound_writes_and_storage_failure_logs(): void
+    {
+        $user = $this->operator();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $headers = [
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            'MCP-Protocol-Version' => '2026-07-28', 'Mcp-Method' => 'tools/list',
+        ];
+        $payload = [
+            'jsonrpc' => '2.0', 'id' => 21, 'method' => 'tools/list',
+            'params' => ['_meta' => [
+                'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities' => (object) [],
+                'io.modelcontextprotocol/clientInfo' => ['name' => 'bounded-observation-test', 'version' => '1.0'],
+            ]],
+        ];
+        $header = ActivityRecorder::ROUTINE_STATE_HEADER;
+        Log::spy();
+        $first = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()->assertHeader($header, 'retained');
+        $tools = $first->json('result.tools');
+        for ($i = 0; $i < 20; $i++) {
+            $repeat = $this->withHeaders($headers)->postJson('/mcp', $payload)->assertOk()->assertHeader($header, 'omitted_routine_repeat');
+            self::assertSame($tools, $repeat->json('result.tools'));
+            self::assertNotSame($first->headers->get(CorrelationId::HEADER), $repeat->headers->get(CorrelationId::HEADER));
+        }
+        self::assertSame(1, DB::table('activity_events')->where('operation', 'mcp-protocol')->count());
+
+        $invalid = [...$headers, 'Authorization' => 'Bearer fixture-invalid-token'];
+        $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'retained');
+        for ($i = 0; $i < 20; $i++) {
+            $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'omitted_routine_repeat');
+        }
+        self::assertSame(1, DB::table('activity_events')->where('operation', 'mcp-access')->count());
+        Log::shouldNotHaveReceived('warning');
+
+        if (DB::getDriverName() === 'sqlite') {
+            // New signature, not a replay of the earlier sampled record.
+            $this->travel(61)->minutes();
+            DB::unprepared("CREATE TEMP TRIGGER reject_routine_activity BEFORE INSERT ON activity_events BEGIN SELECT RAISE(ABORT, 'fixture-activity-unavailable'); END");
+            try {
+                $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'omitted_storage_unavailable');
+                for ($i = 0; $i < 20; $i++) {
+                    $this->withHeaders($invalid)->postJson('/mcp', $payload)->assertUnauthorized()->assertHeader($header, 'omitted_routine_repeat');
+                }
+                Log::shouldHaveReceived('warning')->once()->withArgs(static function (string $message, array $context): bool {
+                    return $message === 'Gateway activity persistence failed.'
+                        && ($context['operation'] ?? null) === 'mcp-access';
+                });
+            } finally {
+                DB::unprepared('DROP TRIGGER IF EXISTS reject_routine_activity');
+                $this->travelBack();
+            }
+        }
     }
 
     public function test_mcp_batch_survives_access_expiry_but_not_revoked_client_consent(): void

@@ -68,6 +68,11 @@ final class OperationDiagnostics
         if ($cause !== null) {
             $details['cause_exception_class'] = $cause::class;
         }
+        foreach (['exception_location' => $exception, 'cause_exception_location' => $cause] as $key => $error) {
+            if ($error !== null && str_starts_with($error->getFile(), base_path().DIRECTORY_SEPARATOR)) {
+                $details[$key] = substr($error->getFile(), strlen(base_path()) + 1).':'.$error->getLine();
+            }
+        }
         // Exception subclasses can assign the native protected code property;
         // do not assume that every unexpected exception follows its PHPDoc.
         /** @var mixed $code */
@@ -221,7 +226,7 @@ final class OperationDiagnostics
                 // canonical filtering without accepting nested compounds or
                 // interpreting cleanup certainty as launch certainty.
                 $cleanup = self::safeContext(array_diff_key($details['script_cleanup_diagnostics'], [
-                    'script_stage' => true, 'script_cleanup_diagnostics' => true,
+                    'script_stage' => true, 'script_cleanup_diagnostics' => true, 'provider_observation' => true,
                     'script_staging_path' => true, 'temporary_cleanup_confirmed' => true,
                 ]));
                 if ($cleanup !== []) {
@@ -347,7 +352,7 @@ final class OperationDiagnostics
             foreach ([
                 'method' => [...self::MCP_METHODS, 'session_delete', 'other', 'unknown'],
                 'requested_method' => [...self::MCP_METHODS, 'other'],
-                'reason' => ['resource_host_misconfigured'],
+                'reason' => ['resource_host_misconfigured', 'tool_not_registered', 'tool_arguments_invalid'],
                 'result_kind' => ['inventory', 'initialized', 'discovered', 'jsonrpc_error', 'tool_error', 'http_rejected', 'http_only', 'server_exception'],
                 'observation' => ['sdk_response', 'wire_envelope', 'http_only', 'server_exception'],
             ] as $key => $values) {
@@ -431,6 +436,28 @@ final class OperationDiagnostics
             if (is_string($exceptionClass) && strlen($exceptionClass) <= 256
                 && ctype_alnum(str_replace(['\\', '_'], '', $exceptionClass))) {
                 $safe[$field] = $exceptionClass;
+            }
+        }
+        foreach (['exception_location', 'cause_exception_location'] as $field) {
+            $value = $details[$field] ?? null;
+            if (is_string($value) && strlen($value) <= 512
+                && preg_match('~^(?:app|vendor|bootstrap|routes|tests)/[A-Za-z0-9_./-]+\.php:[0-9]+$~D', $value) === 1) {
+                $safe[$field] = $value;
+            }
+        }
+        foreach (['settlement_reference_attached', 'settlement_unconfirmed', 'activity_persisted'] as $field) {
+            if (is_bool($details[$field] ?? null)) {
+                $safe[$field] = $details[$field];
+            }
+        }
+        if (is_array($details['provider_observation'] ?? null)) {
+            // A nested provider observation is evidence, not journal state.
+            // Remove recursive containers; apply the same bounded filtering.
+            $provider = self::safeContext(array_diff_key($details['provider_observation'], [
+                'provider_observation' => true, 'script_cleanup_diagnostics' => true,
+            ]));
+            if ($provider !== []) {
+                $safe['provider_observation'] = $provider;
             }
         }
         if (is_bool($details['exception_message_omitted'] ?? null)) {

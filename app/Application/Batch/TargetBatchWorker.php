@@ -80,9 +80,21 @@ final readonly class TargetBatchWorker
                         $admission = DB::table('operational_settings')->where('id', 1)
                             ->lockForUpdate()->first(['batch_dispatch_turn']);
                         if ($admission === null) {
-                            throw new \RuntimeException(
+                            $cause = new \RuntimeException(
                                 'Batch worker admission lock is unavailable: operational_settings row 1 is missing. No new remote effect was dispatched.',
                             );
+                            $reference = OperationDiagnostics::failure('target-batch-worker', 'batch_admission_unavailable', null, [
+                                ...OperationDiagnostics::unexpectedExceptionContext($cause),
+                                'source_error_code' => 'operational_settings_row_missing',
+                                'gateway_error_message' => $cause->getMessage(),
+                                'exception_message_omitted' => false,
+                                'batch_id' => $candidate->id,
+                                'failure_origin' => 'gateway_admission',
+                                'failure_stage' => 'admission',
+                                'request_not_sent' => true,
+                                'effect_unconfirmed' => false,
+                            ]);
+                            throw new BatchWorkerFailure($reference, $cause);
                         }
                         $batch = DB::table('target_batches')->where('id', $candidate->id)->lockForUpdate()->first();
                         if ($batch === null || $batch->finished_at !== null) {
@@ -340,7 +352,7 @@ final readonly class TargetBatchWorker
                 ];
             }, 3);
         } catch (Throwable $exception) {
-            throw $this->halted($batch, $item, $attempt, 'batch_finalize', $exception);
+            throw $this->halted($batch, $item, $attempt, 'batch_finalize', $exception, $outcome, $reference);
         }
 
         $accepted = $journal['accepted'];
@@ -403,9 +415,10 @@ final readonly class TargetBatchWorker
         ];
     }
 
-    private function halted(object $batch, object $item, string $attempt, string $stage, Throwable $cause): BatchWorkerFailure
+    /** @param array<string,mixed>|null $observation */
+    private function halted(object $batch, object $item, string $attempt, string $stage, Throwable $cause, ?array $observation = null, ?string $reference = null): BatchWorkerFailure
     {
-        $reference = (string) Str::uuid();
+        $reference ??= (string) Str::uuid();
         $details = [
             ...OperationDiagnostics::unexpectedExceptionContext($cause),
             'batch_id' => $batch->id,
@@ -416,19 +429,54 @@ final readonly class TargetBatchWorker
             'retry_safe' => false,
             'effect_unconfirmed' => true,
         ];
+        if ($observation !== null) {
+            $details['settlement_unconfirmed'] = true;
+            if (in_array($observation['status'] ?? null, ['completed', 'failed', 'blocked'], true)) {
+                // Do not relabel a known provider observation as a lost
+                // remote response; the durable settlement is uncertain.
+                unset($details['effect_unconfirmed']);
+            }
+            // Preserve the provider observation independently of settlement.
+            // Only provider diagnostics and the typed exit code are eligible,
+            // never the returned result body or command/output.
+            $details['provider_observation'] = [
+                ...($observation['diagnostics'] ?? []),
+                'batch_status' => $observation['status'] ?? null,
+                'provider_error_code' => $observation['error_code'] ?? null,
+                'remote_exit_code' => $observation['result']['exit_code'] ?? ($observation['diagnostics']['remote_exit_code'] ?? null),
+            ];
+        }
+        // Same reference as the attempted settlement, including ambiguous
+        // commit. Attach only to the exact claim without changing its state
+        // or overwriting a reference already retained by reconciliation.
+        $details['settlement_reference_attached'] = false;
+        try {
+            DB::table('target_batch_items')->where('batch_id', $batch->id)
+                ->where('id', $item->id)->where('dispatch_attempt_id', $attempt)
+                ->whereNull('diagnostic_reference')->update(['diagnostic_reference' => $reference]);
+            $details['settlement_reference_attached'] = DB::table('target_batch_items')
+                ->where('batch_id', $batch->id)->where('id', $item->id)
+                ->where('dispatch_attempt_id', $attempt)->where('diagnostic_reference', $reference)->exists();
+        } catch (Throwable) {
+            // Operational fallback still identifies the exact attempt.
+        }
         // Resolve the exact persisted Target if available, never a reused
         // public slug. A failed DB may prevent both lookup and Activity;
         // the fallback operational log still carries the attempt identity.
         try {
             $target = Target::query()->find($item->target_record_id);
             if (! $target instanceof Target) {
-                OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, $details, $reference);
+                OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, [
+                    ...$details, 'activity_persisted' => false,
+                ], $reference);
             } else {
                 $this->activity->record($reference, 'target-batch-worker', 'unknown', $target,
                     'batch_worker_halted', $details, ActivityAttribution::fromBatch($batch));
             }
         } catch (Throwable) {
-            OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, $details, $reference);
+            OperationDiagnostics::failure('target-batch-worker', 'batch_worker_halted', null, [
+                ...$details, 'activity_persisted' => false,
+            ], $reference);
         }
 
         return new BatchWorkerFailure($reference, $cause);

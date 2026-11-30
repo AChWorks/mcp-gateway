@@ -12,6 +12,55 @@ use Throwable;
 
 final class ActivityRecorder
 {
+    public const ROUTINE_STATE_ATTRIBUTE = 'gateway_routine_diagnostic_state';
+
+    public const ROUTINE_STATE_HEADER = 'X-Gateway-Diagnostic-State';
+
+    /**
+     * Routine MCP observations share the existing cache. Preserve
+     * the first observation of a signature per hour, subject to an aggregate
+     * per-category budget derived from the configured retained-row target.
+     * This limits diagnostics only, never the operation or public protocol.
+     *
+     * @param  array<string,mixed>  $diagnostics
+     */
+    public function recordRoutine(string $correlationId, string $operation, string $outcome, ?string $errorCode, array $diagnostics): void
+    {
+        $state = 'omitted_observation_unavailable';
+        try {
+            $category = match ($operation) {
+                'mcp-access' => 'auth',
+                'mcp-rate-limit' => 'rate',
+                'mcp-protocol' => $outcome === 'success' ? 'discovery' : 'protocol',
+            };
+            $safe = OperationDiagnostics::safeContext($diagnostics);
+            $boundary = $safe['mcp_boundary'] ?? [];
+            [$actorType, $actorId, $clientHash] = $this->actor();
+            $profile = app('request')->attributes->get('oauth_client_profile_key');
+            $signature = hash('sha256', json_encode([
+                $actorType, $actorId, $clientHash, $profile, $operation, $outcome, $errorCode,
+                $safe['oauth_failure_stage'] ?? null, $safe['oauth_failure_reason'] ?? null,
+                array_intersect_key($boundary, array_flip(['method', 'requested_method', 'protocol_version',
+                    'result_kind', 'observation', 'reason', 'http_status', 'jsonrpc_code',
+                    'inventory_sha256', 'tool_count', 'has_more'])),
+            ], JSON_THROW_ON_ERROR));
+            // Only bounded server-derived evidence enters the signature;
+            // never an unauthenticated caller's address/token/name.
+            $state = RoutineActivityBudget::reserve($category, $signature);
+            if ($state === 'reserved') {
+                $state = $this->record($correlationId, $operation, $outcome, null, $errorCode, $safe)
+                    ? 'retained' : 'omitted_storage_unavailable';
+            }
+        } catch (Throwable) {
+            // Cache failure must not block the request or turn
+            // every repeat into a DB insert / warning. Explicit omission
+            // is reported on the response; genuine failures use record().
+        }
+        if (app()->bound('request')) {
+            app('request')->attributes->set(self::ROUTINE_STATE_ATTRIBUTE, $state);
+        }
+    }
+
     /** @param array<string,mixed> $diagnostics */
     public function record(
         string $correlationId,
@@ -21,7 +70,7 @@ final class ActivityRecorder
         ?string $errorCode = null,
         array $diagnostics = [],
         ?ActivityAttribution $attribution = null,
-    ): void {
+    ): bool {
         [$correlationId, $operation, $outcome, $target, $errorCode] = $this->normalized(
             $correlationId,
             $operation,
@@ -62,6 +111,8 @@ final class ActivityRecorder
                     'retry_safe' => $outcome === 'unknown' ? false : ($diagnostics['retry_safe'] ?? null),
                 ], $correlationId);
             }
+
+            return true;
         } catch (Throwable $exception) {
             // A failed Activity insert must not undo or reclassify a remote
             // effect. Log the actual storage failure category and the database
@@ -92,6 +143,8 @@ final class ActivityRecorder
             } catch (Throwable) {
                 // Diagnostics are best-effort and must not change the routed result.
             }
+
+            return false;
         }
     }
 

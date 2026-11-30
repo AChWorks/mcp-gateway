@@ -35,8 +35,10 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class FakeAuthorizedBatchProvider implements TargetBatchOperationProvider
@@ -100,12 +102,14 @@ final class FakeAuthorizedBatchProvider implements TargetBatchOperationProvider
             ($this->afterEffect)();
         }
         if ($this->simulateLostResponse) {
-            throw new \RuntimeException('Test: simulated remote effect then lost response');
+            throw new \RuntimeException('Test: simulated remote effect then lost response fixture-private-provider-detail', 17, new \LogicException('fixture-private-cause-detail'));
         }
 
         return $this->fail
-            ? ['ok' => false, 'status' => 'failed', 'error_code' => 'remote_exit_nonzero']
-            : ['ok' => true, 'status' => 'completed', 'result' => ['exit_code' => 0, 'target_id' => $target->target_id]];
+            ? ['ok' => false, 'status' => 'failed', 'error_code' => 'remote_exit_nonzero',
+                'result' => ['exit_code' => 7, 'stdout' => 'fixture-private-output'],
+                'diagnostics' => ['source_error_code' => 'native-exit-7', 'source_error_message' => 'Remote exit 7', 'downstream_diagnostic_reference' => '81b80a5b-184e-45c5-89a4-45d560dd24b5']]
+            : ['ok' => true, 'status' => 'completed', 'result' => ['exit_code' => 0, 'target_id' => $target->target_id, 'stdout' => 'fixture-private-output']];
     }
 }
 
@@ -279,7 +283,18 @@ final class TargetBatchCoreTest extends TestCase
         }
     }
 
-    public function test_post_effect_finalize_failure_preserves_attempt_evidence_and_never_replays(): void
+    public static function settlementObservations(): array
+    {
+        return [
+            'known success' => ['completed', false, false, false],
+            'known failure' => ['failed', true, false, false],
+            'unknown response' => ['outcome_unknown', false, true, false],
+            'storage unavailable' => ['failed', true, false, true],
+        ];
+    }
+
+    #[DataProvider('settlementObservations')]
+    public function test_post_effect_finalize_failure_preserves_attempt_evidence_and_never_replays(string $observed, bool $fail, bool $unknown, bool $storageUnavailable): void
     {
         if (DB::getDriverName() !== 'sqlite') {
             $this->markTestSkipped('Isolated SQLite finalize failure fixture.');
@@ -288,8 +303,15 @@ final class TargetBatchCoreTest extends TestCase
         $origin = $this->web($user);
         $targets = $this->targets(1);
         $id = $this->create($user, $origin, $targets);
-        $this->fake->afterEffect = static function (): void {
+        $this->fake->fail = $fail;
+        $this->fake->simulateLostResponse = $unknown;
+        Log::spy();
+        $this->fake->afterEffect = static function () use ($storageUnavailable): void {
             DB::unprepared("CREATE TEMP TRIGGER reject_batch_finalize BEFORE UPDATE OF result_ciphertext ON target_batch_items BEGIN SELECT RAISE(ABORT, 'fixture-private-finalize-detail'); END");
+            if ($storageUnavailable) {
+                DB::unprepared("CREATE TEMP TRIGGER reject_batch_ref BEFORE UPDATE OF diagnostic_reference ON target_batch_items BEGIN SELECT RAISE(ABORT, 'fixture-ref-unavailable'); END");
+                DB::unprepared("CREATE TEMP TRIGGER reject_activity_write BEFORE INSERT ON activity_events BEGIN SELECT RAISE(ABORT, 'fixture-storage-unavailable'); END");
+            }
         };
         try {
             app(TargetBatchWorker::class)->workOnce();
@@ -298,22 +320,61 @@ final class TargetBatchCoreTest extends TestCase
             $ref = $exception->reference;
             self::assertTrue(Str::isUuid($ref));
         } finally {
-            DB::unprepared('DROP TRIGGER IF EXISTS reject_batch_finalize');
+            foreach (['reject_batch_finalize', 'reject_batch_ref', 'reject_activity_write'] as $trigger) {
+                DB::unprepared('DROP TRIGGER IF EXISTS '.$trigger);
+            }
         }
-        $row = DB::table('activity_events')->where('correlation_id', $ref)->sole();
-        $context = json_decode((string) $row->diagnostic_context, true, flags: JSON_THROW_ON_ERROR);
         $child = DB::table('target_batch_items')->where('batch_id', $id)->sole();
         self::assertSame('dispatching', $child->status);
         self::assertTrue((bool) $child->effect_admitted);
-        self::assertSame('unknown', $row->outcome);
+        self::assertSame('outcome_unknown', $this->reconcileExpiredFixture($id, $user, $origin));
+        $item = app(TargetBatchCoordinator::class)->status($user, $origin, $id, view: 'items')['items'][0];
+        self::assertSame('outcome_unknown', $item['status']);
+        if ($storageUnavailable) {
+            self::assertNull($item['diagnostic_reference']);
+            self::assertSame(0, DB::table('activity_events')->where('correlation_id', $ref)->count());
+            $context = null;
+            Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $log) use (&$context, $ref): bool {
+                if ($message !== 'Gateway activity persistence failed.' || ($log['correlation_id'] ?? null) !== $ref) {
+                    return false;
+                }
+                $context = $log['diagnostic_context'];
+
+                return true;
+            })->once();
+            self::assertIsArray($context);
+        } else {
+            // Recovery begins with the normal status projection, not the exception.
+            self::assertSame($ref, $item['diagnostic_reference']);
+            $event = app(OperationDiagnosticsMcpToolHandlers::class)->read($user, $item['diagnostic_reference'])['events'][0];
+            self::assertSame('unknown', $event['outcome']);
+            $context = $event['diagnostics'];
+        }
         self::assertSame('batch_finalize', $context['failure_stage']);
         self::assertSame($id, $context['batch_id']);
         self::assertSame($child->id, $context['batch_child_id']);
         self::assertSame($child->dispatch_attempt_id, $context['attempt_id']);
-        self::assertTrue($context['effect_unconfirmed']);
+        self::assertTrue($context['settlement_unconfirmed']);
+        self::assertSame(! $storageUnavailable, $context['settlement_reference_attached']);
         self::assertFalse($context['retry_safe']);
-        self::assertStringNotContainsString('fixture-private-finalize-detail', (string) $row->diagnostic_context);
-        self::assertSame('outcome_unknown', $this->reconcileExpiredFixture($id, $user, $origin));
+        $provider = $context['provider_observation'];
+        self::assertSame($observed, $provider['batch_status']);
+        if ($unknown) {
+            self::assertTrue($provider['effect_unconfirmed']);
+            self::assertSame(17, $provider['source_error_code']);
+            self::assertSame(\LogicException::class, $provider['cause_exception_class']);
+            self::assertStringContainsString('TargetBatchCoreTest.php:', $provider['exception_location']);
+            self::assertTrue($provider['exception_message_omitted']);
+        } else {
+            self::assertSame($fail ? 7 : 0, $provider['remote_exit_code']);
+            self::assertArrayNotHasKey('effect_unconfirmed', $context);
+            if ($fail) {
+                self::assertSame('native-exit-7', $provider['source_error_code']);
+                self::assertSame('Remote exit 7', $provider['source_error_message']);
+                self::assertSame('81b80a5b-184e-45c5-89a4-45d560dd24b5', $provider['downstream_diagnostic_reference']);
+            }
+        }
+        self::assertStringNotContainsString('fixture-private-', json_encode($context, JSON_THROW_ON_ERROR));
         self::assertSame([$targets[0]->target_id], $this->fake->effects);
     }
 
@@ -1133,12 +1194,18 @@ final class TargetBatchCoreTest extends TestCase
         $origin = $this->web($user);
         $id = $this->create($user, $origin, $targets);
         DB::table('operational_settings')->where('id', 1)->delete();
-        try {
-            app(TargetBatchWorker::class)->workOnce();
-            self::fail('A missing global admission lock must not permit any remote Batch dispatch.');
-        } catch (\RuntimeException $exception) {
-            self::assertStringContainsString('admission lock is unavailable', $exception->getMessage());
-        }
+        Log::spy();
+        $this->artisan('gateway:batch-work', ['--once' => true])->assertFailed();
+        Log::shouldHaveReceived('warning')->once()->withArgs(static function (string $message, array $context) use ($id): bool {
+            return $message === 'Gateway operation failure.'
+                && ($context['error_code'] ?? null) === 'batch_admission_unavailable'
+                && ($context['batch_id'] ?? null) === $id
+                && ($context['source_error_code'] ?? null) === 'operational_settings_row_missing'
+                && ($context['request_not_sent'] ?? null) === true
+                && ($context['effect_unconfirmed'] ?? null) === false
+                && str_contains((string) ($context['gateway_error_message'] ?? ''), 'operational_settings row 1 is missing')
+                && Str::isUuid($context['correlation_id']);
+        });
         self::assertSame([], $this->fake->effects);
         self::assertSame('queued', DB::table('target_batch_items')->where('batch_id', $id)->value('status'));
     }

@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Mcp\Event\ErrorEvent;
 use Mcp\Event\RequestEvent;
 use Mcp\Event\ResponseEvent;
+use Mcp\Exception\ToolNotFoundException;
 use Mcp\Schema\Result\CallToolResult;
 use Mcp\Schema\Result\InitializeResult;
 use Mcp\Schema\Result\ListToolsResult;
@@ -78,13 +79,23 @@ final class McpProtocolObservation extends AbstractLogger implements EventDispat
                 $base = ['method' => $method, 'protocol_version' => $protocol, 'observation' => 'sdk_response'];
                 if ($event instanceof ErrorEvent) {
                     $error = $event->getError();
+                    $reason = null;
+                    if ($method === 'tools/call' && $error->code === -32602) {
+                        if (($this->sdkException['exception_class'] ?? null) === ToolNotFoundException::class) {
+                            $reason = 'tool_not_registered';
+                        } elseif (is_array($error->data) && is_array($error->data['validation_errors'] ?? null)
+                            && $error->data['validation_errors'] !== []) {
+                            $reason = 'tool_arguments_invalid';
+                        }
+                    }
                     $this->rememberFailure([
                         ...$base, 'result_kind' => 'jsonrpc_error', 'jsonrpc_code' => $error->code,
+                        ...($reason !== null ? ['reason' => $reason] : []),
                         // SDK validation/unknown-method messages may quote
                         // arbitrary input. Do not persist caller data here.
                         'message_omitted' => true,
                     ], $event->getThrowable());
-                    if ($this->failures === 1 && $this->exceptionEvidence === [] && $error->code === -32603) {
+                    if ($this->failures === 1 && $this->exceptionEvidence === [] && ($error->code === -32603 || $reason === 'tool_not_registered')) {
                         $this->exceptionEvidence = $this->sdkException;
                     }
                 } else {
@@ -249,9 +260,14 @@ final class McpProtocolObservation extends AbstractLogger implements EventDispat
         if ($status === null || $status >= 500) {
             $request->attributes->set('gateway_error_logged', true);
         }
-        $this->activity->record(CorrelationId::current(), 'mcp-protocol', $failure ? 'failure' : 'success', null,
-            $failure ? ($serverFailure ? 'mcp_protocol_server_failure' : 'mcp_protocol_rejected') : null,
-            ['mcp_boundary' => $details, ...$this->exceptionEvidence]);
+        $code = $failure ? ($serverFailure ? 'mcp_protocol_server_failure'
+            : (($details['result_kind'] ?? null) === 'tool_error' ? 'mcp_tool_error' : 'mcp_protocol_rejected')) : null;
+        $context = ['mcp_boundary' => $details, ...$this->exceptionEvidence];
+        if (! $serverFailure && $code !== 'mcp_tool_error') {
+            $this->activity->recordRoutine(CorrelationId::current(), 'mcp-protocol', $failure ? 'failure' : 'success', $code, $context);
+        } else {
+            $this->activity->record(CorrelationId::current(), 'mcp-protocol', 'failure', null, $code, $context);
+        }
     }
 
     private function declaredMethod(Request $request): ?string

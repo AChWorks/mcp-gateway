@@ -65,12 +65,23 @@ final class ActivityRetention
         $overflowDeleted = 0;
 
         while ($overflow > 0) {
+            // When space is scarce, retire routine observations before
+            // individually correlated operational evidence. Age expiry is
+            // unchanged. Genuine protocol/server/tool failures are not routine.
             $ids = DB::table('activity_events')
-                ->orderBy('created_at')
-                ->orderBy('id')
-                ->limit(min(self::PRUNE_BATCH_SIZE, $overflow))
-                ->pluck('id')
-                ->all();
+                ->where(function ($query): void {
+                    $query->whereIn('error_code', ['mcp_auth_rejected', 'mcp_protocol_rejected',
+                        'mcp_edge_rate_limited', 'mcp_principal_rate_limited'])
+                        ->orWhere(function ($success): void {
+                            $success->where('operation', 'mcp-protocol')->where('outcome', 'success');
+                        });
+                })
+                ->orderBy('created_at')->orderBy('id')
+                ->limit(min(self::PRUNE_BATCH_SIZE, $overflow))->pluck('id')->all();
+            if ($ids === []) {
+                $ids = DB::table('activity_events')->orderBy('created_at')->orderBy('id')
+                    ->limit(min(self::PRUNE_BATCH_SIZE, $overflow))->pluck('id')->all();
+            }
 
             if ($ids === []) {
                 break;
