@@ -1,0 +1,558 @@
+<?php
+
+namespace App\Infrastructure\Mcp;
+
+use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\SafeHttpClient;
+use App\Infrastructure\Http\SafeHttpResponse;
+use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Support\DiagnosticRedactor;
+use App\Support\OperationDiagnostics;
+use App\Support\OperationTiming;
+use Closure;
+use JsonException;
+use Mcp\Client\Stateless\HeaderFactory;
+use Mcp\Client\Stateless\RequestEnvelope;
+use Mcp\Client\Stateless\ToolCatalog;
+use Mcp\Schema\ClientCapabilities;
+use Mcp\Schema\Enum\ProtocolVersion;
+use Mcp\Schema\Implementation;
+use Mcp\Schema\Wire\McpHeader;
+use stdClass;
+use Throwable;
+
+/**
+ * Shared, synchronous Streamable HTTP JSON wire profiles. The existing SDK
+ * supplies canonical modern metadata/routing headers; SafeHttpClient owns
+ * actual egress, deadlines, bounded response bytes and final admission.
+ *
+ * No credentials, catalog or execution authority are cached here. A small
+ * observed protocol hint merely avoids repeated negotiation on a verified
+ * connection; no operation is replayed following a remote failure.
+ */
+final readonly class OutboundMcpTransport
+{
+    private const MODERN = ProtocolVersion::V2026_07_28;
+
+    private const LEGACY = ProtocolVersion::V2025_11_25;
+
+    public function __construct(private SafeHttpClient $http) {}
+
+    /**
+     * @param  array<string,mixed>  $params
+     * @param  Closure():void  $beforeDispatch
+     * @param  array<string,mixed>|null  $toolSchema  Exact currently selected tool schema, when needed for mirrored headers.
+     */
+    public function post(
+        OutboundMcpConnection $connection,
+        string $method,
+        array $params,
+        int|string|null $id,
+        Closure $beforeDispatch,
+        ?int $responseLimit = null,
+        ?OperationTiming $timing = null,
+        ?int $requestLimit = null,
+        ?array $toolSchema = null,
+    ): SafeHttpResponse {
+        $payload = [
+            'jsonrpc' => '2.0',
+            ...($id === null ? [] : ['id' => $id]),
+            'method' => $method,
+            ...($params === [] && $id === null ? [] : ['params' => $params === [] ? (object) [] : $params]),
+        ];
+        $headers = $this->headers($connection);
+        if ($connection->protocol->isModern()) {
+            $envelope = new RequestEnvelope($connection->protocol, new ClientCapabilities, new Implementation('mcp-gateway', '1'));
+            $payload = $envelope->stamp($payload);
+            $catalog = new ToolCatalog;
+            if ($method === 'tools/call' && $toolSchema !== null && is_string($params['name'] ?? null)) {
+                $catalog->record([['name' => $params['name'], 'inputSchema' => $toolSchema]]);
+                if ($catalog->isRejected($params['name'])) {
+                    throw $this->failure('unsupported_tool_schema', 'input', false);
+                }
+            }
+            $headerPayload = $payload;
+            // The SDK traverses decoded associative arrays. Give it the JSON
+            // semantics of schema-mirrored arguments, not PHP object identity.
+            // No duplicate argument encoding for calls without annotations
+            // (notably the WordPress provider wrapper and its large payloads).
+            if ($toolSchema !== null && McpHeader::annotations($toolSchema) !== []) {
+                try {
+                    $headerPayload['params']['arguments'] = json_decode(
+                        json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
+                        true, 512, JSON_THROW_ON_ERROR,
+                    );
+                } catch (JsonException $exception) {
+                    throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', ['request_not_sent' => true], previous: $exception);
+                }
+            }
+            $headers = [...$headers, ...(new HeaderFactory($catalog))->forMessage($headerPayload, $connection->protocol)];
+        }
+
+        foreach ($headers as $value) {
+            if (preg_match('/[\x00-\x1f\x7f]/', $value) === 1) {
+                throw $this->failure('invalid_header', 'input', false);
+            }
+        }
+
+        if ($requestLimit !== null) {
+            try {
+                $length = strlen(json_encode($payload, JSON_THROW_ON_ERROR));
+            } catch (JsonException $exception) {
+                throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', previous: $exception);
+            }
+            if ($length > $requestLimit) {
+                throw $this->failure('request_too_large', 'input', false);
+            }
+        }
+
+        try {
+            return $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch);
+        } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
+            throw self::transportFailure($exception, $method);
+        }
+    }
+
+    /**
+     * Preserve wire JSON types. In particular {} is never a list and null
+     * never stands for an absent member. Provider projections happen outside.
+     */
+    public function decode(SafeHttpResponse $response, int|string $id, ProtocolVersion $protocol, string $stage = 'response_body'): stdClass
+    {
+        $details = [
+            'http_status' => $response->status, 'failure_origin' => 'downstream_mcp',
+            'failure_stage' => $stage, 'request_not_sent' => false,
+        ];
+        if ($protocol->isModern() && ($response->header('Mcp-Session-Id') !== null
+            || strtolower(trim(explode(';', $response->header('Content-Type') ?? '', 2)[0])) !== 'application/json')) {
+            throw $this->failure('unsupported_response_profile', 'response', true, $details);
+        }
+
+        try {
+            $wire = json_decode($response->body, false, 64, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            throw new OutboundMcpFailure('invalid_response_json', 'unknown', 'response', 'Downstream MCP returned an invalid JSON response.', $details, previous: $exception);
+        }
+        if (! $wire instanceof stdClass) {
+            throw $this->failure('invalid_response_json', 'response', true, $details);
+        }
+        if (($wire->jsonrpc ?? null) !== '2.0' || ($wire->id ?? null) !== $id
+            || property_exists($wire, 'result') === property_exists($wire, 'error')) {
+            throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
+        }
+        if (property_exists($wire, 'error')) {
+            if (! $wire->error instanceof stdClass || ! is_int($wire->error->code ?? null)
+                || ! is_string($wire->error->message ?? null)) {
+                throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
+            }
+        } elseif (! $wire->result instanceof stdClass) {
+            throw $this->failure('invalid_rpc_result', 'response', true, $details);
+        }
+
+        return $wire;
+    }
+
+    public static function transportFailure(UnsafeOutboundTarget|OutboundRequestException $exception, string $method): OutboundMcpFailure
+    {
+        if ($exception instanceof UnsafeOutboundTarget) {
+            return new OutboundMcpFailure('unsafe_target', 'not_executed', 'egress',
+                'The bound MCP destination did not pass outbound security policy.', [
+                    ...$exception->diagnostics(), 'request_not_sent' => true, 'downstream_mcp_method' => $method,
+                ], previous: $exception);
+        }
+
+        return new OutboundMcpFailure($exception->reason, $exception->preDispatch ? 'not_executed' : 'unknown', 'transport',
+            'Downstream MCP transport failed; the request was not replayed.', [
+                'failure_origin' => match ($exception->reason) {
+                    'response_too_large' => 'gateway_response',
+                    'unsafe_redirect' => 'downstream_http',
+                    default => 'gateway_transport',
+                },
+                'failure_stage' => match ($exception->reason) {
+                    'response_too_large' => 'response_body',
+                    'unsafe_redirect' => 'remote_http',
+                    default => 'unknown',
+                },
+                ...$exception->details,
+                'request_not_sent' => $exception->preDispatch,
+                'downstream_mcp_method' => $method,
+            ], previous: $exception);
+    }
+
+    /** @param array<string,mixed> $result */
+    public static function validDiscovery(array $result): bool
+    {
+        $versions = $result['supportedVersions'] ?? null;
+
+        return self::validCacheableResult($result) && is_array($versions) && array_is_list($versions)
+            && $versions !== [] && count(array_filter($versions, 'is_string')) === count($versions)
+            && ($result['capabilities'] ?? null) instanceof stdClass;
+    }
+
+    /** @param array<string,mixed> $result */
+    public static function validCacheableResult(array $result): bool
+    {
+        return ($result['resultType'] ?? null) === 'complete'
+            && in_array($result['cacheScope'] ?? null, ['private', 'public'], true)
+            && is_int($result['ttlMs'] ?? null) && $result['ttlMs'] >= 0;
+    }
+
+    /** @param array<string,mixed> $result */
+    public function assertCompleteToolResult(array $result, ProtocolVersion $protocol): void
+    {
+        if ($protocol->isModern() && ($result['resultType'] ?? null) !== 'complete') {
+            throw $this->failure('unsupported_result_type', 'response', true);
+        }
+        if (! is_array($result['content'] ?? null) || ! array_is_list($result['content'])
+            || (array_key_exists('isError', $result) && ! is_bool($result['isError']))) {
+            throw $this->failure('invalid_tool_result', 'response', true);
+        }
+        foreach ($result['content'] as $block) {
+            if (! self::validContentBlock($block)) {
+                throw $this->failure('invalid_tool_result', 'response', true);
+            }
+        }
+        if (! $protocol->isModern() && isset($result['structuredContent']) && ! $result['structuredContent'] instanceof stdClass) {
+            throw $this->failure('invalid_tool_result', 'response', true);
+        }
+    }
+
+    /**
+     * The scope is a connector-owned exact binding identity, including route
+     * epoch and credential generation where applicable. The hint cannot be
+     * borrowed across endpoint, binding or bearer. It is not a discover-result
+     * cache (the provider may advertise ttlMs=0). Each call still reauthorizes.
+     *
+     * @template T
+     *
+     * @param  Closure():void  $beforeDispatch
+     * @param  Closure():void  $beforeCleanup
+     * @param  Closure():void  $assertObservationCurrent  Local-only binding existence/current-material check; never remote I/O or durable effect admission.
+     * @param  callable(OutboundMcpConnection):T  $operation
+     * @return T
+     */
+    public function withConnection(
+        OutboundMcpConnection $endpoint,
+        string $targetRecordId,
+        string $scope,
+        Closure $beforeDispatch,
+        Closure $beforeCleanup,
+        Closure $assertObservationCurrent,
+        callable $operation,
+        ?OperationTiming $timing = null,
+    ): mixed {
+        $fingerprint = hash('sha256', serialize([$scope, $endpoint->resourceUrl, hash('sha256', $endpoint->authorizationHeader())]));
+        $previous = OutboundMcpProtocolObservation::read($targetRecordId);
+        $version = OutboundMcpProtocolObservation::version($previous, $fingerprint);
+        $cold = $version === null;
+        $used = $cold ? null : $previous;
+        $openedAt = $timing?->stamp() ?? 0;
+        $connection = null;
+        try {
+            if ($version === null) {
+                $version = $this->negotiate($endpoint, $beforeDispatch, $timing);
+            }
+            $connection = $endpoint->using($version);
+            if ($version === self::LEGACY) {
+                $connection = $this->initialize($connection, $beforeDispatch, $beforeCleanup, $timing);
+                $notification = $this->post($connection, 'notifications/initialized', [], null, $beforeDispatch, timing: $timing);
+                if ($notification->status !== 202) {
+                    $this->requireHttpSuccess($notification, $connection, stage: 'initialized_notification');
+                    throw $this->failure('unsupported_response_profile', 'response', true, [
+                        'http_status' => $notification->status, 'failure_origin' => 'downstream_mcp',
+                        'failure_stage' => 'initialized_notification',
+                    ]);
+                }
+            }
+            if ($cold) {
+                $used = OutboundMcpProtocolObservation::remember($targetRecordId, $fingerprint, $version, $previous, $assertObservationCurrent);
+            }
+        } catch (Throwable $exception) {
+            OutboundMcpProtocolObservation::forgetIfCurrent($targetRecordId, $used);
+            if ($connection !== null) {
+                $this->close($connection, $beforeCleanup, $timing);
+            }
+            throw $exception;
+        } finally {
+            $timing?->finish('mcp_initialize_ms', $openedAt);
+        }
+
+        try {
+            return $operation($connection);
+        } catch (Throwable $exception) {
+            // Invalidate only the observation actually used, not another
+            // request's concurrently refreshed slot. No downgrade/replay.
+            for ($cause = $exception; $cause !== null; $cause = $cause->getPrevious()) {
+                if ($cause instanceof OutboundMcpFailure && in_array($cause->phase, ['http', 'protocol', 'response'], true)) {
+                    OutboundMcpProtocolObservation::forgetIfCurrent($targetRecordId, $used);
+                    break;
+                }
+            }
+            throw $exception;
+        } finally {
+            $this->close($connection, $beforeCleanup, $timing);
+        }
+    }
+
+    public function requireHttpSuccess(SafeHttpResponse $response, OutboundMcpConnection $connection, int|string|null $id = null, string $stage = 'remote_http'): void
+    {
+        if ($response->status === 200) {
+            return;
+        }
+
+        $evidence = [];
+        if ($id !== null) {
+            try {
+                $wire = $this->decode($response, $id, $connection->protocol, $stage);
+                if (property_exists($wire, 'error')) {
+                    $evidence = $this->rpcEvidence($wire->error, $connection);
+                }
+            } catch (OutboundMcpFailure) {
+                // A non-JSON or malformed HTTP rejection remains an HTTP
+                // failure, not an inferred profile or provider receipt.
+            }
+        }
+
+        throw new OutboundMcpFailure(
+            match ($response->status) {
+                401 => 'downstream_unauthenticated',
+                403 => 'downstream_forbidden',
+                400, 426 => 'downstream_protocol_rejected',
+                default => 'downstream_http_failure',
+            },
+            'unknown', 'http', 'Downstream MCP rejected the request; no automatic replay occurred.',
+            [
+                ...$evidence, 'http_status' => $response->status, 'failure_origin' => 'downstream_http',
+                'failure_stage' => $stage, 'request_not_sent' => false,
+            ],
+            upstreamRequestId: $this->responseRequestId($response, $connection),
+        );
+    }
+
+    public function rpcFailure(SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation'): OutboundMcpFailure
+    {
+        // A JSON-RPC error attests a reported failure, not rollback of a
+        // possibly dispatched application effect. Only actual profile
+        // rejections invalidate a warm protocol observation.
+        $profile = in_array($error->code, [-32600, -32601, -32022], true);
+
+        return new OutboundMcpFailure(
+            $error->code === -32022 ? 'unsupported_protocol' : 'downstream_rpc_error',
+            'unknown', $profile ? 'protocol' : 'operation', 'Downstream MCP returned a JSON-RPC error.',
+            [
+                ...$this->rpcEvidence($error, $connection), 'http_status' => $response->status,
+                'failure_origin' => 'downstream_mcp', 'failure_stage' => $stage, 'request_not_sent' => false,
+            ],
+            upstreamRequestId: $this->responseRequestId($response, $connection),
+        );
+    }
+
+    /** @return array<string,mixed> */
+    private function rpcEvidence(stdClass $error, OutboundMcpConnection $connection): array
+    {
+        return [
+            'rpc_code' => $error->code,
+            ...OperationDiagnostics::safeContext([
+                'source_error_code' => $error->code,
+                'source_error_message' => $connection->redactSecrets($error->message),
+                ...(property_exists($error, 'data') ? ['source_error_details' => $connection->redactSecrets($error->data)] : []),
+            ]),
+        ];
+    }
+
+    private function responseRequestId(SafeHttpResponse $response, OutboundMcpConnection $connection): ?string
+    {
+        $id = $response->header('X-Request-ID');
+
+        return $connection->redactSecrets($id) === $id ? self::safeId($id) : null;
+    }
+
+    private function negotiate(OutboundMcpConnection $endpoint, Closure $beforeDispatch, ?OperationTiming $timing): ProtocolVersion
+    {
+        $modern = $endpoint->using(self::MODERN);
+        $id = bin2hex(random_bytes(8));
+        $response = $this->post($modern, 'server/discover', [], $id, $beforeDispatch, timing: $timing);
+
+        // Auth, transport failure, arbitrary HTML/404, or malformed messages
+        // never establish legacy support. Only an explicit matched discovery
+        // rejection or a valid advertisement can select the handshake lane.
+        if (! in_array($response->status, [200, 400, 426], true)) {
+            $this->requireHttpSuccess($response, $modern, $id, 'discovery');
+        }
+        $wire = $this->decode($response, $id, self::MODERN, 'discovery');
+        if (property_exists($wire, 'error')) {
+            $error = $wire->error;
+            // A legacy peer can explicitly require a session before this
+            // unknown method (observed in official Adapter 0.6.1). Generic
+            // -32600 alone says nothing about profile compatibility.
+            if ($error->code === -32601 || ($error->code === -32600
+                    && $error->message === 'Invalid Request: Missing Mcp-Session-Id header')) {
+                return self::LEGACY;
+            }
+            if ($error->code === -32022) {
+                $supported = $error->data->supported ?? null;
+                if (($error->data->requested ?? null) === self::MODERN->value
+                    && is_array($supported) && array_is_list($supported)
+                    && count(array_filter($supported, 'is_string')) === count($supported)
+                    && in_array(self::LEGACY->value, $supported, true)
+                    && ! in_array(self::MODERN->value, $supported, true)) {
+                    return self::LEGACY;
+                }
+            }
+
+            throw $this->rpcFailure($response, $modern, $error, 'discovery');
+        }
+        $this->requireHttpSuccess($response, $modern, $id, 'discovery');
+        $result = get_object_vars($wire->result);
+        $details = [
+            'http_status' => $response->status, 'failure_origin' => 'downstream_mcp',
+            'failure_stage' => 'discovery',
+        ];
+        if (! self::validDiscovery($result)) {
+            throw $this->failure('invalid_discovery', 'discovery', true, $details);
+        }
+        if (in_array(self::MODERN->value, $result['supportedVersions'], true)) {
+            return self::MODERN;
+        }
+        if (in_array(self::LEGACY->value, $result['supportedVersions'], true)) {
+            return self::LEGACY;
+        }
+
+        throw $this->failure('unsupported_protocol', 'protocol', true, $details);
+    }
+
+    private function initialize(OutboundMcpConnection $connection, Closure $beforeDispatch, Closure $beforeCleanup, ?OperationTiming $timing): OutboundMcpConnection
+    {
+        $response = $this->post($connection, 'initialize', [
+            'protocolVersion' => $connection->protocol->value,
+            'capabilities' => (object) [],
+            'clientInfo' => ['name' => 'mcp-gateway', 'version' => '1'],
+        ], 1, $beforeDispatch, timing: $timing);
+        $sessionId = $response->header('Mcp-Session-Id');
+        // Keep even a rejected session's exact header out of error evidence.
+        $diagnosticConnection = $connection->using($connection->protocol, $sessionId);
+        $this->requireHttpSuccess($response, $diagnosticConnection, 1, 'initialize');
+        $wire = $this->decode($response, 1, $connection->protocol, 'initialize');
+        if (property_exists($wire, 'error')) {
+            throw $this->rpcFailure($response, $diagnosticConnection, $wire->error, 'initialize');
+        }
+
+        $details = [
+            'http_status' => $response->status, 'failure_origin' => 'downstream_mcp',
+            'failure_stage' => 'initialize',
+        ];
+        // Streamable HTTP permits sessionless legacy peers. If a session is
+        // issued, header safety is intrinsic; no arbitrary ID length cap.
+        if ($sessionId !== null && preg_match('/^[\x21-\x7e]+$/D', $sessionId) !== 1) {
+            throw $this->failure('invalid_session', 'initialize', true, $details);
+        }
+        $connection = $connection->using($connection->protocol, $sessionId);
+        try {
+            $result = $wire->result;
+            if (! is_string($result->protocolVersion ?? null)
+                || ! ($result->capabilities ?? null) instanceof stdClass
+                || ! ($result->serverInfo ?? null) instanceof stdClass
+                || ! is_string($result->serverInfo->name ?? null)
+                || $result->serverInfo->name === ''
+                || ! is_string($result->serverInfo->version ?? null)
+                || (property_exists($result, 'instructions') && ! is_string($result->instructions))) {
+                throw $this->failure('invalid_initialize', 'initialize', true, $details);
+            }
+            if ($result->protocolVersion !== $connection->protocol->value) {
+                throw $this->failure('unsupported_protocol', 'initialize', true, $details);
+            }
+        } catch (OutboundMcpFailure $exception) {
+            // A matched result issued a usable session identifier; retire it
+            // under the exact original cleanup fence even if the result was
+            // incompatible. Do not send initialized or an application call.
+            $this->close($connection, $beforeCleanup, $timing);
+            throw $exception;
+        }
+
+        return $connection;
+    }
+
+    private function close(OutboundMcpConnection $connection, Closure $beforeCleanup, ?OperationTiming $timing): void
+    {
+        if ($connection->sessionId === null) {
+            return;
+        }
+        $started = $timing?->stamp() ?? 0;
+        try {
+            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup);
+        } catch (Throwable) {
+            // Best effort only; never replace the authoritative operation
+            // result or attempt cleanup through a retired connection binding.
+        } finally {
+            $timing?->finish('mcp_close_ms', $started);
+        }
+    }
+
+    /** @return array<string,string> */
+    private function headers(OutboundMcpConnection $connection): array
+    {
+        return [
+            'Authorization' => $connection->authorizationHeader(),
+            'Accept' => 'application/json, text/event-stream',
+            'MCP-Protocol-Version' => $connection->protocol->value,
+            'X-MCP-Gateway-Correlation-ID' => $connection->correlationId,
+            ...($connection->sessionId === null ? [] : ['Mcp-Session-Id' => $connection->sessionId]),
+        ];
+    }
+
+    private static function validContentBlock(mixed $block): bool
+    {
+        if (! $block instanceof stdClass) {
+            return false;
+        }
+
+        return match ($block->type ?? null) {
+            'text' => is_string($block->text ?? null),
+            'image', 'audio' => is_string($block->data ?? null) && is_string($block->mimeType ?? null),
+            'resource_link' => is_string($block->name ?? null) && is_string($block->uri ?? null),
+            'resource' => ($block->resource ?? null) instanceof stdClass
+                && is_string($block->resource->uri ?? null)
+                && (is_string($block->resource->text ?? null) || is_string($block->resource->blob ?? null)),
+            default => false,
+        };
+    }
+
+    /** Preserve bounded original error text; never infer execution status from it.
+     * @param  array<string,mixed>  $result
+     * @return array<string,mixed>
+     */
+    public function toolErrorEvidence(array $result, string $authorization): array
+    {
+        $texts = [];
+        foreach ($result['content'] ?? [] as $block) {
+            if ($block instanceof stdClass && ($block->type ?? null) === 'text' && is_string($block->text ?? null)) {
+                $texts[] = self::redactText($block->text, $authorization);
+            }
+        }
+
+        return $texts === [] ? [] : OperationDiagnostics::safeContext(['source_error_details' => $texts]);
+    }
+
+    public static function redactText(string $text, string $authorization): string
+    {
+        $token = str_starts_with($authorization, 'Bearer ') ? substr($authorization, 7) : '';
+
+        return DiagnosticRedactor::text($token !== '' ? str_replace([$authorization, $token], '[redacted]', $text) : $text);
+    }
+
+    public static function safeId(mixed $value, string $authorization = '', int $maxBytes = 128): ?string
+    {
+        $token = str_starts_with($authorization, 'Bearer ') ? substr($authorization, 7) : '';
+
+        return is_string($value) && $value !== '' && strlen($value) <= $maxBytes
+            && preg_match('/[\x00-\x1f\x7f]/', $value) !== 1
+            && ($token === '' || ! str_contains($value, $token)) ? $value : null;
+    }
+
+    /** @param array<string,mixed> $details */
+    private function failure(string $reason, string $phase, bool $dispatched, array $details = []): OutboundMcpFailure
+    {
+        return new OutboundMcpFailure($reason, $dispatched ? 'unknown' : 'not_executed', $phase,
+            'Downstream MCP message is invalid or incompatible.', ['request_not_sent' => ! $dispatched, ...$details]);
+    }
+}

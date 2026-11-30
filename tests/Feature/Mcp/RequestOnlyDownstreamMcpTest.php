@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Domain\Targets\Target;
+use App\Infrastructure\Connectors\Achrix\AchrixMcpFaultProjection;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Mcp\BoundMcpTarget;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
@@ -14,6 +15,8 @@ use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
+use Mcp\Schema\Wire\McpHeader;
+use Mcp\Server;
 use Tests\TestCase;
 
 final class RequestOnlyDownstreamMcpTest extends TestCase
@@ -53,7 +56,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
             self::assertTrue($request->hasHeader('X-MCP-Gateway-Correlation-ID', 'request-123'));
             self::assertSame('2.0', $json['jsonrpc']);
             self::assertSame('2026-07-28', $json['params']['_meta']['io.modelcontextprotocol/protocolVersion']);
-            self::assertEquals((object) [], $json['params']['_meta']['io.modelcontextprotocol/clientCapabilities']);
+            self::assertSame('{}', json_encode($json['params']['_meta']['io.modelcontextprotocol/clientCapabilities'], JSON_THROW_ON_ERROR));
             self::assertArrayNotHasKey('actor', $json['params']);
             self::assertFalse($request->hasHeader('Mcp-Session-Id'));
 
@@ -201,7 +204,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         ]));
 
         try {
-            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.write', ['text' => 'attempt'], true, 'corr-one');
+            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.write', ['text' => 'attempt'], true, 'corr-one', (new AchrixMcpFaultProjection)(...));
             self::fail('An MCP tool error was accepted as success.');
         } catch (OutboundMcpFailure $exception) {
             self::assertSame('downstream_tool_error', $exception->reason);
@@ -257,10 +260,10 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         Http::preventStrayRequests();
         Http::fake(fn (Request $request) => $this->rpc($request, ['tools' => []]));
         try {
-            app(RequestOnlyMcpClient::class)->listTools($target, $this->bound($target), 'corr-one', str_repeat('x', 257));
+            app(RequestOnlyMcpClient::class)->listTools($target, $this->bound($target), 'corr-one', str_repeat('x', RequestOnlyMcpClient::MAX_REQUEST_BYTES));
             self::fail('Unbounded cursor was accepted.');
         } catch (OutboundMcpFailure $exception) {
-            self::assertSame('invalid_cursor', $exception->reason);
+            self::assertSame('request_too_large', $exception->reason);
         }
         Http::assertNothingSent();
     }
@@ -311,7 +314,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         Http::fake(fn (Request $request) => Http::response('unexpected remote dispatch'));
         try {
             $client->listTools($target, BoundMcpTarget::forRegisteredTarget(
-                $target, 'https://127.0.0.1/mcp', 'scoped-product-user-one',
+                $target, 'https://127.0.0.1/mcp', 'scoped-product-user-one', static function (): void {},
             ), 'corr-one');
             self::fail('Loopback DNS bypassed public egress validation.');
         } catch (OutboundMcpFailure $exception) {
@@ -338,7 +341,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         ]));
 
         try {
-            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.read', [], false, 'corr-one');
+            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.read', [], false, 'corr-one', (new AchrixMcpFaultProjection)(...));
             self::fail('Remote tool error was accepted.');
         } catch (OutboundMcpFailure $exception) {
             self::assertSame('not_executed', $exception->outcome);
@@ -360,7 +363,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
             // Expected: the transient product-user token must not enter a cache.
         }
         try {
-            BoundMcpTarget::forRegisteredTarget($target, 'https://bridge-one.example.test/mcp', "bad\r\nheader");
+            BoundMcpTarget::forRegisteredTarget($target, 'https://bridge-one.example.test/mcp', "bad\r\nheader", static function (): void {});
             self::fail('Unsafe credential was accepted.');
         } catch (InvalidArgumentException) {
             // Expected.
@@ -493,7 +496,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
 
             try {
                 app(RequestOnlyMcpClient::class)->callTool(
-                    $target, $this->bound($target), 'notes.write', ['text' => 'once'], true, 'corr-one',
+                    $target, $this->bound($target), 'notes.write', ['text' => 'once'], true, 'corr-one', (new AchrixMcpFaultProjection)(...),
                 );
                 self::fail('An upstream failure was accepted.');
             } catch (OutboundMcpFailure $exception) {
@@ -620,6 +623,121 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         }
     }
 
+    public function test_shared_wire_interoperates_with_the_official_sdk_server_without_provider_specific_tool_names(): void
+    {
+        $target = $this->target('sdk-peer');
+        $server = Server::builder()
+            ->setServerInfo('independent-sdk-peer', '1.0.0')
+            ->setHeaderValidator(true)
+            ->addTool(
+                handler: static fn (string $subject, array $context): array => ['subject' => $subject, 'nested' => $context['subject'] ?? null],
+                name: 'test.read',
+                description: 'An independent SDK tool.',
+                inputSchema: [
+                    'type' => 'object',
+                    'properties' => [
+                        'subject' => ['type' => 'string', 'x-mcp-header' => 'Subject'],
+                        'context' => ['type' => 'object', 'properties' => [
+                            'subject' => ['type' => ['string', 'null'], 'x-mcp-header' => 'Nested'],
+                            // SDK server validation decodes empty objects as arrays. Assert the raw wire shape below.
+                            'empty_object' => [],
+                            'empty_list' => ['type' => 'array'],
+                        ], 'required' => ['empty_object', 'empty_list']],
+                    ],
+                    'required' => ['subject', 'context'],
+                ],
+                outputSchema: [
+                    'type' => 'object',
+                    'properties' => ['subject' => ['type' => 'string'], 'nested' => ['type' => ['string', 'null']]],
+                    'required' => ['subject', 'nested'],
+                ],
+            )
+            ->buildStateless();
+
+        $arguments = [];
+        Http::fake(function (Request $request) use ($server, &$arguments) {
+            $headers = [];
+            foreach ($request->headers() as $key => $values) {
+                $headers[$key] = $values[0];
+            }
+            if (($request->data()['method'] ?? null) === 'tools/call') {
+                self::assertTrue($request->hasHeader('Mcp-Param-Subject', 'independent'));
+                $wire = json_decode($request->body(), false, 512, JSON_THROW_ON_ERROR);
+                $context = $wire->params->arguments->context;
+                self::assertInstanceOf(\stdClass::class, $context);
+                self::assertInstanceOf(\stdClass::class, $context->empty_object);
+                self::assertSame([], $context->empty_list);
+                $nested = $context->subject ?? null;
+                if ($nested === null) {
+                    self::assertFalse($request->hasHeader('Mcp-Param-Nested'));
+                } else {
+                    self::assertTrue($request->hasHeader('Mcp-Param-Nested', McpHeader::encode($nested)));
+                }
+                $arguments[] = json_encode($wire->params->arguments, JSON_THROW_ON_ERROR);
+            }
+            $result = $server->handle($request->body(), $headers);
+            self::assertSame(200, $result->httpStatus, $result->toJson());
+
+            return Http::response($result->toJson(), $result->httpStatus, ['Content-Type' => 'application/json']);
+        });
+
+        $client = app(RequestOnlyMcpClient::class);
+        $bound = $this->bound($target);
+        self::assertContains('2026-07-28', $client->discover($target, $bound, 'corr-one')['supportedVersions']);
+        $tools = $client->listTools($target, $bound, 'corr-one')['tools'];
+        self::assertCount(1, $tools);
+        $schema = json_decode(json_encode($tools[0]->inputSchema, JSON_THROW_ON_ERROR), true, 64, JSON_THROW_ON_ERROR);
+        // The two PHP representations serialize to the same JSON object.
+        // Null and absent properties contribute no header; Unicode uses SDK encoding.
+        foreach ([['subject' => "Unicode \u{0633}\u{0644}\u{0627}\u{0645}"], ['subject' => null], []] as $mirrored) {
+            $context = [...$mirrored, 'empty_object' => (object) [], 'empty_list' => []];
+            foreach ([$context, (object) $context] as $representation) {
+                $result = $client->callTool($target, $bound, $tools[0]->name,
+                    ['subject' => 'independent', 'context' => $representation], false, 'corr-one', toolSchema: $schema);
+                self::assertSame('independent', $result['structuredContent']->subject);
+                self::assertSame($mirrored['subject'] ?? null, $result['structuredContent']->nested);
+            }
+            self::assertSame($arguments[count($arguments) - 2], $arguments[count($arguments) - 1]);
+        }
+        Http::assertSentCount(8);
+    }
+
+    public function test_generic_tool_fault_does_not_trust_provider_specific_outcome_claims(): void
+    {
+        $target = $this->target('bridge-one');
+        Http::fake(fn (Request $request) => $this->rpc($request, [
+            'isError' => true,
+            'content' => [['type' => 'text', 'text' => '{"outcome":"not_committed","message":"scoped-product-user-one"}']],
+        ]));
+        try {
+            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.write', [], true, 'corr-one');
+            self::fail('Error reported as success.');
+        } catch (OutboundMcpFailure $failure) {
+            self::assertSame('unknown', $failure->outcome);
+            self::assertSame(['{"outcome":"not_committed","message":"[redacted]"}'], $failure->details['source_error_details']);
+        }
+        Http::assertSentCount(1);
+    }
+
+    public function test_bound_connector_grant_is_rechecked_before_actual_dispatch(): void
+    {
+        $target = $this->target('bridge-one');
+        $bound = BoundMcpTarget::forRegisteredTarget(
+            $target, 'https://bridge-one.example.test/mcp', 'scoped-product-user-one',
+            static function (): void {
+                throw new OutboundMcpFailure('grant_revoked', 'not_executed', 'admission', 'Fixture revoked.');
+            },
+        );
+        Http::fake();
+        try {
+            app(RequestOnlyMcpClient::class)->listTools($target, $bound, 'corr-one');
+            self::fail('Revoked grant accepted.');
+        } catch (OutboundMcpFailure $failure) {
+            self::assertSame('grant_revoked', $failure->reason);
+        }
+        Http::assertNothingSent();
+    }
+
     private function target(string $slug): Target
     {
         return Target::query()->create([
@@ -633,7 +751,7 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
     private function bound(Target $target): BoundMcpTarget
     {
         return BoundMcpTarget::forRegisteredTarget(
-            $target, 'https://bridge-one.example.test/mcp', 'scoped-product-user-one',
+            $target, 'https://bridge-one.example.test/mcp', 'scoped-product-user-one', static function (): void {},
         );
     }
 

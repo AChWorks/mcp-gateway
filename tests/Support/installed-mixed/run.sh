@@ -7,7 +7,8 @@ EVIDENCE_BASE="${MIXED_EVIDENCE_DIR:-$(dirname "$SOURCE")/mcp-gateway-installed-
 WP_ARCHIVE="${MIXED_WORDPRESS_ARCHIVE:-$INPUT_BASE/wordpress-6.9.tar.gz}"
 WP_CLI="${MIXED_WP_CLI_PHAR:-$INPUT_BASE/wp-cli-2.12.0.phar}"
 WP_BRIDGE_ARCHIVE="${MIXED_WP_BRIDGE_ARCHIVE:-$INPUT_BASE/wp-ai-bridge-0.7.4.zip}"
-WP_ADAPTER_ARCHIVE="${MIXED_MCP_ADAPTER_ARCHIVE:-$INPUT_BASE/mcp-adapter-0.7.0.zip}"
+export MIXED_MCP_ADAPTER_VERSION="${MIXED_MCP_ADAPTER_VERSION:-0.7.0}"
+WP_ADAPTER_ARCHIVE="${MIXED_MCP_ADAPTER_ARCHIVE:-$INPUT_BASE/mcp-adapter-$MIXED_MCP_ADAPTER_VERSION.zip}"
 PINS="$SOURCE/tests/Support/installed-mixed/fixture-pins.sha256"
 WORKER="${MIXED_WORKER_USER:-${SUDO_USER:-aiworker}}"
 if [[ "$(id -u)" -ne 0 ]]; then echo "Disposable runner requires root for unshare/sshd." >&2; exit 2; fi
@@ -128,7 +129,7 @@ if [[ "${1:-}" == inside ]]; then
     php -d curl.cainfo="$ROOT/secrets/tls.crt" -d openssl.cafile="$ROOT/secrets/tls.crt" \
     tests/Support/installed-mixed/seed.php complete
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
-    php -d curl.cainfo="$ROOT/secrets/tls.crt" -d openssl.cafile="$ROOT/secrets/tls.crt" tests/Support/installed-mixed/seed.php diagnose
+    php -d curl.cainfo="$ROOT/secrets/tls.crt" -d openssl.cafile="$ROOT/secrets/tls.crt" tests/Support/installed-mixed/seed.php diagnose >"$MIXED_EVIDENCE/wp-protocol.json"
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
     php tests/Support/installed-mixed/seed.php report >"$MIXED_EVIDENCE/report.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
@@ -164,7 +165,7 @@ fi
 verify_input wordpress-6.9.tar.gz "$WP_ARCHIVE"
 verify_input wp-cli-2.12.0.phar "$WP_CLI"
 verify_input wp-ai-bridge-0.7.4.zip "$WP_BRIDGE_ARCHIVE"
-verify_input mcp-adapter-0.7.0.zip "$WP_ADAPTER_ARCHIVE"
+verify_input "mcp-adapter-$MIXED_MCP_ADAPTER_VERSION.zip" "$WP_ADAPTER_ARCHIVE"
 mkdir -p "$EVIDENCE_BASE"
 WORK_BASE="$(realpath -e "${MIXED_WORK_ROOT:-${TMPDIR:-/tmp}}")"
 ROOT="$(mktemp -d "$WORK_BASE/mcp-gateway-installed-112-XXXXXX")"
@@ -386,6 +387,8 @@ SSH_FILE_TRANSFER_ENABLED=true
 SSH_FILE_TRANSFER_MAX_BYTES=8388608
 SSH_FILE_TRANSFER_MAX_SECONDS=30
 MIXED_ACCEPTANCE_JWKS=$ROOT/secrets/client-jwks.json
+BRIDGE_TIMING_ENABLED=true
+BRIDGE_TIMING_MINIMUM_MS=0
 BRIDGE_REMOTE_CONNECT_TIMEOUT_SECONDS=2
 BRIDGE_REMOTE_REQUEST_TIMEOUT_SECONDS=6
 BRIDGE_REMOTE_MAX_RESPONSE_BYTES=65536

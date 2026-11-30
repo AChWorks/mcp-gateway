@@ -5,11 +5,17 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'tests/Support/installed-mixed/**'
+      - 'app/Infrastructure/Mcp/OutboundMcp*.php'
+      - 'app/Infrastructure/Mcp/RequestOnlyMcpClient.php'
+      - 'app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php'
       - '.github/workflows/installed-mixed-acceptance.yml'
   push:
     branches: [main]
     paths:
       - 'tests/Support/installed-mixed/**'
+      - 'app/Infrastructure/Mcp/OutboundMcp*.php'
+      - 'app/Infrastructure/Mcp/RequestOnlyMcpClient.php'
+      - 'app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php'
       - '.github/workflows/installed-mixed-acceptance.yml'
   workflow_dispatch:
     inputs:
@@ -37,6 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        adapter_version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.extended && '["0.7.2"]' || '["0.6.1","0.7.2"]') }}
         long_seconds: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.extended && '[350,590]' || '[0]') }}
     timeout-minutes: ${{ matrix.long_seconds > 0 && 20 || 15 }}
     steps:
@@ -66,9 +73,9 @@ jobs:
           cd "$RUNNER_TEMP/mixed-inputs"
           curl --fail --location --retry 3 -o wordpress-6.9.tar.gz https://wordpress.org/wordpress-6.9.tar.gz
           curl --fail --location --retry 3 -o wp-cli-2.12.0.phar https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar
-          curl --fail --location --retry 3 -o mcp-adapter-0.7.0.zip https://github.com/WordPress/mcp-adapter/releases/download/v0.7.0/mcp-adapter.zip
+          curl --fail --location --retry 3 -o "mcp-adapter-${{ matrix.adapter_version }}.zip" "https://github.com/WordPress/mcp-adapter/releases/download/v${{ matrix.adapter_version }}/mcp-adapter.zip"
           curl --fail --location --retry 3 -o wp-ai-bridge-0.7.4.zip https://github.com/AChWorks/wp-ai-bridge/releases/download/v0.7.4/wp-ai-bridge.zip
-          sha256sum --check "$GITHUB_WORKSPACE/tests/Support/installed-mixed/fixture-pins.sha256"
+          sha256sum --check --ignore-missing "$GITHUB_WORKSPACE/tests/Support/installed-mixed/fixture-pins.sha256"
 
       - name: Prove installed HTTPS OAuth, MCP and native SSH
         env:
@@ -79,6 +86,7 @@ jobs:
             MIXED_SSH_LONG_SECONDS="${{ matrix.long_seconds }}" \
             MIXED_SSH_LONG_MODE="$LONG_MODE" \
             MIXED_SSH_LONG_ROUTE="$LONG_ROUTE" \
+            MIXED_MCP_ADAPTER_VERSION="${{ matrix.adapter_version }}" \
             MIXED_INPUT_DIR="$RUNNER_TEMP/mixed-inputs" \
             MIXED_EVIDENCE_DIR="$RUNNER_TEMP/mixed-evidence" \
             bash tests/Support/installed-mixed/run.sh
@@ -88,7 +96,7 @@ jobs:
         run: |
           shopt -s nullglob
           for evidence in "$RUNNER_TEMP"/mixed-evidence/real-installed-mixed-112-*; do
-            for name in identity.txt source-export.txt wp-policy.json report.json client.json file-client.json python-file-client.json oauth-lifecycle.json relay.json concurrent.json route-fanout.json revoked.txt file-revoked.txt cleanup.txt; do
+            for name in identity.txt source-export.txt wp-policy.json report.json wp-protocol.json client.json file-client.json python-file-client.json oauth-lifecycle.json relay.json concurrent.json route-fanout.json revoked.txt file-revoked.txt cleanup.txt; do
               if sudo test -f "$evidence/$name"; then
                 printf '\n--- %s ---\n' "$name"
                 sudo cat "$evidence/$name"
