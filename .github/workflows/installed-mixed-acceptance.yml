@@ -1,22 +1,14 @@
 name: Installed Mixed Acceptance
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'tests/Support/installed-mixed/**'
-      - 'app/Infrastructure/Mcp/OutboundMcp*.php'
-      - 'app/Infrastructure/Mcp/RequestOnlyMcpClient.php'
-      - 'app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php'
-      - '.github/workflows/installed-mixed-acceptance.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'tests/Support/installed-mixed/**'
-      - 'app/Infrastructure/Mcp/OutboundMcp*.php'
-      - 'app/Infrastructure/Mcp/RequestOnlyMcpClient.php'
-      - 'app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php'
-      - '.github/workflows/installed-mixed-acceptance.yml'
+  workflow_call:
+    inputs:
+      extended:
+        type: boolean
+        default: false
+      extended_mode:
+        type: string
+        default: native
   workflow_dispatch:
     inputs:
       extended:

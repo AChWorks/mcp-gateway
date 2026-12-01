@@ -1,41 +1,155 @@
 name: CI
 
+# One exact-tree router (and the existing commit attribution check) avoids
+# GitHub's 300-file path-filter limit and redundant setup across workflows.
+# Docs-only prose has no product-validation job. Manual dispatch runs all lanes.
 on:
   push:
-    branches:
-      - main
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'public/css/**'
+    branches: [main]
   pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'public/css/**'
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  plan:
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      php: ${{ steps.scope.outputs.php }}
+      tests: ${{ steps.scope.outputs.tests }}
+      lint: ${{ steps.scope.outputs.lint }}
+      analyse: ${{ steps.scope.outputs.analyse }}
+      composer: ${{ steps.scope.outputs.composer }}
+      runtime_check: ${{ steps.scope.outputs.runtime_check }}
+      ssh_fixture: ${{ steps.scope.outputs.ssh_fixture }}
+      ssh_job: ${{ steps.scope.outputs.ssh_job }}
+      reverse_host: ${{ steps.scope.outputs.reverse_host }}
+      reverse_e2e: ${{ steps.scope.outputs.reverse_e2e }}
+      relay: ${{ steps.scope.outputs.relay }}
+      bridge: ${{ steps.scope.outputs.bridge }}
+      installed: ${{ steps.scope.outputs.installed }}
+      package: ${{ steps.scope.outputs.package }}
+      upstream: ${{ steps.scope.outputs.upstream }}
+      configuration: ${{ steps.scope.outputs.configuration }}
+      release_metadata: ${{ steps.scope.outputs.release_metadata }}
+      license: ${{ steps.scope.outputs.license }}
+      updater: ${{ steps.scope.outputs.updater }}
+      publication: ${{ steps.scope.outputs.publication }}
+      attribution_test: ${{ steps.scope.outputs.attribution_test }}
+      scope_test: ${{ steps.scope.outputs.scope_test }}
+      browser: ${{ steps.scope.outputs.browser }}
+      database: ${{ steps.scope.outputs.database }}
+    steps:
+      - name: Check out exact candidate and comparison history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check commit attribution (not a product test)
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            bash bin/check-commit-attribution.sh "$PR_BASE" "$PR_HEAD"
+          else
+            bash bin/check-commit-attribution.sh "$PUSH_BEFORE" "$GITHUB_SHA"
+          fi
+
+      - name: Select affected validation lanes
+        id: scope
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]; then
+            python3 bin/ci-scope.py --full --output "$GITHUB_OUTPUT"
+          else
+            base="$PUSH_BEFORE"
+            [[ "$GITHUB_EVENT_NAME" != 'pull_request' ]] || base="$PR_BASE"
+            python3 bin/ci-scope.py --base "$base" --head "$GITHUB_SHA" --output "$GITHUB_OUTPUT" \
+              --reuse-event "$GITHUB_EVENT_NAME" --pr-head "$PR_HEAD"
+          fi
+
+      - name: Record candidate validation input identity
+        if: steps.scope.outputs.proof_name != ''
+        run: |
+          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/ci-inputs.txt"
+
+      - name: Publish reusable proof identity (only usable after CI succeeds)
+        if: steps.scope.outputs.proof_name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.scope.outputs.proof_name }}
+          path: ${{ runner.temp }}/ci-inputs.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  metadata:
+    needs: plan
+    if: >-
+      needs.plan.outputs.configuration == 'true' ||
+      needs.plan.outputs.release_metadata == 'true' ||
+      needs.plan.outputs.license == 'true' ||
+      needs.plan.outputs.publication == 'true' ||
+      needs.plan.outputs.attribution_test == 'true' ||
+      needs.plan.outputs.scope_test == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate environment contract
+        if: needs.plan.outputs.configuration == 'true'
+        run: python3 bin/test-configuration-docs.py
+      - name: Validate release identity and rolling baseline policy
+        if: needs.plan.outputs.release_metadata == 'true'
+        run: |
+          bash bin/test-version-policy.sh
+          python3 bin/test_released_baseline_parity.py
+          bash bin/test-github-release-notes.sh
+      - name: Validate project license
+        if: needs.plan.outputs.license == 'true'
+        run: python3 bin/test_project_license.py
+      - name: Validate release publication guards
+        if: needs.plan.outputs.publication == 'true'
+        run: python3 bin/test_release_publication_guard.py
+      - name: Validate changed attribution guard
+        if: needs.plan.outputs.attribution_test == 'true'
+        run: bash tests/Support/test-commit-attribution.sh
+      - name: Validate affected-test routing
+        if: needs.plan.outputs.scope_test == 'true'
+        run: python3 tests/Support/test-ci-scope.py
+
   quality:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: plan
+    if: needs.plan.outputs.php == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
+        with:
+          persist-credentials: false
       - name: Set up PHP
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
         with:
@@ -43,75 +157,54 @@ jobs:
           extensions: curl, mbstring, openssl, pdo_mysql, pdo_sqlite, sodium
           coverage: none
           tools: composer:v2
-
       - name: Install dependencies
         run: composer install --no-interaction --prefer-dist --no-progress
-
       - name: Prepare isolated OpenSSH transport fixture
-        shell: bash
+        if: needs.plan.outputs.ssh_fixture == 'true'
         run: |
           if ! command -v sshd >/dev/null 2>&1; then
             sudo apt-get update -qq
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server
           fi
           bash tests/Support/ssh-fixture.sh start "$GITHUB_ENV"
-
-      - name: Validate Composer metadata
-        run: composer validate --strict
-
-      - name: Validate project AGPL license and retained copyright/source notice
-        run: python3 bin/test_project_license.py
-
-      - name: Validate configuration reference matches .env.example
-        run: python3 bin/test-configuration-docs.py
-
-      - name: Check updater continuation and crash-journal guards
-        run: php bin/test-update-state-guards.php
-
-      - name: Validate immutable prerelease and public version policy
-        shell: bash
-        run: bash bin/test-version-policy.sh
-
-      - name: Verify published-release upgrade coverage is consistent
+      - name: Validate Composer metadata and audit changed dependencies
+        if: needs.plan.outputs.composer == 'true'
         run: |
-          python3 bin/test-released-baseline-parity.py
-          python3 bin/test_released_baseline_parity.py
-
-      - name: Verify fail-closed manual publication guards
-        run: python3 bin/test_release_publication_guard.py
-
-      - name: Validate release-note identity and rendered GitHub body
-        shell: bash
-        run: bash bin/test-github-release-notes.sh
-
-      - name: Audit dependencies
-        run: composer audit --locked
-
-      - name: Run code style check
-        run: composer lint
-
-      - name: Run static analysis
+          composer validate --strict
+          composer audit --locked
+      - name: Check affected PHP style
+        if: needs.plan.outputs.lint != '[]'
+        env:
+          FILES: ${{ needs.plan.outputs.lint }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          subprocess.run(["php", "vendor/bin/pint", "--test", "-v", *json.loads(os.environ["FILES"])], check=True)
+          PY
+      - name: Run static analysis for changed application contracts
+        if: needs.plan.outputs.analyse == 'true'
         run: composer analyse
-
-      - name: Run test suite
-        run: composer test
-
-      - name: Prove real pinned SSH Batch on disposable OpenSSH (no skips)
+      - name: Run selected application tests once
+        if: needs.plan.outputs.tests != '[]'
+        env:
+          FILES: ${{ needs.plan.outputs.tests }}
         run: |
-          test "${SSH_FIXTURE_ENABLED:-}" = 1
-          php artisan test --compact tests/Feature/Batch/TargetBatchOpenSshFixtureTest.php --fail-on-skipped
-
-      - name: Generate ephemeral Gateway OAuth signing keys
-        env:
-          APP_ENV: testing
-        run: php artisan gateway:oauth-keygen --env=testing --force
-
-      - name: Generate ephemeral Bridge client signing keys
-        env:
-          APP_ENV: testing
-        run: php artisan gateway:bridge-client-keygen --env=testing --force
-
-      - name: Validate runtime requirements
+          php artisan config:clear --ansi
+          python3 - <<'PY'
+          import json, os, subprocess, xml.etree.ElementTree as ET
+          files = json.loads(os.environ["FILES"])
+          report = os.path.join(os.environ["RUNNER_TEMP"], "phpunit.xml")
+          subprocess.run(["php", "vendor/bin/phpunit", "--fail-on-empty-test-suite", "--log-junit", report, *files], check=True)
+          # The Batch real-SSH proof previously reran after the full suite.
+          # Require it to actually execute in this same invocation instead.
+          if "tests/Feature/Batch/TargetBatchOpenSshFixtureTest.php" in files:
+              assert os.environ.get("SSH_FIXTURE_ENABLED") == "1"
+              cases = [case for case in ET.parse(report).iter("testcase")
+                       if case.get("class", "").endswith("TargetBatchOpenSshFixtureTest")]
+              assert cases and not any(case.find("skipped") is not None for case in cases), "Real SSH Batch proof missing or skipped"
+          PY
+      - name: Generate ephemeral keys and validate runtime requirements
+        if: needs.plan.outputs.runtime_check == 'true'
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
@@ -121,23 +214,36 @@ jobs:
           DB_DATABASE: mcp_gateway_test
           DB_USERNAME: mcp_gateway
           DB_PASSWORD: test-password
-        run: php artisan gateway:check
-
-      - name: Build and verify release artifacts
         run: |
-          bash bin/build-release-package.sh mcp-gateway-ci
-          bash bin/verify-release-package.sh dist/mcp-gateway-ci.zip mcp-gateway-ci
-          bash bin/build-update-package.sh mcp-gateway-update-ci dist/mcp-gateway-ci
-          bash bin/verify-update-package.sh dist/mcp-gateway-update-ci.zip
-
+          php artisan gateway:oauth-keygen --env=testing --force
+          php artisan gateway:bridge-client-keygen --env=testing --force
+          php artisan gateway:check
       - name: Stop isolated OpenSSH transport fixture
-        if: always()
-        shell: bash
+        if: always() && needs.plan.outputs.ssh_fixture == 'true'
         run: bash tests/Support/ssh-fixture.sh stop
 
+  updater-guards:
+    needs: plan
+    if: needs.plan.outputs.updater == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: '8.5'
+          coverage: none
+      - name: Validate updater state, recovery and postflight contracts
+        run: |
+          php bin/test-update-state-guards.php
+          php bin/test-updater-recovery.php
+          php bin/test-updater-postflight.php
+
   ssh-job-real-systemd:
-    # Separate, disposable real-transport proof for SSH Job code.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: plan
+    if: needs.plan.outputs.ssh_job == 'true' || needs.plan.outputs.relay == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -165,13 +271,15 @@ jobs:
           bash tests/Support/ssh-fixture.sh start "$GITHUB_ENV"
 
       - name: Real agentless systemd Job and unsupported-host acceptance
+        if: needs.plan.outputs.ssh_job == 'true'
         run: bash tests/Support/ssh-job-ci-fixture.sh
 
       - name: Real two-command Connection Relay systemd and foreign-listener acceptance
+        if: needs.plan.outputs.relay == 'true'
         run: bash tests/Support/connection-relay-systemd-fixture.sh run
 
       - name: Clean disposable Connection Relay systemd fixture
-        if: always()
+        if: always() && needs.plan.outputs.relay == 'true'
         run: bash tests/Support/connection-relay-systemd-fixture.sh cleanup
 
       - name: Clean isolated SSH fixture
@@ -180,7 +288,8 @@ jobs:
 
   managed-reverse-host-openssh:
     # Only on a disposable GitHub-hosted runner; never the Gateway's NL/IR host.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: plan
+    if: needs.plan.outputs.reverse_host == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -201,7 +310,8 @@ jobs:
     # Only on a disposable, isolated GitHub-hosted runner. Tests the exact
     # generated Target installer against a real local TLS claim, OpenSSH and
     # systemd; never connected to a production Gateway, Target or API key.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: plan
+    if: needs.plan.outputs.reverse_e2e == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -226,3 +336,38 @@ jobs:
 
       - name: Install exact generated Target command over real local TLS and verify Gateway SSH
         run: bash tests/Support/managed-reverse-e2e-ci-fixture.sh
+
+  database:
+    needs: plan
+    if: needs.plan.outputs.database != ''
+    uses: ./.github/workflows/database-concurrency.yml
+    with:
+      groups: ${{ needs.plan.outputs.database }}
+
+  admin-browser:
+    needs: plan
+    if: needs.plan.outputs.browser == 'true'
+    uses: ./.github/workflows/admin-authorization-browser.yml
+
+  bridge-contract:
+    needs: plan
+    if: needs.plan.outputs.bridge == 'true'
+    uses: ./.github/workflows/wp-ai-bridge-contract.yml
+
+  installed-mixed:
+    needs: plan
+    if: needs.plan.outputs.installed == 'true'
+    uses: ./.github/workflows/installed-mixed-acceptance.yml
+
+  update-package:
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
+    uses: ./.github/workflows/update-package.yml
+    permissions:
+      contents: read
+      actions: read
+
+  upstream-oauth:
+    needs: plan
+    if: needs.plan.outputs.upstream == 'true'
+    uses: ./.github/workflows/upstream-oauth-compatibility.yml

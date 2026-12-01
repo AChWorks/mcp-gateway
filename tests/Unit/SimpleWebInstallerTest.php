@@ -128,8 +128,6 @@ final class SimpleWebInstallerTest extends TestCase
         );
 
         foreach ([
-            'GATEWAY_TARGET_RESET_ACKNOWLEDGED',
-            'GATEWAY_TARGET_RESET_DATABASE_BACKUP_VERIFIED',
             'MCP_GATEWAY_RECOVERY_TEST_LOOPBACK',
             'APP_PREVIOUS_KEYS',
             'DB_URL',

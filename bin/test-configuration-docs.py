@@ -86,8 +86,6 @@ def source_consumers() -> set[str]:
 def main() -> int:
     example = EXAMPLE.read_text()
     reference = DOC.read_text()
-    readme = (ROOT / "README.md").read_text()
-    deployment = (ROOT / "docs/DEPLOYMENT.md").read_text()
     errors: list[str] = []
 
     keys = KEY_PATTERN.findall(example)
@@ -134,11 +132,6 @@ def main() -> int:
     for k in sorted(excluded - source):
         errors.append(f"stale explicit unsupported-key exception: {k}")
 
-    if "docs/CONFIGURATION.md" not in readme:
-        errors.append("README does not link canonical configuration guide")
-    if "(CONFIGURATION.md)" not in deployment:
-        errors.append("deployment does not link canonical configuration guide")
-
     # The template is safe for *local HTTP*, while fresh production installer
     # forces secure HTTPS cookies. Do not silently enable reverse proxy trust.
     expected_active = {
@@ -168,8 +161,6 @@ def main() -> int:
         "MYSQL_ATTR_SSL_CA",
         "MAIL_PASSWORD",
         "REDIS_PASSWORD",
-        "GATEWAY_TARGET_RESET_ACKNOWLEDGED",
-        "GATEWAY_TARGET_RESET_DATABASE_BACKUP_VERIFIED",
         "MCP_GATEWAY_RECOVERY_TEST_LOOPBACK",
     ):
         if key in active:

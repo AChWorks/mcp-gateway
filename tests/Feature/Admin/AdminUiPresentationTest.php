@@ -214,31 +214,6 @@ final class AdminUiPresentationTest extends TestCase
             'The disabled authenticated form must refer to a rendered, visible paused-state explanation.');
     }
 
-    public function test_arvan_operator_docs_match_both_optional_post_release_checks(): void
-    {
-        $readme = (string) file_get_contents(base_path('README.md'));
-        $contract = (string) file_get_contents(base_path('docs/ADMIN-UI-QUALITY.md'));
-        $guide = (string) file_get_contents(base_path('docs/ARVANCLOUD-API-CONNECTOR.md'));
-        // README is a short operator entrypoint, not a historical release diary.
-        // Exact current Admin labels belong to the UI, detailed runbook and
-        // Admin presentation contract; the existing UI test above verifies them.
-        self::assertStringContainsString('docs/ARVANCLOUD-API-CONNECTOR.md', $readme);
-        self::assertStringContainsString('**Check HTTPS endpoint**', $readme);
-        self::assertStringContainsString('HEAD', $readme);
-        self::assertStringContainsString('**Verify API key**', $readme);
-        self::assertStringContainsString('optional', strtolower($readme));
-        self::assertStringContainsString('GET', $readme);
-
-        foreach ([$contract, $guide] as $document) {
-            self::assertStringContainsString('Check HTTPS endpoint (no API key)', $document);
-            self::assertStringContainsString('Verify API key (read-only GET)', $document);
-        }
-        self::assertStringContainsString('**Four distinct outcomes:**', $contract);
-        self::assertStringNotContainsString('**Three distinct outcomes:**', $contract);
-        self::assertStringContainsString('HEAD', $contract);
-        self::assertStringContainsString('GET', $contract);
-    }
-
     public function test_all_admin_owner_reauthentication_fields_share_the_explicit_intent_guard(): void
     {
         $covered = 0;

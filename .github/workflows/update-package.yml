@@ -1,57 +1,7 @@
 name: Update Package
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'resources/**'
-      - 'public/**'
-      - 'VERSION'
-      - 'RELEASE_NOTES.md'
-      - 'LICENSE'
-      - 'NOTICE'
-      - 'bin/**'
-      - 'tests/Support/populated-migration-fixture.php'
-      - '.github/workflows/update-package.yml'
-      - '.github/workflows/release-package.yml'
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'resources/**'
-      - 'public/**'
-      - 'VERSION'
-      - 'RELEASE_NOTES.md'
-      - 'LICENSE'
-      - 'NOTICE'
-      - 'bin/**'
-      - 'tests/Support/populated-migration-fixture.php'
-      - '.github/workflows/update-package.yml'
-      - '.github/workflows/release-package.yml'
+  workflow_call:
 
 permissions:
   contents: read
@@ -104,17 +54,15 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           bash bin/validate-version.sh package "$version"
-          bash bin/test-version-policy.sh
           python3 bin/test-released-baseline-parity.py
-          python3 bin/test_released_baseline_parity.py
-          bash bin/test-github-release-notes.sh
-          python3 bin/test_project_license.py
           if bash bin/validate-version.sh candidate "$version" >/dev/null 2>&1; then
             echo 'is_candidate=true' >> "$GITHUB_OUTPUT"
+            echo "runtime_package=mcp-gateway-v$version" >> "$GITHUB_OUTPUT"
           else
             # Stable promotion PRs can run all package/update checks,
             # but MUST NOT distribute stable-named "candidate" ZIPs.
             echo 'is_candidate=false' >> "$GITHUB_OUTPUT"
+            echo 'runtime_package=mcp-gateway-update-test-runtime' >> "$GITHUB_OUTPUT"
             echo 'Stable VERSION: no candidate artifact will be uploaded.'
           fi
 
@@ -128,16 +76,13 @@ jobs:
           version="$(tr -d '[:space:]' < VERSION)"
           bash bin/check-candidate-artifact-reuse.sh "$version" "$CANDIDATE_SHA"
 
-      - name: Verify browser update state and lock fail-safes
-        run: php bin/test-updater-recovery.php
-
-      - name: Verify postflight cleanup cannot become a migration failure
-        run: php bin/test-updater-postflight.php
-
       - name: Build and verify browser update candidate
+        env:
+          RUNTIME_PACKAGE: ${{ steps.version_policy.outputs.runtime_package }}
         run: |
-          bash bin/build-release-package.sh mcp-gateway-update-test-runtime
-          bash bin/build-update-package.sh mcp-gateway-update-ci dist/mcp-gateway-update-test-runtime
+          bash bin/build-release-package.sh "$RUNTIME_PACKAGE"
+          bash bin/verify-release-package.sh "dist/$RUNTIME_PACKAGE.zip" "$RUNTIME_PACKAGE"
+          bash bin/build-update-package.sh mcp-gateway-update-ci "dist/$RUNTIME_PACKAGE"
           bash bin/verify-update-package.sh dist/mcp-gateway-update-ci.zip
 
       # Verify the v3 ZIP can install on a genuinely empty
@@ -145,6 +90,7 @@ jobs:
       # point this at a real Gateway database.
       - name: Verify clean v3 packaged installer on isolated MariaDB
         env:
+          RUNTIME_PACKAGE: ${{ steps.version_policy.outputs.runtime_package }}
           V3_RELEASE_TEST_DB_HOST: 127.0.0.1
           V3_RELEASE_TEST_DB_PORT: 3306
           V3_RELEASE_TEST_DB_DATABASE: mcp_gateway_test
@@ -152,7 +98,7 @@ jobs:
           V3_RELEASE_TEST_DB_PASSWORD: test-password
         run: |
           bash bin/test-v3-fresh-install-package.sh \
-            dist/mcp-gateway-update-test-runtime.zip mcp-gateway-update-test-runtime
+            "dist/$RUNTIME_PACKAGE.zip" "$RUNTIME_PACKAGE"
 
       - name: Download released deployment baselines
         env:
@@ -218,12 +164,7 @@ jobs:
           release_package="mcp-gateway-v$version"
           release_zip="$release_package.zip"
           update_zip="mcp-gateway-update-v$version.zip"
-          bash bin/build-release-package.sh "$release_package"
-          bash bin/verify-release-package.sh "dist/$release_zip" "$release_package"
-          (
-            cd dist
-            sha256sum "$release_zip" > "$release_zip.sha256"
-          )
+          test -f "dist/$release_zip" && test -f "dist/$release_zip.sha256"
           cp dist/mcp-gateway-update-ci.zip "dist/$update_zip"
           (
             cd dist

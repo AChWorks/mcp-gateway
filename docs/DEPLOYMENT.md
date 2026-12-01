@@ -149,7 +149,7 @@ For the web installer, use database host `127.0.0.1`, port `3306`, name `mcp_gat
 Choose a **published stable tag** from [GitHub Releases](https://github.com/AChWorks/mcp-gateway/releases); the tag below is an **example**, not a permanently pinned latest version.
 
 ```bash
-RELEASE_TAG=v3.0.0    # Historical initial-v3 example; choose the intended published stable tag.
+RELEASE_TAG=vX.Y.Z    # Replace with the intended published stable v3 tag.
 cd "$(mktemp -d)"
 curl --fail --location --output "mcp-gateway-$RELEASE_TAG.zip" \
   "https://github.com/AChWorks/mcp-gateway/releases/download/$RELEASE_TAG/mcp-gateway-$RELEASE_TAG.zip"
@@ -588,7 +588,7 @@ php artisan activity:prune
 
 Pruning serializes only competing prune runs and deletes expired/overflow records in fixed-size batches; ordinary Activity writers do not acquire the retention lock. The command reports only expired/overflow deletion counts and the remaining row count. It does not dump Activity records or credentials.
 
-### WordPress Target credential idle maintenance (Target-era v2 releases)
+### WordPress Target credential idle maintenance
 
 The Laravel scheduler checks the bounded gateway:wordpress-credentials-maintain command once per minute with overlap protection; a running cron does not require a token exchange on each minute. For each connected WordPress Target with due encrypted credentials, Gateway schedules idle rotation well before the expiry of the **refresh token itself** (normally halfway through the latest provider-advertised refresh_token_expires_in), not halfway through its much shorter access token. Expired access tokens renew when an authenticated operation needs them. Without a provider refresh lifetime hint, use a conservative fallback based on access TTL rather than assuming an immortal grant. This avoids needless half-hourly rotation of a thirty-day offline credential. The encrypted token is never written to logs, queue payloads or scheduled-task arguments; each renewal is fenced by the existing database-backed Target refresh intent and does not perform remote I/O inside a transaction. WordPress may revoke a grant or expire a token sooner than the lifetime hint.
 

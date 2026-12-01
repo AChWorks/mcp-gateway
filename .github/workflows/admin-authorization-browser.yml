@@ -1,51 +1,7 @@
 name: Admin External Authorization Browser
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'resources/**'
-      - 'public/**'
-      - 'VERSION'
-      - 'tests/Browser/**'
-      - 'tests/Support/**'
-      - 'bin/check-admin-external-authorization-browser.sh'
-      - '.github/workflows/admin-authorization-browser.yml'
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'resources/**'
-      - 'public/**'
-      - 'VERSION'
-      - 'tests/Browser/**'
-      - 'tests/Support/**'
-      - 'bin/check-admin-external-authorization-browser.sh'
-      - '.github/workflows/admin-authorization-browser.yml'
+  workflow_call:
 
 permissions:
   contents: read

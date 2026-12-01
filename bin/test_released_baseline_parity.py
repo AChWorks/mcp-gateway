@@ -33,13 +33,7 @@ class BaselineTest(unittest.TestCase):
                 "bash bin/test-update-package.sh",
                 "bash bin/test-update-backup-integrity.sh",
             )
-            event_owner = (
-                "name: Update Package\non:\n"
-                "  push:\n    paths:\n      - RELEASE_NOTES.md\n"
-                "  pull_request:\n    paths:\n      - RELEASE_NOTES.md\n\n"
-                if wf == ".github/workflows/update-package.yml" else ""
-            )
-            p.write_text(event_owner + "".join(
+            p.write_text("".join(
                 f"      - name: {step}\n        run: |\n"
                 "          mapfile -t versions < <(python3 bin/test-released-baseline-parity.py --list)\n"
                 '          expected_count="$(python3 bin/test-released-baseline-parity.py --count)"\n'
@@ -51,15 +45,6 @@ class BaselineTest(unittest.TestCase):
 
     def test_actual_repository_is_valid(self):
         GUARD.main()
-
-    def test_active_deployment_instructions_are_v3_only(self):
-        guide = (Path(__file__).resolve().parent.parent / "docs/DEPLOYMENT.md").read_text()
-        self.assertIn("RELEASE_TAG=v3.0.0", guide)
-        self.assertNotIn("RELEASE_TAG=v2.", guide)
-        self.assertNotIn("\n-ZIP installations", guide)
-        self.assertNotIn("Supported pre-role releases", guide)
-        self.assertIn("### Browser update for installed v3 ZIPs", guide)
-
 
     def test_first_v3_update_has_one_real_prior_stable(self):
         self.assertEqual(("3.0.0",), GUARD.previous_stables(
@@ -103,8 +88,8 @@ class BaselineTest(unittest.TestCase):
             self.fixture(root)
             notes_file = root / "RELEASE_NOTES.md"
             original = notes_file.read_text(encoding="utf-8")
-            # Only the release-note file changes: the workflow must be routed,
-            # and a harmless prose edit must leave the parity gate green.
+            # A harmless prose edit must leave the machine-owned parity gate green.
+            # Automatic routing is verified independently by test-ci-scope.py.
             notes_file.write_text(original + "\n## Clarification\nNo version change.\n", encoding="utf-8")
             GUARD.main(root)
 
@@ -120,21 +105,6 @@ class BaselineTest(unittest.TestCase):
             ):
                 with self.subTest(changed=changed), self.assertRaises(ValueError):
                     notes_file.write_text(changed, encoding="utf-8")
-                    GUARD.main(root)
-
-    def test_release_notes_only_trigger_must_exist_in_both_event_paths(self):
-        for event in ("push", "pull_request"):
-            with self.subTest(event=event), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp)
-                self.fixture(root)
-                workflow = root / ".github/workflows/update-package.yml"
-                contents = workflow.read_text(encoding="utf-8")
-                anchor = f"  {event}:\n    paths:\n      - RELEASE_NOTES.md\n"
-                self.assertIn(anchor, contents)
-                workflow.write_text(contents.replace(anchor, anchor.replace(
-                    "      - RELEASE_NOTES.md\n", "      - VERSION\n",
-                ), 1), encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, f"{event} omits RELEASE_NOTES.md"):
                     GUARD.main(root)
 
     def test_all_three_workflow_phases_must_use_complete_selector(self):

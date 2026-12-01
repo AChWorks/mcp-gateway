@@ -1,41 +1,11 @@
 name: MariaDB Concurrency
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'tests/**'
-      - '.github/workflows/database-concurrency.yml'
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'tests/**'
-      - '.github/workflows/database-concurrency.yml'
+  workflow_call:
+    inputs:
+      groups:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -94,6 +64,7 @@ jobs:
         run: php artisan migrate:fresh --force
 
       - name: Run MariaDB OAuth and Target concurrency tests
+        if: contains(inputs.groups, 'database-concurrency')
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
@@ -106,6 +77,7 @@ jobs:
         run: php artisan test --group=database-concurrency
 
       - name: Run MariaDB Activity hot-path tests
+        if: contains(inputs.groups, 'database-activity')
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
@@ -118,6 +90,7 @@ jobs:
         run: php artisan test --group=database-activity
 
       - name: Run MariaDB inventory query-plan tests
+        if: contains(inputs.groups, 'database-inventory')
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
@@ -130,6 +103,7 @@ jobs:
         run: php artisan test --group=database-inventory
 
       - name: Run MariaDB access-control tests
+        if: contains(inputs.groups, 'database-access')
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
