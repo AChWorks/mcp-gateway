@@ -52,7 +52,7 @@ PermitTTY no
 PermitTunnel no
 GatewayPorts no
 AllowTcpForwarding local
-PermitOpen 11.22.33.44:443 11.22.33.46:46231
+PermitOpen 11.22.33.44:443 11.22.33.46:46231 11.22.33.48:443
 MaxSessions 0
 LogLevel ERROR
 EOF_RELAY
@@ -105,15 +105,24 @@ PY
     "$ROOT/gateway/tests/Support/installed-mixed/consent.php"
   "${seed[@]}" relay-complete
   "${seed[@]}" relay verify >"$secret/relay-verified.json"
+  generic_client() {
+    runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" \
+      php "$ROOT/gateway/tests/Support/installed-mixed/generic-mcp-client.php" "$1" >"$MIXED_EVIDENCE/generic-mcp-$1.json"
+  }
+  "${seed[@]}" generic-mcp bind >"$MIXED_EVIDENCE/generic-mcp-bind.json"
+  generic_client relay
   echo 'Stage: actual installed Relay WordPress/SSH capacity'
   "${sdk[@]}" relay online >"$secret/relay-online.json"
   echo 'Stage: native SOCKS listener outage, direct controls stay reachable'
   stop_relay
   "${sdk[@]}" relay offline >"$secret/relay-offline.json"
+  generic_client offline
   echo 'Stage: restart the exact native Relay and verify recovery'
   start_relay
   "${seed[@]}" relay verify >"$secret/relay-reverified.json"
   "${sdk[@]}" relay recovered >"$secret/relay-recovered.json"
+  generic_client recovered
+  "${seed[@]}" generic-mcp restore >"$MIXED_EVIDENCE/generic-mcp-restore.json"
   if (( MIXED_SSH_LONG_SECONDS == 0 )); then
     source "$ROOT/gateway/tests/Support/installed-mixed/concurrent-stage.sh"
     run_installed_concurrent

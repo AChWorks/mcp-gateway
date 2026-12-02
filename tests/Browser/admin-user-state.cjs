@@ -7,6 +7,7 @@ const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw new Error('A local browser fixture is required.');
 const ownerPassword = 'Group-Browser-Password!234';
 const sshDenials = ['ssh.command.run', 'ssh.file.read', 'ssh.file.write'];
+const mcpDenials = ['mcp.tools.execute', 'mcp.tools.inspect'];
 const checks = page => page.locator('input[type="checkbox"][name="denied_permissions[]"]');
 const checked = page => checks(page).evaluateAll(nodes => nodes.filter(node => node.checked).map(node => node.value).sort());
 
@@ -100,10 +101,10 @@ async function run(browser, javaScriptEnabled) {
     try {
         assert.equal((await page.goto(base + '/__browser__/group-workflows/owner')).status(), 200);
         await page.goto(base + '/admin/users/create');
-        await assertRestrictionSummary(page, 'Defaults', 3);
+        await assertRestrictionSummary(page, 'Defaults', sshDenials.length + mcpDenials.length);
         const name = 'Browser saved user ' + suffix;
         const email = 'browser-saved-user-' + suffix.toLowerCase() + '@example.test';
-        const saved = [...sshDenials, 'activity.view', 'targets.view'];
+        const saved = [...sshDenials, ...mcpDenials, 'activity.view', 'targets.view'];
         await page.locator('#name').fill(name);
         await page.locator('#email').fill(email);
         await page.locator('#password').fill('User-Browser-Password!234');
@@ -136,7 +137,7 @@ async function run(browser, javaScriptEnabled) {
         assert.equal(await page.getByRole('link', { name: 'Manage ' + name, exact: true }).count(), 0,
             'Rejected Create must not persist an account');
         await page.goto(base + '/admin/users/create');
-        await assertRestrictionSummary(page, 'Defaults', 3);
+        await assertRestrictionSummary(page, 'Defaults', sshDenials.length + mcpDenials.length);
 
         // A subsequent successful Create must use only the fresh form.
         await page.locator('#name').fill(name);
@@ -369,8 +370,8 @@ async function run(browser, javaScriptEnabled) {
 
         if (javaScriptEnabled) {
             await page.locator('#role').selectOption('operator');
-            await assertRestrictionSummary(page, 'Unsaved', 3);
-            for (const key of sshDenials) {
+            await assertRestrictionSummary(page, 'Unsaved', 4);
+            for (const key of [...sshDenials, 'mcp.tools.execute']) {
                 const input = page.locator('input[name="denied_permissions[]"][value="' + key + '"]');
                 assert.ok(await input.isChecked(), key + ' initially denied after Viewer promotion');
                 assert.ok(await input.isEnabled(), key + ' editable by Owner');
@@ -382,12 +383,12 @@ async function run(browser, javaScriptEnabled) {
             await page.locator('#role').selectOption('operator');
             assert.equal(await sftpRead.isChecked(), false,
                 'Deliberate unsaved SSH draft survives a later Role round trip');
-            await assertRestrictionSummary(page, 'Unsaved', 2);
+            await assertRestrictionSummary(page, 'Unsaved', 3);
         } else {
             await page.locator('noscript a[href*="preview_role=operator"]').click();
             await page.waitForLoadState('networkidle');
-            await assertRestrictionSummary(page, 'Unsaved', 3);
-            for (const key of sshDenials) {
+            await assertRestrictionSummary(page, 'Unsaved', 4);
+            for (const key of [...sshDenials, 'mcp.tools.execute']) {
                 assert.ok(await page.locator('input[name="denied_permissions[]"][value="' + key + '"]').isChecked(),
                     key + ' defaults to DENY on native Viewer-to-Operator preview');
             }
@@ -410,7 +411,7 @@ async function run(browser, javaScriptEnabled) {
             'Shared Target Group permission divider has breathing room: ' + groupGap);
         assert.deepEqual(errors, []);
         assert.deepEqual(external, []);
-        console.log('PASS: User Create/Edit safe SSH defaults, first Viewer-to-Operator promotion, draft preservation, native Role preview, shared section/card spacing, Group sibling spacing, save/reopen and unsaved/failure recovery; ' + suffix);
+        console.log('PASS: User Create/Edit safe SSH defaults, first Viewer-to-Operator promotion with new MCP execute denied, draft preservation, native Role preview, shared section/card spacing, Group sibling spacing, save/reopen and unsaved/failure recovery; ' + suffix);
     } finally { await context.close(); }
 }
 (async () => {
