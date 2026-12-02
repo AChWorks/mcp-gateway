@@ -87,7 +87,7 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await mcpForm.locator('#mcp-create-endpoint').fill('https://mcp.browser.test/mcp');
     await mcpToken.fill('browser-fixture-mcp');
     await mcpPassword.fill('isolated-browser-password');
-    await mcpForm.locator('[data-admin-owner-approval-input]').check();
+    await mcpPassword.locator('..').locator('[data-admin-owner-approval-input]').check();
     await mcpForm.getByRole('button',{name:'Register Target',exact:true}).click();
     await page.waitForURL('**/admin/targets/browser-generic-mcp**');
     assert.equal(await page.getByText('Encrypted token stored',{exact:true}).count(),1);

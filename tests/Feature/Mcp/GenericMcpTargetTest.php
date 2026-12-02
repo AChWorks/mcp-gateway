@@ -11,6 +11,7 @@ use App\Infrastructure\Http\DnsResolver;
 use App\Models\User;
 use GuzzleHttp\Psr7\ServerRequest;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Mcp\Server;
@@ -172,6 +173,82 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame($legacy ? '2025-11-25' : '2026-07-28', $result['protocol']);
         self::assertSame('hello', $result['result']->structuredContent->subject);
         self::assertSame($legacy ? 3 : 0, $deletes);
+    }
+
+    public function test_credential_replacement_between_live_catalog_and_call_fences_old_effect(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $operations = app(GenericMcpOperations::class);
+        $replace = false;
+        $calls = 0;
+        Http::fake(function (Request $request) use ($target, $adapter, &$replace, &$calls) {
+            $wire = $request->data();
+            $result = match ($wire['method']) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.write', 'inputSchema' => ['type' => 'object']]]],
+                'tools/call' => ['content' => []],
+            };
+            if ($wire['method'] === 'tools/list' && $replace) {
+                $replace = false;
+                $adapter->updateConfiguration($target, [
+                    'configuration_revision' => $adapter->configurationRevision($target),
+                    'mcp_endpoint_url' => 'https://peer.example.test/mcp/',
+                    'mcp_auth_mode' => 'bearer',
+                    'mcp_bearer_token' => 'fixture-secret-two',
+                ]);
+            }
+            if ($wire['method'] === 'tools/call') {
+                $calls++;
+                self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-secret-two'));
+            }
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire['id'], 'result' => [
+                'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+            ]], 200, ['Content-Type' => 'application/json']);
+        });
+        $adapter->test($target);
+        $replace = true;
+        $rejected = $operations->execute($owner, 'mcp-demo', 'fixture.write');
+        self::assertSame('not_executed', $rejected['outcome']);
+        self::assertSame('target_changed', $rejected['error']);
+        self::assertSame(0, $calls);
+        self::assertSame('disconnected', $target->fresh()->getRawOriginal('connection_state'));
+        $adapter->test($target->fresh());
+        self::assertTrue($operations->execute($owner, 'mcp-demo', 'fixture.write')['ok']);
+        self::assertSame(1, $calls);
+    }
+
+    public function test_uncertain_effect_is_not_replayed_and_is_not_reported_as_a_safe_retry(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register('none');
+        $calls = 0;
+        Http::fake(function (Request $request) use (&$calls) {
+            $wire = $request->data();
+            if ($wire['method'] === 'tools/call') {
+                $calls++;
+                // Simulate a lost acknowledgement after the fixture counts
+                // the possible effect; no actual external action is taken.
+                throw new ConnectionException('Synthetic response lost after dispatch');
+            }
+            $result = match ($wire['method']) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.write', 'inputSchema' => ['type' => 'object']]]],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire['id'], 'result' => [
+                'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+            ]], 200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.write');
+        self::assertFalse($result['ok']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertSame('network_failure', $result['error']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame(1, $calls);
     }
 
     public function test_new_permissions_are_not_implicitly_granted_to_other_roles(): void

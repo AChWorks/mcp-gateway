@@ -1640,6 +1640,10 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="mcp_auth_mode"]/option[@value="none"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="mcp_bearer_token"][@type="password"][not(@value)])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="mcp_endpoint_url"])'));
+        $css = file_get_contents(public_path('css/admin.css'));
+        self::assertIsString($css);
+        self::assertStringContainsString('[data-generic-mcp-token][hidden]', $css);
+        self::assertStringContainsString('[data-generic-mcp-enrollment-password][hidden]', $css);
     }
 
     private function owner(): User

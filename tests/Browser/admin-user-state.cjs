@@ -320,7 +320,13 @@ async function run(browser, javaScriptEnabled) {
         await state(page, { role: 'administrator', scope: 'all', enabled: false, ai: false, denials: saved });
 
         // An intentionally empty SAVED set requires the existing explicit Owner SSH review.
-        await page.locator('#role').selectOption('operator');
+        // Native role transitions use the actual rendered permission review for that role.
+        if (javaScriptEnabled) {
+            await page.locator('#role').selectOption('operator');
+        } else {
+            await page.locator('noscript a[href*="preview_role=operator"]').click();
+            await page.waitForLoadState('networkidle');
+        }
         await page.locator('#target_scope_mode').selectOption('selected');
         await setDenials(page, []);
         await page.locator('#confirm_ssh_permission_changes').check();
