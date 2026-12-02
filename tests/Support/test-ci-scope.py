@@ -60,7 +60,8 @@ class RoutingTest(unittest.TestCase):
     def test_styles_do_not_trigger_backend_lanes(self):
         p = self.plan("public/css/admin.css")
         self.assertTrue(p["browser"])
-        self.assertTrue(p["tests"])
+        self.assertEqual(["tests/Feature/Admin/AdminShellPresentationTest.php",
+                          "tests/Feature/Admin/AdminUiPresentationTest.php"], p["tests"])
         self.assertFalse(p["ssh_fixture"])
         self.assertFalse(p["package"])
         self.assertFalse(p["analyse"])
@@ -90,7 +91,7 @@ class RoutingTest(unittest.TestCase):
         p = self.plan("app/Application/Targets/SshJobCoordinator.php", contract_changed=False)
         self.assertTrue(p["ssh_job"])
         self.assertTrue(p["ssh_fixture"])
-        self.assertTrue(p["installed"])
+        self.assertFalse(p["installed"])
         self.assertFalse(p["reverse_host"])
         self.assertFalse(p["package"])
 
@@ -204,6 +205,7 @@ class RoutingTest(unittest.TestCase):
         plan = scope.Plan(self.files)
         plan.add("VERSION")
         with patch.object(scope, "validation_fingerprint", return_value="f" * 64), \
+             patch.object(scope, "read_at", return_value="3.3.1-rc.1"), \
              patch.object(scope, "successful_proof", return_value=123) as proof, \
              patch.object(scope, "ancestor", return_value=True):
             p, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
@@ -211,10 +213,35 @@ class RoutingTest(unittest.TestCase):
             self.assertTrue(marker)
             proof.assert_not_called()
 
+    def test_stable_package_can_reuse_identical_successful_inputs(self):
+        plan = scope.Plan(self.files)
+        plan.add("VERSION")
+        with patch.object(scope, "validation_fingerprint", return_value="f" * 64), \
+             patch.object(scope, "read_at", return_value="3.3.1"), \
+             patch.object(scope, "successful_proof", return_value=123):
+            p, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
+            self.assertFalse(p.output()["package"])
+            self.assertEqual("", marker)
+
+    def test_installed_matrix_has_real_contract_owners(self):
+        p = self.plan("app/Infrastructure/Mcp/OutboundMcpTransport.php", contract_changed=False)
+        self.assertTrue(p["installed"])
+        self.assertFalse(p["reverse_e2e"])
+        p = self.plan("app/Application/Targets/WordpressTargetOperations.php", contract_changed=False)
+        self.assertFalse(p["installed"])
+        p = self.plan("app/Infrastructure/Activity/ActivityRetention.php", contract_changed=False)
+        self.assertEqual("database-activity", p["database"])
+        self.assertFalse(p["ssh_job"])
+        self.assertFalse(p["installed"])
+        self.assertFalse(p["package"])
+
     def test_machine_input_signatures(self):
+        begin = "## Complete `.env.example` key reference\n"
+        end = "\n## Operational cautions\n"
         examples = (
-            ("docs/CONFIGURATION.md", "| `FOO` | explanation |", "| `FOO` | better wording |", False),
-            ("docs/CONFIGURATION.md", "| `FOO` | a |", "| `BAR` | a |", True),
+            ("docs/CONFIGURATION.md", begin + "| `FOO` | explanation |" + end, begin + "| `FOO` | better wording |" + end, False),
+            ("docs/CONFIGURATION.md", begin + "| `FOO` | a |" + end, begin + "| `BAR` | a |" + end, True),
+            ("docs/CONFIGURATION.md", begin + "| `FOO` | a |" + end, begin + end + "| `FOO` | a |", True),
             ("RELEASE_NOTES.md", "# 3.3.0\n\nRelease\n\nOld text", "# 3.3.0\n\nRelease\n\nNew text", False),
             ("RELEASE_NOTES.md", "# 3.3.0", "# 3.3.1", True),
             ("config/example.php", "env('FOO')", "env('BAR')", True),

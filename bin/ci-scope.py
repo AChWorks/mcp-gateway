@@ -100,7 +100,8 @@ def current_files() -> set[str]:
 
 def read_at(ref: str, path: str) -> str | None:
     try:
-        return git("show", f"{ref}:{path}").decode()
+        return subprocess.check_output(["git", "show", f"{ref}:{path}"], cwd=ROOT,
+                                       stderr=subprocess.DEVNULL, timeout=30).decode()
     except (subprocess.CalledProcessError, UnicodeError):
         return None
 
@@ -117,8 +118,16 @@ def changed_contract(path: str, base: str, head: str) -> bool:
     elif path == "docs/CONFIGURATION.md":
         # Configuration prose is not an executable input; inventory keys are.
         def signature(text: str) -> tuple:
-            return (text.count("## Complete `.env.example` key reference"), text.count("## Operational cautions"),
-                    tuple(sorted(re.findall(r"(?m)^\|\s*`([A-Z][A-Z0-9_]*)`\s*\|", text))))
+            begin = "## Complete `.env.example` key reference"
+            end = "## Operational cautions"
+            counts = (text.count(begin), text.count(end))
+            if counts != (1, 1):
+                return counts, ()
+            before, after = text.split(begin, 1)
+            if end in before:
+                return counts, ("invalid-order",)
+            inventory = after.split(end, 1)[0]
+            return counts, tuple(sorted(re.findall(r"(?m)^\|\s*`([A-Z][A-Z0-9_]*)`\s*\|", inventory)))
     else:
         def signature(text: str) -> tuple:
             text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
@@ -190,7 +199,7 @@ def successful_proof(name: str, base: str, head_fingerprint: str, repository: st
 def apply_evidence(plan, base: str, head: str, event: str, pr_head: str, repository: str):
     """Return a new empty plan only for proven identical validation inputs.
 
-    A PR needing a package must still enforce exact-HEAD candidate artifact
+    A PR distributing an RC must still enforce exact-HEAD candidate artifact
     identity. Publish a reusable marker only for a real non-draft PR where its
     actual merge checkout and source head have the same validation inputs.
     Do not create a marker from reused proof (no unbounded reuse chains).
@@ -204,7 +213,12 @@ def apply_evidence(plan, base: str, head: str, event: str, pr_head: str, reposit
         base_fingerprint = validation_fingerprint(base)
         head_fingerprint = validation_fingerprint(head)
         name = f"ci-inputs-v1-{base_fingerprint}-{head_fingerprint}"
-        if event == "push" or not output["package"]:
+        version = read_at(head, "VERSION") if output["package"] and event == "pull_request" else None
+        # Stable package validation can be reused, but an RC distribution
+        # requires its own exact-HEAD artifact identity.
+        exact_candidate = event == "pull_request" and output["package"] and (
+            version is None or "-rc." in version)
+        if not exact_candidate:
             run = successful_proof(name, base, head_fingerprint, repository)
             if run:
                 print(f"Reusing successful PR validation {repository}/actions/runs/{run} for identical inputs.")
@@ -236,8 +250,7 @@ class Plan:
     def broad(self):
         self.app("tests/Unit/*", "tests/Feature/*")
         self.database.update(DB_GROUPS)
-        self.flags.update(("ssh_job", "reverse_e2e",
-                           "relay", "installed", "browser"))
+        self.flags.update(("ssh_job", "reverse_e2e", "relay", "browser"))
 
     def full(self):
         self.broad()
@@ -262,6 +275,18 @@ class Plan:
 
     def add(self, path: str, *, contract_changed=True, status="M", previous=None):
         self.direct_test_references(path)
+        # The installed official-provider matrix is much heavier than
+        # isolated adapter/transport tests. Its original outbound MCP
+        # contracts plus shared cross-provider admission/edge changes own it.
+        if matches(path, "app/Infrastructure/Mcp/OutboundMcp*.php",
+                   "app/Infrastructure/Mcp/RequestOnlyMcpClient.php",
+                   "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php",
+                   "app/Application/Targets/TargetOperationGate.php",
+                   "app/Application/Access/AccessControl.php",
+                   "app/Http/Middleware/RequireMcpAccessToken.php",
+                   "app/Providers/AppServiceProvider.php", "routes/*",
+                   "composer.json", "composer.lock", "bootstrap/*", "database/*"):
+            self.flags.add("installed")
         if status in ("A", "D", "T") and path.startswith("public/"):
             self.flags.add("package")
         if path in (".env.example", "app/Support/SimpleWebInstaller.php") or (matches(path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*") and contract_changed):
@@ -361,7 +386,13 @@ class Plan:
             # Unknown/shared PHP test infrastructure can also change the real
             # systemd class executed outside the ordinary PHPUnit invocation.
             self.flags.add("ssh_job")
-        elif matches(path, "public/css/*", "public/js/*", "resources/views/admin/*"):
+        elif matches(path, "public/css/*", "public/js/*"):
+            # These two PHP presentation classes actually inspect asset
+            # contracts; Chromium covers the executed styles/scripts.
+            self.select("tests/Feature/Admin/AdminShellPresentationTest.php",
+                        "tests/Feature/Admin/AdminUiPresentationTest.php")
+            self.flags.add("browser")
+        elif matches(path, "resources/views/admin/*"):
             self.select(*ADMIN_PRESENTATION)
             self.flags.add("browser")
             # Actual SSH file picker markup shares this view.
@@ -382,7 +413,6 @@ class Plan:
                      "config/ssh.php", "bin/managed-reverse-*"):
             self.app(*SSH_TESTS)
             self.database.update(("database-concurrency", "database-access", "database-inventory"))
-            self.flags.add("installed")
             if matches(path, "*SshJob*", "*SshCommand*", "*SshVerifiedTransport*", "*SshConnection*",
                        "*SshTarget*", "*ConnectionRelay*", "*/Relay/*", "config/ssh.php"):
                 self.flags.add("ssh_job")
@@ -400,7 +430,7 @@ class Plan:
                      "app/Http/Controllers/OAuth/TargetOAuthCallbackController.php", "config/bridge.php"):
             self.app(*WP_TESTS)
             self.database.update(("database-concurrency", "database-access", "database-inventory"))
-            self.flags.update(("browser", "installed"))
+            self.flags.add("browser")
         elif matches(path, "app/Infrastructure/Connectors/ArvanCloud/*", "app/Application/Targets/ArvanApiOperations.php",
                      "app/Infrastructure/Mcp/ArvanMcpToolRegistrar.php", "app/Infrastructure/Http/Api/*"):
             self.app("tests/Feature/ArvanCloud/*", "tests/Feature/Admin/Arvan*",
@@ -414,9 +444,18 @@ class Plan:
             self.app("tests/Feature/OAuth/*", "tests/Unit/Infrastructure/OAuth/*")
             self.database.add("database-concurrency")
             self.flags.add("upstream")
-        elif path == "app/Infrastructure/Activity/RoutineActivityBudget.php":
-            self.app("tests/Unit/Support/RoutineActivityBudgetTest.php", "tests/Feature/Security/Activity*")
+        elif matches(path, "app/Infrastructure/Activity/*", "app/Console/Commands/PruneActivity.php",
+                     "app/Support/OperationDiagnostics.php", "app/Support/DiagnosticRedactor.php",
+                     "app/Support/CorrelationId.php", "app/Support/BoundedLogDefaults.php",
+                     "app/Http/Middleware/EnsureCorrelationId.php"):
+            self.app("tests/Unit/Support/RoutineActivityBudgetTest.php", "tests/Feature/Security/Activity*",
+                     "tests/Feature/Security/OperationDiagnostics*", "tests/Feature/Security/ObservedErrorFidelityTest.php",
+                     "tests/Feature/Security/RateLimitObservabilityTest.php", "tests/Feature/Admin/AdminActionFeedbackTest.php",
+                     "tests/Feature/Mcp/BootstrapMcpHttpIntegrationTest.php", "tests/Feature/OAuth/OAuthTokenObservabilityTest.php")
             self.database.add("database-activity")
+        elif matches(path, "app/Infrastructure/Mcp/OutboundMcp*.php", "app/Infrastructure/Mcp/RequestOnlyMcpClient.php"):
+            self.app(*WP_TESTS)
+            self.database.update(("database-concurrency", "database-access"))
         elif path == "app/Support/OperationTiming.php":
             self.app("tests/Unit/Support/OperationTimingTest.php", "tests/Feature/Security/OperationDiagnostics*",
                      "tests/Feature/Sites/SafeHttpClientTest.php", "tests/Unit/Infrastructure/Mcp/*",
@@ -429,7 +468,10 @@ class Plan:
                      "app/Console/Commands/CheckOAuthClientCompatibility.php"):
             self.app(*OAUTH_TESTS)
             self.database.update(("database-concurrency", "database-access"))
-            self.flags.update(("browser", "installed"))
+            self.flags.add("browser")
+            if matches(path, "app/Http/Controllers/OAuth/*", "*OAuthClientAuthenticator.php",
+                       "*PrivateKeyJwtClientAuthenticator.php", "config/oauth.php"):
+                self.flags.add("installed")
             if matches(path, "*ChatGptClientMetadata.php", "*PrivateKeyJwtClientAuthenticator.php",
                        "*OAuthClientAuthenticator.php", "*CheckOAuthClientCompatibility.php", "config/oauth.php"):
                 self.flags.add("upstream")

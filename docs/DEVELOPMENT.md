@@ -353,7 +353,7 @@ composer test
 
 ### Automatic validation routing
 
-[CI](../.github/workflows/ci.yml) compares the exact checked-out candidate tree with the event base; its [scope selector](../bin/ci-scope.py) owns the routing and prints the selected tests and lanes. No GitHub changed-file truncation, repeated workflow path lists, or third-party scheduler. Draft PRs defer validation; manually dispatch CI for a full qualification. Unknown executable paths or unavailable comparisons expand coverage rather than silently skipping tests. A prior successful PR can satisfy identical validation inputs (including the comparison base, all tracked runtime/test/workflow/fixture inputs, excluding ordinary README/docs prose). GitHub run identity, successful completion and actual source fingerprint are verified before reuse; missing/expired/unverifiable evidence simply runs the affected checks. Exact-HEAD candidate artifact distribution and manual full qualification are never bypassed.
+[CI](../.github/workflows/ci.yml) compares the exact checked-out candidate tree with the event base; its [scope selector](../bin/ci-scope.py) owns the routing and prints the selected tests and lanes. No GitHub changed-file truncation, repeated workflow path lists, or third-party scheduler. Draft PRs defer validation; manually dispatch CI for a full qualification. Unknown executable paths or unavailable comparisons expand coverage rather than silently skipping tests. A prior successful PR can satisfy identical validation inputs (including the comparison base, all tracked runtime/test/workflow/fixture inputs, excluding ordinary README/docs prose). GitHub run identity, successful completion and actual source fingerprint are verified before reuse; missing/expired/unverifiable evidence simply runs the affected checks. Exact-HEAD RC candidate artifact distribution and manual full qualification are never bypassed.
 
 | Effective change | Automatic proof |
 | --- | --- |
@@ -361,7 +361,7 @@ composer test
 | Config inventory or release identity headings | Focused metadata guard, not runtime/package suites |
 | Specific PHPUnit test | Changed test and relevant DB/SSH fixture if it needs them |
 | Admin presentation/CSS/JS | Relevant Admin PHP tests and real Chromium; no update matrix |
-| Isolated SSH, WordPress, Arvan or OAuth surface | Related application/adapter and cross-connector tests; DB/real transport/browser lanes when owned by that scope |
+| Isolated SSH, WordPress, Arvan or OAuth surface | Related application/adapter and cross-connector tests; DB/real transport/browser lanes when owned by that scope; the full installed official-provider matrix only for affected cross-provider contracts |
 | Shared authority, routing, framework/bootstrap/schema or unknown runtime path | Conservative broad application checks; applicable isolated integration lanes |
 | Package/updater/installer/schema/dependency/Version or public layout | Actual package and supported release-baseline upgrade and backup proof |
 | Exact Bridge contract fixture or pin | Pinned external Bridge test; installed mixed acceptance instead covers changed Gateway runtime |
