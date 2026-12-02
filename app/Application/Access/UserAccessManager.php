@@ -21,7 +21,7 @@ final readonly class UserAccessManager
      * @param  array{name:string,email:string,password:string,role:string,target_scope_mode:string,access_enabled:bool,ai_access_enabled?:bool,self_created_target_access?:bool}  $attributes
      * @param  list<string>  $deniedPermissions
      */
-    public function create(array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false): User
+    public function create(array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false, bool $reviewedGenericMcp = false): User
     {
         $role = GatewayRole::from((string) $attributes['role']);
         $scope = $role === GatewayRole::Owner
@@ -30,7 +30,10 @@ final readonly class UserAccessManager
 
         // Default-deny new SSH accounts unless the actor explicitly reviewed
         // and confirmed grants. Scope independently determines reachability.
-        $defaults = $allowSshPermissionChanges ? [] : $this->defaultSshDenials($role);
+        $defaults = [
+            ...($allowSshPermissionChanges ? [] : $this->defaultSshDenials($role)),
+            ...($reviewedGenericMcp ? [] : $this->defaultGenericMcpDenials($role)),
+        ];
 
         $user = DB::transaction(function () use ($attributes, $role, $scope, $deniedPermissions, $defaults): User {
             $user = User::query()->create([
@@ -61,7 +64,7 @@ final readonly class UserAccessManager
      * @param  array{name:string,email:string,password?:string|null,role:string,target_scope_mode:string,access_enabled:bool,ai_access_enabled?:bool,self_created_target_access?:bool}  $attributes
      * @param  list<string>  $deniedPermissions
      */
-    public function update(User $user, array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false): User
+    public function update(User $user, array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false, bool $reviewedGenericMcp = false): User
     {
         $role = GatewayRole::from((string) $attributes['role']);
         $enabled = (bool) $attributes['access_enabled'];
@@ -69,7 +72,7 @@ final readonly class UserAccessManager
             ? TargetScopeMode::All
             : TargetScopeMode::from((string) $attributes['target_scope_mode']);
 
-        DB::transaction(function () use ($user, $attributes, $role, $enabled, $scope, $deniedPermissions, $allowSshPermissionChanges): void {
+        DB::transaction(function () use ($user, $attributes, $role, $enabled, $scope, $deniedPermissions, $allowSshPermissionChanges, $reviewedGenericMcp): void {
             $enabledOwners = User::query()
                 ->where('role', GatewayRole::Owner->value)
                 ->where('access_enabled', true)
@@ -138,8 +141,19 @@ final readonly class UserAccessManager
                 static fn (string $permission): bool => $currentRole === GatewayRole::Owner
                     || ! $currentRole->allows(GatewayPermission::from($permission)),
             ));
+            $preservedMcp = [];
+            if (! $reviewedGenericMcp) {
+                $preservedMcp = DB::table('user_permission_denials')->where('user_id', $lockedUser->getKey())
+                    ->whereIn('permission', $this->defaultGenericMcpDenials($role))->pluck('permission')->all();
+                foreach (GatewayPermission::genericMcpCapabilities() as $permission) {
+                    if ($role->allows($permission) && ($currentRole === GatewayRole::Owner || ! $currentRole->allows($permission))) {
+                        $preservedMcp[] = $permission->value;
+                    }
+                }
+            }
             $nextDenials = array_values(array_unique([
                 ...$deniedPermissions,
+                ...$preservedMcp,
                 ...($allowSshPermissionChanges ? [] : $priorSsh),
                 ...($allowSshPermissionChanges ? [] : $newlyEligibleSsh),
             ]));
@@ -463,6 +477,15 @@ final readonly class UserAccessManager
             static fn (GatewayPermission $permission): string => $permission->value,
             array_filter(GatewayPermission::sshCapabilities(),
                 static fn (GatewayPermission $permission): bool => $role->allows($permission)),
+        ));
+    }
+
+    /** @return list<string> */
+    private function defaultGenericMcpDenials(GatewayRole $role): array
+    {
+        return $role === GatewayRole::Owner ? [] : array_values(array_map(
+            static fn (GatewayPermission $permission): string => $permission->value,
+            array_filter(GatewayPermission::genericMcpCapabilities(), $role->allows(...)),
         ));
     }
 

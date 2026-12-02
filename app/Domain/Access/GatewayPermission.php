@@ -22,6 +22,8 @@ enum GatewayPermission: string
     case WordpressAbilitiesExecuteDestructive = 'wordpress.abilities.execute.destructive';
     case WordpressAbilitiesExecuteUnclassified = 'wordpress.abilities.execute.unclassified';
     case WordpressContentPublishCreate = 'wordpress.content.publish.create';
+    case GenericMcpInspect = 'mcp.tools.inspect';
+    case GenericMcpExecute = 'mcp.tools.execute';
     case ArvanApiInspect = 'arvan.api.inspect';
     case ArvanApiRead = 'arvan.api.read';
     case ArvanApiWrite = 'arvan.api.write';
@@ -56,6 +58,8 @@ enum GatewayPermission: string
             self::WordpressAbilitiesExecuteDestructive => 'Run destructive abilities',
             self::WordpressAbilitiesExecuteUnclassified => 'Run unclassified abilities',
             self::WordpressContentPublishCreate => 'Create published WordPress posts (restricted)',
+            self::GenericMcpInspect => 'Inspect registered MCP tools',
+            self::GenericMcpExecute => 'Execute registered MCP tools',
             self::ArvanApiInspect => 'Inspect ArvanCloud API catalog',
             self::ArvanApiRead => 'Run read-only ArvanCloud API requests',
             self::ArvanApiWrite => 'Run mutating ArvanCloud API requests',
@@ -92,6 +96,8 @@ enum GatewayPermission: string
             self::WordpressAbilitiesExecuteDestructive => 'Execute downstream abilities classified as destructive on Targets inside the user\'s effective Target scope. This permission should remain unavailable unless destructive operations are intended.',
             self::WordpressAbilitiesExecuteUnclassified => 'Execute downstream abilities whose safety class cannot be determined. This is a separate high-trust fallback and is not implied by read-only or mutating execution.',
             self::WordpressContentPublishCreate => 'Create one published WordPress post only through a fixed Bridge operation, requiring an explicit scoped User + Target Group grant for non-Owner users. AI client consent is a separate channel gate; this never permits generic mutations or updates.',
+            self::GenericMcpInspect => 'Read the live tool catalog and schemas of an in-scope Generic MCP Target. Catalog metadata is not an authorization grant.',
+            self::GenericMcpExecute => 'Invoke any compatible advertised tool on this in-scope Target using its registered service credential. Tool annotations do not establish read-only behavior or restrict remote effects.',
             self::ArvanApiInspect => 'Discover public OpenAPI operations for in-scope ArvanCloud API Targets; the catalog is not a grant.',
             self::ArvanApiRead => 'Send read-only HTTP GET/HEAD/OPTIONS requests to a bound ArvanCloud API Target.',
             self::ArvanApiWrite => 'Send mutating HTTP POST/PUT/PATCH requests to a bound ArvanCloud API Target; downstream key scopes still apply.',
@@ -116,6 +122,7 @@ enum GatewayPermission: string
         return match (true) {
             str_starts_with($this->value, 'wordpress.') => 'wordpress',
             str_starts_with($this->value, 'ssh.') => 'ssh',
+            str_starts_with($this->value, 'mcp.tools.') => 'generic_mcp',
             str_starts_with($this->value, 'arvan.') => 'arvancloud',
             str_starts_with($this->value, 'targets.') => 'targets',
             default => 'gateway',
@@ -134,7 +141,7 @@ enum GatewayPermission: string
      * the exact connector type. New permissions MUST explicitly choose one:
      * forgetting applicability cannot silently become cross-connector access.
      *
-     * @return 'any'|'wp_ai_bridge'|'arvancloud'|'ssh_direct'|null
+     * @return 'any'|'wp_ai_bridge'|'arvancloud'|'ssh_direct'|'generic_mcp'|null
      */
     public function targetApplicability(): ?string
     {
@@ -164,6 +171,9 @@ enum GatewayPermission: string
             self::WordpressAbilitiesExecuteUnclassified,
             self::WordpressContentPublishCreate => 'wp_ai_bridge',
 
+            self::GenericMcpInspect,
+            self::GenericMcpExecute => 'generic_mcp',
+
             self::ArvanApiInspect,
             self::ArvanApiRead,
             self::ArvanApiWrite,
@@ -185,6 +195,12 @@ enum GatewayPermission: string
     public static function sshCapabilities(): array
     {
         return [self::SshCommandRun, self::SshFileRead, self::SshFileWrite];
+    }
+
+    /** @return list<self> */
+    public static function genericMcpCapabilities(): array
+    {
+        return [self::GenericMcpInspect, self::GenericMcpExecute];
     }
 
     /** @return list<self> */

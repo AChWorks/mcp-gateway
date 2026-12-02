@@ -349,6 +349,19 @@ A 512 KiB decoded/raw Tool input is not a 512 KiB JSON HTTP request. For example
 
 These values do not replace `SSH_FILE_TRANSFER_MAX_BYTES`, internal stream/chunk budgets, server HTTP body ceilings, PHP worker execution time, reverse-proxy/CDN or MCP client deadlines. Selected SSH command deadlines up to 600 seconds and whole-file deadlines up to 3600 seconds are **not** proof that every deployed hop supports them. Never increase WordPress/OAuth deadlines to compensate; validate the installed chain or use retained Jobs. New settings do not retroactively change identities, permissions, or retained Jobs.
 
+### Generic MCP downstream operation budgets
+
+Registered Generic MCP Targets use their own configurable budget, independent of the WordPress connector:
+
+| Key | Source default / optional example | Effect / operator note |
+| --- | --- | --- |
+| `GATEWAY_MCP_CONNECT_TIMEOUT_SECONDS` | 5 | Connection timeout (seconds) |
+| `GATEWAY_MCP_REQUEST_TIMEOUT_SECONDS` | 120 | Per-request timeout (seconds) |
+| `GATEWAY_MCP_OPERATION_TIMEOUT_SECONDS` | 180 | Entire synchronous discovery/operation budget (seconds) |
+| `GATEWAY_MCP_RESPONSE_MAX_BYTES` | 8388608 | Decoded response budget, subject to existing shared transport capacity |
+
+These are runtime capacity budgets, not restrictions on tool names or provider operations. See [Generic MCP connector](GENERIC-MCP-CONNECTOR.md).
+
 ## Operational cautions
 
 - **Identity:** `APP_URL`, `APP_KEY`, OAuth/Bridge key paths, and browser cookie security are identity/access boundaries, not routine performance knobs. The configured key paths must remain separate, private and stable through upgrades.

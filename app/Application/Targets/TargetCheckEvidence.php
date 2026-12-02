@@ -21,6 +21,8 @@ final class TargetCheckEvidence
 
     public const ARVAN_AUTH = 'arvan_auth';
 
+    public const GENERIC_MCP = 'generic_mcp_catalog';
+
     private static function slot(Target $target, string $kind): Builder
     {
         return DB::table('target_check_evidence')->where('target_record_id', $target->getKey())->where('kind', $kind);

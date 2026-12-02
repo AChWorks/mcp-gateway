@@ -3,6 +3,7 @@
     @if ($roleAwareUser ?? false)
         data-user-role-choice data-allowed-roles="{{ $roleChoiceAllowedRoles }}"
         @if ($roleChoiceIsSsh ?? false) data-user-role-ssh-choice @endif
+        @if ($roleChoiceDefaultDeny ?? false) data-user-role-default-deny @endif
         @if (! $roleChoiceAllowed) hidden @endif
     @endif>
     <input

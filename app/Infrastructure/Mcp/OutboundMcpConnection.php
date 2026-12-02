@@ -40,23 +40,24 @@ final readonly class OutboundMcpConnection
      * projections, never for the wire payload. JSON objects become arrays
      * only at this projection boundary.
      */
-    public function redactSecrets(mixed $value): mixed
+    public function redactSecrets(mixed $value, bool $preserveObjects = false): mixed
     {
         $token = is_string($this->authorization) && str_starts_with($this->authorization, 'Bearer ') ? substr($this->authorization, 7) : '';
         $secrets = array_values(array_filter([$this->authorization, $token, $this->sessionId],
             static fn (?string $secret): bool => $secret !== null && $secret !== ''));
         usort($secrets, static fn (string $left, string $right): int => strlen($right) <=> strlen($left));
 
-        return self::redactValue($value, $secrets);
+        return self::redactValue($value, $secrets, $preserveObjects);
     }
 
     /** @param list<string> $secrets */
-    private static function redactValue(mixed $value, array $secrets): mixed
+    private static function redactValue(mixed $value, array $secrets, bool $preserveObjects): mixed
     {
         if (is_string($value)) {
             return str_replace($secrets, '[redacted]', $value);
         }
-        if ($value instanceof \stdClass) {
+        $object = $value instanceof \stdClass;
+        if ($object) {
             $value = get_object_vars($value);
         }
         if (! is_array($value)) {
@@ -65,10 +66,10 @@ final readonly class OutboundMcpConnection
         $result = [];
         foreach ($value as $key => $item) {
             $safeKey = is_string($key) ? str_replace($secrets, '[redacted]', $key) : $key;
-            $result[$safeKey] = self::redactValue($item, $secrets);
+            $result[$safeKey] = self::redactValue($item, $secrets, $preserveObjects);
         }
 
-        return $result;
+        return $object && $preserveObjects ? (object) $result : $result;
     }
 
     /** @return array<string, mixed> */

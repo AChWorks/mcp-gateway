@@ -53,7 +53,7 @@ final class UserAccessFormStateTest extends TestCase
         ])->assertSessionHasNoErrors()->assertAdminRedirect('/admin/users/'.$user->id.'/edit');
         $page = $this->get('/admin/users/'.$user->id.'/edit')->assertOk();
         $this->assertControls($page, 'viewer', 'all', false, true);
-        self::assertSame([GatewayPermission::ActivityView->value], $this->checkedDenials($page));
+        self::assertSame([GatewayPermission::ActivityView->value, GatewayPermission::GenericMcpInspect->value], $this->checkedDenials($page));
         self::assertSame($this->storedDenials($user), $this->checkedDenials($page));
     }
 
@@ -80,11 +80,11 @@ final class UserAccessFormStateTest extends TestCase
         self::assertSame($attempted, $this->checkedDenials($draft));
         self::assertSame(1, $this->document($draft)->query('//*[@data-user-save-failed]')->length);
         self::assertSame(1, $this->document($draft)->query('//*[@data-user-permission-state="submitted"]')->length);
-        self::assertSame($ssh, $this->storedDenials($user));
+        self::assertSame([GatewayPermission::GenericMcpExecute->value, GatewayPermission::GenericMcpInspect->value, ...$ssh], $this->storedDenials($user));
 
         // A subsequent independent GET is the durable truth, not old input.
         $saved = $this->get($url)->assertOk();
-        self::assertSame($ssh, $this->checkedDenials($saved));
+        self::assertSame([GatewayPermission::GenericMcpExecute->value, GatewayPermission::GenericMcpInspect->value, ...$ssh], $this->checkedDenials($saved));
         self::assertSame(0, $this->document($saved)->query('//*[@data-user-save-failed]')->length);
         self::assertSame(1, $this->document($saved)->query('//*[@data-user-permission-state="saved"]')->length);
     }
@@ -101,8 +101,8 @@ final class UserAccessFormStateTest extends TestCase
         self::assertSame(1, $xpath->query('//li[@data-user-role-unavailable-item and not(@hidden)][code="users.manage"]')->length);
         self::assertSame(1, $xpath->query('//li[@data-user-role-unavailable-item and @hidden][code="targets.view"]')->length);
         self::assertSame(0, $xpath->query('//*[@data-user-role-owner-note and not(@hidden)]')->length);
-        self::assertSame([GatewayPermission::TargetsView->value], $this->checkedDenials($page));
-        self::assertStringContainsString('Saved: 1 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->checkedDenials($page));
+        self::assertStringContainsString('Saved: 2 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
 
         $ownerPage = $this->get('/admin/users/'.$owner->id.'/edit')->assertOk();
         $ownerXPath = $this->document($ownerPage);
@@ -116,7 +116,7 @@ final class UserAccessFormStateTest extends TestCase
         $createXPath = $this->document($create);
         self::assertSame(1, $createXPath->query('//label[@data-user-role-choice and @hidden][input[@value="users.manage" and @disabled]]')->length);
         self::assertSame(1, $createXPath->query('//label[@data-user-role-choice and not(@hidden)][input[@value="ssh.file.read" and @checked and not(@disabled)]]')->length);
-        self::assertStringContainsString('Defaults: 3 checked', $createXPath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
+        self::assertStringContainsString('Defaults: 5 checked', $createXPath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
     }
 
     public function test_native_role_preview_is_read_only_and_renders_selected_role_permissions(): void
@@ -134,10 +134,10 @@ final class UserAccessFormStateTest extends TestCase
         self::assertSame(1, $xpath->query('//label[@data-user-role-choice and @hidden][input[@value="users.manage" and @disabled]]')->length);
         self::assertSame(1, $xpath->query('//a[contains(@href,"preview_role=administrator") and ancestor::noscript]')->length);
         self::assertSame(1, $xpath->query('//*[@data-user-permission-state="editing"]')->length);
-        self::assertStringContainsString('Unsaved: 4 checked',
+        self::assertStringContainsString('Unsaved: 6 checked',
             $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
         self::assertSame('viewer', $viewer->fresh()->role->value);
-        self::assertSame([GatewayPermission::TargetsView->value], $this->storedDenials($viewer));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->storedDenials($viewer));
 
         // A no-JS promotion from a non-SSH Role shows fail-closed drafts,
         // while unchanged stored Viewer permissions remain authoritative.
@@ -171,9 +171,9 @@ final class UserAccessFormStateTest extends TestCase
         $draft = $this->get((string) $result->headers->get('Location'))->assertOk()->assertSee('User changes were not saved.')
             ->assertSee('users.manage');
         self::assertSame(2, count($this->checkedDenials($draft)));
-        self::assertSame([GatewayPermission::TargetsView->value], $this->storedDenials($user));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->storedDenials($user));
         $saved = $this->get($url)->assertOk();
-        self::assertSame([GatewayPermission::TargetsView->value], $this->checkedDenials($saved));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->checkedDenials($saved));
     }
 
     public function test_role_downgrade_keeps_working_with_previously_saved_but_now_ineligible_denials(): void
@@ -194,7 +194,7 @@ final class UserAccessFormStateTest extends TestCase
         self::assertSame('viewer', $user->fresh()->role->value);
         // Role-ineligible restrictions remain dormant instead of silently
         // disappearing when a later role promotion makes them applicable.
-        $expected = [GatewayPermission::TargetsView->value, ...$ssh];
+        $expected = [GatewayPermission::TargetsView->value, GatewayPermission::GenericMcpInspect->value, GatewayPermission::GenericMcpExecute->value, ...$ssh];
         sort($expected);
         self::assertSame($expected, $this->storedDenials($user));
         $saved = $this->get($url)->assertOk();
@@ -264,7 +264,7 @@ final class UserAccessFormStateTest extends TestCase
         $page = $this->get((string) $result->headers->get('Location'))->assertOk();
         $this->assertControls($page, 'viewer', 'all', false, true);
         self::assertSame([], $this->checkedDenials($page));
-        self::assertSame([GatewayPermission::TargetsView->value], $this->storedDenials($user));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->storedDenials($user));
     }
 
     public function test_edit_password_error_keeps_an_explicitly_empty_restriction_choice(): void
@@ -276,7 +276,7 @@ final class UserAccessFormStateTest extends TestCase
             ...$this->fields(), 'current_password' => 'WrongHorse!234',
         ])->assertAdminRedirect($url)->assertSessionHasErrors('current_password');
         self::assertSame([], $this->checkedDenials($this->get((string) $result->headers->get('Location'))->assertOk()));
-        self::assertSame([GatewayPermission::TargetsView->value], $this->storedDenials($user));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->storedDenials($user));
     }
 
     public function test_create_validation_error_does_not_restore_default_ssh_checks_to_an_empty_choice(): void
@@ -310,11 +310,11 @@ final class UserAccessFormStateTest extends TestCase
         ]);
         $page = $this->actingAs($owner)->get('/admin/users/'.$user->id.'/edit')->assertOk();
         $xpath = $this->document($page);
-        self::assertSame([GatewayPermission::TargetsView->value], $this->checkedDenials($page));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->checkedDenials($page));
         self::assertSame(1, $xpath->query('//details[@id="user-permission-restrictions" and @open]')->length);
         self::assertSame(1, $xpath->query('//label[contains(@class,"permission-option")][input[@value="targets.view" and @checked]][.//*[@data-global-deny-choice="denied"]][.//*[@data-global-deny-choice="not-denied"]]')->length);
         self::assertGreaterThan(0, $xpath->query('//*[@data-global-deny-choice="not-denied"]')->length);
-        self::assertStringContainsString('Saved: 1 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
+        self::assertStringContainsString('Saved: 2 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
         self::assertSame(1, $xpath->query('//*[@data-user-permission-state="saved"]')->length);
         $this->assertDatabaseHas('user_permission_denials', ['user_id' => $user->id, 'permission' => 'historical.retired.permission']);
     }
@@ -323,7 +323,7 @@ final class UserAccessFormStateTest extends TestCase
     {
         $owner = $this->owner();
         $user = $this->viewer();
-        $this->actingAs($owner)->put('/admin/users/'.$user->id, $this->fields())
+        $this->actingAs($owner)->put('/admin/users/'.$user->id, [...$this->fields(), 'generic_mcp_reviewed_role' => 'viewer'])
             ->assertSessionHasNoErrors()->assertAdminRedirect('/admin/users/'.$user->id.'/edit');
         $page = $this->get('/admin/users/'.$user->id.'/edit')->assertOk();
         $xpath = $this->document($page);
@@ -351,9 +351,9 @@ final class UserAccessFormStateTest extends TestCase
         $xpath = $this->document($draft);
         self::assertStringContainsString('Unsaved: 2 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
         self::assertSame(1, $xpath->query('//*[@data-user-permission-state="submitted"]')->length);
-        self::assertSame([GatewayPermission::TargetsView->value], $this->storedDenials($user));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->storedDenials($user));
         $saved = $this->get($url)->assertOk();
-        self::assertSame([GatewayPermission::TargetsView->value], $this->checkedDenials($saved));
+        self::assertSame([GatewayPermission::GenericMcpInspect->value, GatewayPermission::TargetsView->value], $this->checkedDenials($saved));
         self::assertSame(1, $this->document($saved)->query('//*[@data-user-permission-state="saved"]')->length);
     }
 
@@ -361,8 +361,8 @@ final class UserAccessFormStateTest extends TestCase
     {
         $page = $this->actingAs($this->owner())->get('/admin/users/create')->assertOk();
         $xpath = $this->document($page);
-        self::assertSame(3, count($this->checkedDenials($page)));
-        self::assertStringContainsString('Defaults: 3 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
+        self::assertSame(5, count($this->checkedDenials($page)));
+        self::assertStringContainsString('Defaults: 5 checked', $xpath->evaluate('string(//details[@id="user-permission-restrictions"]/summary)'));
         self::assertSame(0, $xpath->query('//details[@id="user-permission-restrictions" and @open]')->length);
         self::assertSame(1, $xpath->query('//*[@data-user-permission-state="defaults"]')->length);
     }

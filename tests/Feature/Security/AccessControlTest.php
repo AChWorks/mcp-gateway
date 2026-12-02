@@ -22,7 +22,7 @@ final class AccessControlTest extends TestCase
     public function test_batched_permission_decisions_match_canonical_single_checks_for_every_role_and_connector(): void
     {
         $targets = [];
-        foreach (['wp_ai_bridge', 'ssh_direct', 'arvancloud'] as $connector) {
+        foreach (['wp_ai_bridge', 'ssh_direct', 'arvancloud', 'generic_mcp'] as $connector) {
             $targets[$connector] = Target::query()->forceCreate([
                 'target_id' => 'parity-'.str_replace('_', '-', $connector),
                 'display_name' => 'Parity '.$connector,

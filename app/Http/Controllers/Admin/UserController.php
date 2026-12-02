@@ -38,9 +38,9 @@ final class UserController extends Controller
 
         return view('admin.users.create', [
             ...$this->formData(),
-            'sshDefaultDenials' => array_map(
+            'defaultDenials' => array_map(
                 static fn (GatewayPermission $permission): string => $permission->value,
-                GatewayPermission::sshCapabilities(),
+                [...GatewayPermission::sshCapabilities(), ...GatewayPermission::genericMcpCapabilities()],
             ),
         ]);
     }
@@ -71,6 +71,7 @@ final class UserController extends Controller
             $request->boolean('ssh_permissions_reviewed')
                 && $request->boolean('confirm_ssh_permission_changes')
                 && $this->isOwner($request),
+            $request->input('generic_mcp_reviewed_role') === $validated['role'] && $this->isOwner($request),
         );
 
         return redirect()
@@ -120,6 +121,7 @@ final class UserController extends Controller
                 $request->boolean('ssh_permissions_reviewed')
                     && $request->boolean('confirm_ssh_permission_changes')
                     && $this->isOwner($request),
+                $request->input('generic_mcp_reviewed_role') === $validated['role'] && $this->isOwner($request),
             );
         } catch (DomainException $exception) {
             if ($exception->getMessage() === 'ssh_scope_review_required') {

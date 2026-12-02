@@ -14,7 +14,7 @@ A **Target** is one explicitly enrolled, individually authorizable downstream sy
 
 ## 2. Registered connectors and lifecycle API
 
-**Current built-in families:** `wp_ai_bridge`, `ssh_direct` and `arvancloud`, explicitly allowlisted by [`TargetConnectorRegistry`](../app/Application/Targets/TargetConnectorRegistry.php). Unknown/stored unsupported types fail closed. ArvanCloud uses a distinct bound HTTPS Machine User REST adapter; see the [ArvanCloud connector guide](ARVANCLOUD-API-CONNECTOR.md). Source inclusion and publication do not prove installed-host or authenticated provider acceptance.
+**Current built-in families:** `wp_ai_bridge`, `ssh_direct`, `arvancloud` and `generic_mcp`, explicitly allowlisted by [`TargetConnectorRegistry`](../app/Application/Targets/TargetConnectorRegistry.php). Unknown/stored unsupported types fail closed. ArvanCloud uses a distinct bound HTTPS Machine User REST adapter; see the [ArvanCloud connector guide](ARVANCLOUD-API-CONNECTOR.md). Source inclusion and publication do not prove installed-host or authenticated provider acceptance.
 
 The actual [`TargetConnectorAdapter`](../app/Application/Targets/TargetConnectorAdapter.php) currently covers these registration, configuration and lifecycle responsibilities (use the live interface signature, not this prose, when implementing):
 

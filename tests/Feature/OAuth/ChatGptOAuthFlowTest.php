@@ -17,8 +17,10 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Activity\ActivityAttribution;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
+use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\ChatGptClientMetadata;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\League\ResponseTypes\RecoverableBearerTokenResponse;
@@ -32,10 +34,12 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -71,6 +75,73 @@ final class ChatGptOAuthFlowTest extends TestCase
         Artisan::call('gateway:oauth-keygen', ['--force' => true]);
         [$this->clientPrivateKey, $this->clientJwk] = $this->newClientKeypair();
         $this->bindClientMetadataFixture();
+    }
+
+    public function test_authenticated_generic_mcp_tools_use_registered_target_and_current_consent(): void
+    {
+        $user = $this->operator();
+        $user->forceFill(['target_scope_mode' => 'all'])->save();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return ['1.1.1.1'];
+            }
+        });
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $target = $adapter->register([
+            'target_id' => 'generic-oauth-test', 'display_name' => 'Generic fixture',
+            'mcp_endpoint_url' => 'https://peer.example.test/mcp', 'mcp_auth_mode' => 'bearer',
+            'mcp_bearer_token' => 'fixture-downstream-only',
+        ]);
+        $calls = 0;
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$calls) {
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-downstream-only'));
+            $json = json_decode($request->body());
+            $result = match ($json->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => []]],
+                'tools/list' => ['tools' => [['name' => 'new.inspect', 'inputSchema' => ['type' => 'object']]]],
+                'tools/call' => (function () use ($json, &$calls) {
+                    $calls++;
+                    self::assertSame('{"a":{},"b":[]}', json_encode($json->params->arguments));
+
+                    return ['content' => [], 'structuredContent' => ['a' => (object) [], 'b' => []]];
+                })(),
+            };
+
+            return Http::response([
+                'jsonrpc' => '2.0', 'id' => $json->id, 'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result],
+            ], 200, ['Content-Type' => 'application/json']);
+        });
+        $adapter->test($target);
+        $request = fn (string $method, array $params) => $this->withHeaders([
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            'MCP-Protocol-Version' => '2026-07-28', 'Mcp-Method' => $method,
+            ...($method === 'tools/call' ? ['Mcp-Name' => $params['name']] : []),
+        ])->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 21, 'method' => $method,
+            'params' => [...$params, '_meta' => [
+                'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities' => (object) [],
+                'io.modelcontextprotocol/clientInfo' => ['name' => 'generic-fixture', 'version' => '1.0'],
+            ]],
+        ]);
+        $tools = $request('tools/list', [])->assertOk()->json('result.tools');
+        foreach (['mcp-tools-list', 'mcp-tool-detail', 'mcp-tool-call'] as $name) {
+            self::assertContains($name, array_column($tools, 'name'));
+        }
+        $arguments = ['target_id' => 'generic-oauth-test', 'name' => 'new.inspect', 'arguments_json' => '{"a":{},"b":[]}'];
+        $response = $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk();
+        $response->assertJsonPath('result.structuredContent.ok', true);
+        $body = json_decode($response->streamedContent());
+        self::assertSame('{"a":{},"b":[]}', json_encode($body->result->structuredContent->result->structuredContent));
+        self::assertSame(1, $calls);
+        DB::table('user_permission_denials')->insert(['user_id' => $user->id, 'permission' => 'mcp.tools.execute']);
+        $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk()->assertJsonPath('result.structuredContent.ok', false);
+        self::assertSame(1, $calls);
     }
 
     public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void
@@ -900,6 +971,9 @@ final class ChatGptOAuthFlowTest extends TestCase
             'wordpress-ability-execute',
             'arvan-api-catalog',
             'arvan-api-request',
+            'mcp-tools-list',
+            'mcp-tool-detail',
+            'mcp-tool-call',
             'ssh-command-run',
             'ssh-script-run',
             'ssh-job-start',
@@ -1107,6 +1181,9 @@ final class ChatGptOAuthFlowTest extends TestCase
             'wordpress-ability-execute',
             'arvan-api-catalog',
             'arvan-api-request',
+            'mcp-tools-list',
+            'mcp-tool-detail',
+            'mcp-tool-call',
             'ssh-command-run',
             'ssh-script-run',
             'ssh-job-start',

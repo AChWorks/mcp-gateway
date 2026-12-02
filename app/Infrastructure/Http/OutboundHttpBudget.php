@@ -11,6 +11,7 @@ final readonly class OutboundHttpBudget
         public int $connectSeconds,
         public int $requestSeconds,
         public int $responseBytes,
+        public ?int $deadlineNs = null,
     ) {
         if ($connectSeconds < 1 || $requestSeconds < $connectSeconds || $responseBytes < 1) {
             throw new InvalidArgumentException('Outbound HTTP budget is invalid.');

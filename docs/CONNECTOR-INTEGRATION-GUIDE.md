@@ -12,7 +12,7 @@ This is the implementer/operator contract for connecting a new Target to MCP Gat
 | Existing SSH password/key server | The ssh_direct connector with verified pinned server host key; NO OAuth token-rotation scheduler |
 | A new downstream MCP-over-HTTPS service | Connector-owned credential/lifecycle and shared HTTP MCP transport where appropriate; WordPress-specific OAuth is not a universal requirement |
 
-Current source connector types are declared in app/Application/Targets/TargetConnectorRegistry.php. Only `wp_ai_bridge`, `ssh_direct` and `arvancloud` are supported built-in connector types; unsupported stored types are rejected for registration, inventory filters and execution. An architecture entry does not mean a released or deployed capability.
+Current source connector types are declared in app/Application/Targets/TargetConnectorRegistry.php. Only `wp_ai_bridge`, `ssh_direct`, `arvancloud` and `generic_mcp` are supported built-in connector types; unsupported stored types are rejected for registration, inventory filters and execution. An architecture entry does not mean a released or deployed capability.
 
 ## 2. External integrators: choose a contract before choosing a Gateway adapter
 

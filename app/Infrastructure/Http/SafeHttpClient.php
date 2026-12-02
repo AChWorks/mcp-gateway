@@ -140,6 +140,12 @@ final class SafeHttpClient
             throw new OutboundRequestException('runtime', 'Outbound request timeout configuration is invalid.', [], true);
         }
         $deadlineNs = $startedNs + $requestTimeout * 1_000_000_000;
+        if ($budget?->deadlineNs !== null) {
+            $deadlineNs = min($deadlineNs, $budget->deadlineNs);
+        }
+        if ($deadlineNs <= $startedNs) {
+            throw new OutboundRequestException('network_failure', 'Outbound operation deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
+        }
 
         // DNS and HTTPS share one request lifetime; inspect all A+AAAA records
         // before selecting the numeric, TLS-validated destination.

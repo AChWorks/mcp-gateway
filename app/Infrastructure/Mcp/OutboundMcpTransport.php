@@ -428,6 +428,21 @@ final readonly class OutboundMcpTransport
         if (! in_array($response->status, [200, 400, 426], true)) {
             $this->requireHttpSuccess($response, $modern, $id, 'discovery');
         }
+        // The pinned SDK's legacy-only HTTP middleware rejects the modern
+        // protocol header before decoding the request ID. This exact,
+        // non-effectful version rejection can negotiate a handshake; never
+        // accept uncorrelated tool responses or generic HTTP 400 errors.
+        if ($response->status === 400 && $response->header('Mcp-Session-Id') === null
+            && strtolower(trim(explode(';', $response->header('Content-Type') ?? '', 2)[0])) === 'application/json') {
+            $rejection = json_decode($response->body);
+            if ($rejection instanceof stdClass && ($rejection->jsonrpc ?? null) === '2.0'
+                && ! property_exists($rejection, 'id') && ! property_exists($rejection, 'result')
+                && ($rejection->error->code ?? null) === -32022
+                && ($rejection->error->message ?? null) === 'Unsupported protocol version'
+                && self::advertisesLegacyOnly($rejection->error->data ?? null)) {
+                return self::LEGACY;
+            }
+        }
         $wire = $this->decode($response, $id, self::MODERN, 'discovery', $modern->allowCompletedSse);
         if (property_exists($wire, 'error')) {
             $error = $wire->error;
@@ -439,12 +454,7 @@ final readonly class OutboundMcpTransport
                 return self::LEGACY;
             }
             if ($error->code === -32022) {
-                $supported = $error->data->supported ?? null;
-                if (($error->data->requested ?? null) === self::MODERN->value
-                    && is_array($supported) && array_is_list($supported)
-                    && count(array_filter($supported, 'is_string')) === count($supported)
-                    && in_array(self::LEGACY->value, $supported, true)
-                    && ! in_array(self::MODERN->value, $supported, true)) {
+                if (self::advertisesLegacyOnly($error->data ?? null)) {
                     return self::LEGACY;
                 }
             }
@@ -468,6 +478,17 @@ final readonly class OutboundMcpTransport
         }
 
         throw $this->failure('unsupported_protocol', 'protocol', true, $details);
+    }
+
+    private static function advertisesLegacyOnly(mixed $data): bool
+    {
+        $supported = $data->supported ?? null;
+
+        return ($data->requested ?? null) === self::MODERN->value
+            && is_array($supported) && array_is_list($supported)
+            && count(array_filter($supported, 'is_string')) === count($supported)
+            && in_array(self::LEGACY->value, $supported, true)
+            && ! in_array(self::MODERN->value, $supported, true);
     }
 
     private function initialize(OutboundMcpConnection $connection, Closure $beforeDispatch, Closure $beforeCleanup, ?OperationTiming $timing): OutboundMcpConnection

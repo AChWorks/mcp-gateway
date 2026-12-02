@@ -25,6 +25,13 @@
                 \App\Domain\Access\GatewayPermission::sshCapabilities()),
         ]));
     }
+    if ($previewIsUnsaved) {
+        foreach (\App\Domain\Access\GatewayPermission::genericMcpCapabilities() as $permission) {
+            if ($selectedUserRole->allows($permission) && ($managedUser->role === \App\Domain\Access\GatewayRole::Owner || ! $managedUser->role->allows($permission))) {
+                $selectedDenials[] = $permission->value;
+            }
+        }
+    }
     $checkedRestrictionCount = count(array_filter($permissions, static fn ($permission): bool =>
         $selectedUserRole !== \App\Domain\Access\GatewayRole::Owner
         && $selectedUserRole->allows($permission)
@@ -140,6 +147,7 @@
             <legend>{{ __('Permission restrictions (deny only)') }}</legend>
             <p class="field-help">{{ __('Checked permissions are denied beneath the role ceiling. Target-scoped denials apply across every Target in the user\'s scope. SSH can be authorized for either Target scope with explicit Owner confirmation. Owner restrictions are intentionally ignored and cleared.') }}</p>
             @error('denied_permissions')<p class="field-error" id="denied_permissions-error" role="alert">{{ $message }}</p>@enderror
+            <input type="hidden" name="generic_mcp_reviewed_role" value="{{ $selectedUserRole->value }}">
             <input type="hidden" name="ssh_permissions_reviewed" value="1">
             @include('admin.partials.permission-groups', [
                 'permissions' => $permissions,

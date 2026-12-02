@@ -1629,6 +1629,19 @@ final class AdminUiPresentationTest extends TestCase
         self::assertStringContainsString('input:not(:checked) ~ .permission-copy [data-global-deny-choice="denied"]', $css);
     }
 
+    public function test_generic_mcp_enrollment_reuses_the_target_form_and_write_only_token(): void
+    {
+        $html = $this->actingAs($this->owner())->get('/admin/targets/create?connector_type=generic_mcp')
+            ->assertOk()->assertSee('Generic MCP')->assertSee('Bearer token')
+            ->getContent();
+        $dom = new \DOMDocument;
+        $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($dom);
+        self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="mcp_auth_mode"]/option[@value="none"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="mcp_bearer_token"][@type="password"][not(@value)])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="mcp_endpoint_url"])'));
+    }
+
     private function owner(): User
     {
         return User::query()->create([

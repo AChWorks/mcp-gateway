@@ -10,7 +10,7 @@
     $previewRole = \App\Domain\Access\GatewayRole::tryFrom((string) request()->query('preview_role', ''));
     $selectedUserRole = \App\Domain\Access\GatewayRole::tryFrom((string) old('role', $previewRole?->value ?? 'operator'))
         ?? \App\Domain\Access\GatewayRole::Operator;
-    $selectedDenials = old('denied_permissions', $hasSubmittedRestrictions ? [] : $sshDefaultDenials);
+    $selectedDenials = old('denied_permissions', $hasSubmittedRestrictions ? [] : $defaultDenials);
     $selectedDenials = is_array($selectedDenials) ? $selectedDenials : [];
     $checkedRestrictionCount = count(array_filter($permissions, static fn ($permission): bool =>
         $selectedUserRole !== \App\Domain\Access\GatewayRole::Owner
@@ -123,6 +123,7 @@
         <fieldset class="permission-fieldset">
             <legend>{{ __('Permission restrictions (deny only)') }}</legend>
             <p class="field-help">{{ __('Checked means DENY. New non-owner users start with all SSH tools blocked. Uncheck an SSH denial only to intentionally authorize that tool within the configured Target scope, with Owner confirmation. All Targets includes current and future Targets unless explicitly denied.') }}</p>
+            <input type="hidden" name="generic_mcp_reviewed_role" value="{{ $selectedUserRole->value }}">
             <input type="hidden" name="ssh_permissions_reviewed" value="1">
             @include('admin.partials.permission-groups', [
                 'permissions' => $permissions,

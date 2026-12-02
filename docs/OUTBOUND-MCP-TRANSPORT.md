@@ -36,3 +36,5 @@ php vendor/bin/pint --test
 ```
 
 The first source-only primitive shipped in v2.5.2. Issue #366 extends the common source layer and adopts it in the WordPress connector; its release and installed acceptance must be established independently. Source, CI, release publication and installed-host acceptance remain separate. This document does not authorize deployment, production configuration changes, product account linking or the activation of a generic MCP Target. For exact published artifacts and upgrade instructions, consult [GitHub Releases](https://github.com/AChWorks/mcp-gateway/releases) and [Deployment](DEPLOYMENT.md).
+
+For the registered Generic MCP consumer, see [Generic MCP connector](GENERIC-MCP-CONNECTOR.md).
