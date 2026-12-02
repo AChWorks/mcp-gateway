@@ -12,7 +12,7 @@ Route::get('/oauth/client.json', GatewayBridgeClientMetadataController::class)
     ->name('bridge.client.metadata');
 Route::get('/oauth/jwks.json', GatewayBridgeClientJwksController::class)
     ->name('bridge.client.jwks');
-// The breaking Target migration requires fresh WordPress OAuth authorization.
+// Downstream Target OAuth callbacks are routed by persisted state.
 Route::get('/oauth/targets/callback', TargetOAuthCallbackController::class)
     ->middleware(['throttle:oauth-browser', CorrelatedAdminFeedback::class])
     ->name('bridge.target.callback');

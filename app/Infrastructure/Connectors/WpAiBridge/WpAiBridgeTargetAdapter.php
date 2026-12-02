@@ -8,6 +8,8 @@ use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEnrollmentPreflight;
+use App\Application\Targets\TargetOAuthCallbackHandler;
+use App\Application\Targets\TargetOAuthCallbackResult;
 use App\Application\Targets\TargetPreflightResult;
 use App\Application\Targets\TargetReviewContributor;
 use App\Application\Targets\WpAiBridgeTargetConnectionException;
@@ -27,7 +29,7 @@ use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 /** WordPress-specific work stays behind the common Target lifecycle boundary. */
-final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContributor, TargetConnectorAdapter, TargetEnrollmentPreflight, TargetReviewContributor
+final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContributor, TargetConnectorAdapter, TargetEnrollmentPreflight, TargetOAuthCallbackHandler, TargetReviewContributor
 {
     public function __construct(private Container $container) {}
 
@@ -150,6 +152,32 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
         } catch (WpAiBridgeTargetConnectionException $exception) {
             throw new TargetConnectorFailure($this->connectionFailureMessage($exception), null, $exception->reason, $exception->diagnostics);
         }
+    }
+
+    public function ownsOAuthState(string $stateHash): bool
+    {
+        return DB::table('wp_ai_bridge_oauth_flows')
+            ->join('targets', 'targets.id', '=', 'wp_ai_bridge_oauth_flows.target_record_id')
+            ->where('wp_ai_bridge_oauth_flows.state_hash', $stateHash)
+            ->where('targets.connector_type', $this->type())
+            ->exists();
+    }
+
+    public function completeOAuthCallback(string $state, ?string $code, ?string $issuer, ?string $error): TargetOAuthCallbackResult
+    {
+        try {
+            $target = $this->container->make(WpAiBridgeTargetConnectionService::class)
+                ->completeCallback($state, $code, $issuer, $error);
+
+            return new TargetOAuthCallbackResult($target, __('WordPress Target authorization completed.'));
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            throw new TargetConnectorFailure($exception->getMessage(), reason: $exception->reason, diagnostics: $exception->diagnostics);
+        }
+    }
+
+    public function oauthCallbackDiagnosticOperation(): string
+    {
+        return 'wordpress-oauth-callback';
     }
 
     public function reconnect(Target $target, ?Closure $authorize = null): TargetConnectorResult

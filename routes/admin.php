@@ -25,6 +25,7 @@ use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Admin\UserTargetAccessController;
 use App\Http\Controllers\Admin\UserWordpressPublishGrantController;
 use App\Http\Controllers\Admin\WordpressBridgeInfoController;
+use App\Http\Controllers\Admin\WordpressTargetRecoveryController;
 use App\Http\Middleware\CorrelatedAdminFeedback;
 use App\Http\Middleware\EnsureLocalUserAccessEnabled;
 use Illuminate\Support\Facades\Route;
@@ -71,10 +72,10 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
         ->where('handoff', '[a-f0-9]{32}')->name('targets.external-authorization');
     Route::post('/targets/{target:target_id}/reconnect', [TargetConnectionController::class, 'reconnect'])->name('targets.reconnect');
     Route::post('/targets/{target:target_id}/disconnect', [TargetConnectionController::class, 'disconnect'])->name('targets.disconnect');
-    Route::post('/targets/{target:target_id}/finish-disconnect', [TargetConnectionController::class, 'finishDisconnect'])->name('targets.finish-disconnect');
-    Route::post('/targets/{target:target_id}/cancel-disconnect', [TargetConnectionController::class, 'cancelDisconnect'])->name('targets.cancel-disconnect');
-    Route::post('/targets/{target:target_id}/reconcile-disconnect', [TargetConnectionController::class, 'reconcileDisconnect'])->name('targets.reconcile-disconnect');
-    Route::post('/targets/{target:target_id}/reconcile-refresh', [TargetConnectionController::class, 'reconcileRefresh'])->name('targets.reconcile-refresh');
+    Route::post('/targets/{target:target_id}/finish-disconnect', [WordpressTargetRecoveryController::class, 'finishDisconnect'])->name('targets.finish-disconnect');
+    Route::post('/targets/{target:target_id}/cancel-disconnect', [WordpressTargetRecoveryController::class, 'cancelDisconnect'])->name('targets.cancel-disconnect');
+    Route::post('/targets/{target:target_id}/reconcile-disconnect', [WordpressTargetRecoveryController::class, 'reconcileDisconnect'])->name('targets.reconcile-disconnect');
+    Route::post('/targets/{target:target_id}/reconcile-refresh', [WordpressTargetRecoveryController::class, 'reconcileRefresh'])->name('targets.reconcile-refresh');
     Route::post('/targets/{target:target_id}/test', [TargetConnectionController::class, 'test'])->name('targets.test');
 
     // Explicit session+CSRF browser fallback, not a new OAuth/MCP transport.

@@ -75,9 +75,9 @@ final class SafeHttpClient
      * @param  array<string, mixed>  $json
      * @param  array<string, string>  $headers
      */
-    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
     {
-        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch);
+        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget);
     }
 
     /**
@@ -114,9 +114,9 @@ final class SafeHttpClient
     }
 
     /** @param array<string, string> $headers */
-    public function delete(string $url, array $headers = [], ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    public function delete(string $url, array $headers = [], ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
     {
-        return $this->send('DELETE', $url, $headers, [], 'none', null, $timing, relay: $relay, beforeDispatch: $beforeDispatch);
+        return $this->send('DELETE', $url, $headers, [], 'none', null, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget);
     }
 
     /**
@@ -125,9 +125,14 @@ final class SafeHttpClient
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
      * @param  array<string,mixed>  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
     {
-        $network = $this->settings->httpTimeoutsSeconds();
+        // Existing connector calls retain their operational settings exactly.
+        // A new connector supplies its own budget instead of inheriting WP policy.
+        $network = $budget === null ? $this->settings->httpTimeoutsSeconds() : [
+            'connect' => $budget->connectSeconds,
+            'request' => $budget->requestSeconds,
+        ];
         $connectTimeout = $network['connect'];
         $requestTimeout = $fileTimeoutSeconds ?? $network['request'];
         $startedNs = hrtime(true);
@@ -150,7 +155,7 @@ final class SafeHttpClient
         if ($remainingSeconds <= 0) {
             throw new OutboundRequestException('network_failure', 'Outbound request deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
         }
-        $requestedBytes = $responseLimitBytes ?? $this->settings->responseLimitBytes(false);
+        $requestedBytes = $responseLimitBytes ?? $budget->responseBytes ?? $this->settings->responseLimitBytes(false);
         // The 8 MiB bound still applies to all ordinary in-memory responses.
         // A file sink has a separate finite caller-authorized whole-file budget.
         $maxBytes = $fileSink === null
