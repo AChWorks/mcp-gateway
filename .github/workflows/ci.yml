@@ -44,6 +44,7 @@ jobs:
       release_metadata: ${{ steps.scope.outputs.release_metadata }}
       license: ${{ steps.scope.outputs.license }}
       updater: ${{ steps.scope.outputs.updater }}
+      updater_cases: ${{ steps.scope.outputs.updater_cases }}
       publication: ${{ steps.scope.outputs.publication }}
       attribution_test: ${{ steps.scope.outputs.attribution_test }}
       scope_test: ${{ steps.scope.outputs.scope_test }}
@@ -160,10 +161,7 @@ jobs:
       - name: Prepare isolated OpenSSH transport fixture
         if: needs.plan.outputs.ssh_fixture == 'true'
         run: |
-          if ! command -v sshd >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server
-          fi
+          bash tests/Support/ensure-ci-packages.sh openssh-server
           bash tests/Support/ssh-fixture.sh start "$GITHUB_ENV"
       - name: Validate Composer metadata and audit changed dependencies
         if: needs.plan.outputs.composer == 'true'
@@ -234,10 +232,17 @@ jobs:
           php-version: '8.5'
           coverage: none
       - name: Validate updater state, recovery and postflight contracts
+        env:
+          UPDATER_CASES: ${{ needs.plan.outputs.updater_cases }}
         run: |
-          php bin/test-update-state-guards.php
-          php bin/test-updater-recovery.php
-          php bin/test-updater-postflight.php
+          python3 - <<'PY'
+          import json, os, subprocess
+          cases = json.loads(os.environ["UPDATER_CASES"])
+          if not cases:
+              raise SystemExit("Updater lane selected without cases")
+          for case in cases:
+              subprocess.run(["php", case], check=True)
+          PY
 
   ssh-job-real-systemd:
     needs: plan
@@ -262,10 +267,7 @@ jobs:
 
       - name: Prepare disposable, loopback-only SSH fixture
         run: |
-          if ! command -v sshd >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server
-          fi
+          bash tests/Support/ensure-ci-packages.sh openssh-server
           bash tests/Support/ssh-fixture.sh start "$GITHUB_ENV"
 
       - name: Real agentless systemd Job and unsupported-host acceptance
@@ -296,10 +298,7 @@ jobs:
 
       - name: Install isolated OpenSSH fixture dependencies
         run: |
-          if ! command -v sshd >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server
-          fi
+          bash tests/Support/ensure-ci-packages.sh openssh-server
 
       - name: Verify real restricted OpenSSH control host
         run: bash tests/Support/managed-reverse-host-ci-fixture.sh
@@ -329,8 +328,7 @@ jobs:
 
       - name: Prepare disposable restricted OpenSSH and TLS tools
         run: |
-          sudo apt-get update -qq
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server socat
+          bash tests/Support/ensure-ci-packages.sh openssh-server socat
 
       - name: Install exact generated Target command over real local TLS and verify Gateway SSH
         run: bash tests/Support/managed-reverse-e2e-ci-fixture.sh

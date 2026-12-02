@@ -45,7 +45,13 @@ jobs:
           contains(inputs.cases, 'admin-user-state')
         run: |
           npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.61.1
-          npx playwright install --with-deps chromium
+          # Retain the supported system/font dependencies, but avoid
+          # updating apt or installing packages that already exist.
+          if ! npx playwright install-deps --dry-run chromium; then
+            npx playwright install-deps chromium
+          fi
+          # Every current browser case uses default Chromium headless mode.
+          npx playwright install --only-shell chromium
 
       - name: Verify real Chromium Admin experience, authorization and CSP restrictions
         env:

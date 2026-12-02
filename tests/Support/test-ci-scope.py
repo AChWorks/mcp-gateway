@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Regression coverage for affected CI routing; no product installation needed."""
 import importlib.util
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 import sys
 import unittest
@@ -324,6 +327,139 @@ class RoutingTest(unittest.TestCase):
         self.assertTrue(p["ssh_fixture"])
         self.assertFalse(p["ssh_job"])
         self.assertFalse(p["installed"])
+
+    def test_real_unreferenced_copy_does_not_select_product_tests(self):
+        path = "resources/views/admin/targets/index.blade.php"
+        source = (ROOT / path).read_text()
+        updated = source.replace("__('Filter')", "__('Apply filters')", 1)
+        self.assertNotEqual(source, updated)
+        p = self.plan(path, previous=source, new_source=updated, contract_changed=False)
+        self.assertFalse(any(p[flag] for flag in scope.LANES))
+        self.assertFalse(p["php"])
+        self.assertFalse(p["database"])
+        path = "resources/views/admin/users/edit.blade.php"
+        source = (ROOT / path).read_text()
+        updated = source.replace("__('New password')", "__('New account password')", 1)
+        self.assertNotEqual(source, updated)
+        p = self.plan(path, previous=source, new_source=updated, contract_changed=False)
+        self.assertFalse(any(p[flag] for flag in scope.LANES))
+        self.assertFalse(p["php"])
+
+    def test_copy_used_by_existing_tests_selects_only_consumers(self):
+        path = "resources/views/admin/targets/index.blade.php"
+        source = (ROOT / path).read_text()
+        updated = source.replace("__('Add Target')", "__('Create gateway target')", 1)
+        self.assertNotEqual(source, updated)
+        p = self.plan(path, previous=source, new_source=updated, contract_changed=False)
+        self.assertEqual(["tests/Feature/Admin/AdminUiPresentationTest.php"], p["tests"])
+        self.assertEqual(["admin-experience"], p["browser_cases"])
+        self.assertFalse(p["ssh_fixture"])
+        self.assertFalse(p["database"])
+
+    def test_copy_classifier_does_not_hide_executable_changes(self):
+        a = "<button type=\"submit\">{{ __('Filter') }}</button>"
+        b = "<button type=\"submit\">{{ __('Apply filters') }}</button>"
+        self.assertEqual([("Filter", "Apply filters")], scope.visible_copy_changes(a, b))
+        for changed in (
+            b.replace('type="submit"', 'type="button"'),
+            b.replace("__('Apply filters')", "__($value)"),
+            b.replace("__('Apply filters')", "__('Filter :count')"),
+            b.replace("__('Apply filters')", "__('')"),
+            b.replace("__('Apply filters')", "'<b>Apply</b>'"),
+            b.replace("button>", "a>"),
+            b + "\n@csrf",
+        ):
+            self.assertIsNone(scope.visible_copy_changes(a, changed), changed)
+        for start, end in (
+            ("<script>", "</script>"), ("@php", "@endphp"), ("@verbatim", "@endverbatim"),
+            ("{{--", "--}}"), ("<!--", "-->"), ("<textarea>", "</textarea>"),
+        ):
+            self.assertIsNone(scope.visible_copy_changes(
+                start + "\n" + a + "\n" + end, start + "\n" + b + "\n" + end))
+        self.assertFalse(scope.references_copy("function filter() {}", [("Filter", "Apply filters")]))
+        self.assertTrue(scope.references_copy("->assertSee('Filter')", [("Filter", "Apply filters")]))
+        self.assertFalse(scope.references_copy("->assertSee('Target')", [("New Target", "Create Target")]))
+        self.assertTrue(scope.references_copy("getByRole('button', {name: /^Manage /})",
+                                              [("Manage user", "Edit user")]))
+        self.assertTrue(scope.references_copy("getByText(/cannot be used.*Choose Direct/)",
+                                              [("Relay cannot be used. Choose Direct", "Use another connection")]))
+        self.assertTrue(scope.references_copy("getByRole('button', {name: /Pause Target|Resume Target/})",
+                                              [("Pause Target", "Stop operations")]))
+
+    def test_presentation_and_settings_routes_keep_relevant_owners(self):
+        for path, expected in (
+            ("app/Console/Commands/CreateAdministrator.php", "tests/Feature/Admin/CreateAdministratorCommandTest.php"),
+            ("app/Support/AdminLoginIdentity.php", "tests/Feature/Admin/AdminAuthenticationTest.php"),
+            ("app/Http/Controllers/Admin/ActivityController.php", "tests/Feature/Security/ActivityRetentionTest.php"),
+            ("app/Support/OutboundDnsCompatibility.php", "tests/Unit/Support/OutboundDnsCompatibilityTest.php"),
+            ("app/Support/TargetFormInput.php", "tests/Feature/Admin/TargetConfigurationAdminTest.php"),
+            ("config/activity.php", "tests/Feature/Security/ActivityRetentionTest.php"),
+            ("config/batch.php", "tests/Feature/Batch/TargetBatchCoreTest.php"),
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertIn(expected, p["tests"])
+                self.assertLess(len(p["tests"]), 50)
+                self.assertFalse(p["package"])
+                self.assertFalse(p["installed"])
+                self.assertFalse(p["ssh_job"])
+        for path in ("app/Application/Access/UserAccessManager.php", "app/Application/Access/TargetGroupManager.php"):
+            p = self.plan(path, contract_changed=False)
+            self.assertTrue(p["installed"])
+            self.assertTrue(p["ssh_job"])
+            self.assertEqual(set(scope.DB_GROUPS), set(p["database_plan"]))
+
+    def test_updater_and_publication_test_changes_are_not_package_changes(self):
+        guard = "bin/test-updater-recovery.php"
+        p = self.plan(guard)
+        self.assertEqual([guard], p["updater_cases"])
+        self.assertFalse(p["package"])
+        p = self.plan("bin/mcp-gateway-web-updater.php")
+        self.assertTrue(p["package"])
+        self.assertEqual(list(scope.UPDATER_CASES), p["updater_cases"])
+        p = self.plan("bin/test_release_publication_guard.py")
+        self.assertTrue(p["publication"])
+        self.assertFalse(p["package"])
+        p = self.plan("bin/test-v3-updater-http.sh")
+        self.assertTrue(p["package"])
+        self.assertFalse(p["updater"])
+
+    def test_fixture_does_not_trigger_independent_reverse_e2e(self):
+        p = self.plan("tests/Support/ssh-fixture.sh")
+        self.assertTrue(p["ssh_fixture"])
+        self.assertTrue(p["ssh_job"])
+        self.assertTrue(p["relay"])
+        self.assertFalse(p["reverse_e2e"])
+        p = self.plan("tests/Support/ensure-ci-packages.sh")
+        self.assertTrue(p["installed"])
+        self.assertTrue(p["reverse_e2e"])
+        self.assertFalse(p["package"])
+
+    def test_package_prerequisite_checks_only_install_missing_packages(self):
+        script = ROOT / "tests/Support/ensure-ci-packages.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "commands"
+            query = root / "dpkg-query"
+            query.write_text('#!/bin/sh\ncase "$3" in already-installed) printf installed;; *) exit 1;; esac\n')
+            sudo = root / "sudo"
+            sudo.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$TEST_COMMAND_LOG"\n')
+            query.chmod(0o755)
+            sudo.chmod(0o755)
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "TEST_COMMAND_LOG": str(log)}
+            subprocess.run(["bash", str(script), "already-installed"], env=env, check=True,
+                           capture_output=True, text=True)
+            self.assertFalse(log.exists())
+            subprocess.run(["bash", str(script), "already-installed", "missing-one", "missing-two"],
+                           env=env, check=True, capture_output=True, text=True)
+            self.assertEqual(["apt-get update -qq",
+                              "env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends missing-one missing-two"],
+                             log.read_text().splitlines())
+
+    def test_editor_metadata_is_not_product_input(self):
+        p = self.plan(".editorconfig", "AGENTS.md", ".gitignore", "achworks.yaml", contract_changed=False)
+        self.assertFalse(p["php"])
+        self.assertFalse(any(p[flag] for flag in scope.LANES))
 
     def test_machine_input_signatures(self):
         begin = "## Complete `.env.example` key reference\n"

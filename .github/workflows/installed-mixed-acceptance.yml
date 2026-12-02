@@ -54,8 +54,7 @@ jobs:
 
       - name: Prepare disposable hosted runner
         run: |
-          sudo apt-get update -qq
-          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends mariadb-server-core mariadb-client openssh-server socat iproute2
+          bash tests/Support/ensure-ci-packages.sh mariadb-server-core mariadb-client openssh-server socat iproute2
           sudo install -d -m 0755 /run/sshd
           sudo useradd --create-home --shell /bin/bash mixedfixture
 

@@ -8,6 +8,7 @@ application scope; a missing comparison is never interpreted as docs-only.
 from __future__ import annotations
 
 import argparse
+import difflib
 import fnmatch
 import hashlib
 import json
@@ -25,6 +26,10 @@ LANES = (
     "reverse_host", "reverse_e2e", "relay", "bridge", "installed",
     "package", "upstream", "configuration", "release_metadata", "license",
     "updater", "publication", "attribution_test", "scope_test", "browser",
+)
+UPDATER_CASES = (
+    "bin/test-update-state-guards.php", "bin/test-updater-recovery.php",
+    "bin/test-updater-postflight.php",
 )
 BROWSER_CASES = (
     "handoff-race", "external-authorization", "admin-experience",
@@ -157,6 +162,98 @@ def changed_contract(path: str, base: str, head: str) -> bool:
     return contract_signature(path, old) != contract_signature(path, new)
 
 
+COPY_LINE = re.compile(
+    r"^(?P<prefix>[ \t]*<(?P<tag>button|a|label|span|p|h[1-6])(?:[ \t][^>\n]*)?>"
+    r"[ \t]*\{\{[ \t]*__\([ \t]*')"
+    r"(?P<copy>[^'\\<>&{}@$:\r\n]+)"
+    r"(?P<suffix>'[ \t]*\)[ \t]*\}\}[ \t]*</(?P=tag)>[ \t]*)$"
+)
+
+
+def visible_copy_changes(old: str, new: str) -> list[tuple[str, str]] | None:
+    """Recognize only unchanged element/attributes with a new escaped literal.
+
+    Dynamic translation parameters, attribute strings, empty labels, script/
+    raw template regions, and structural changes stay in normal validation.
+    """
+    def blocked_lines(source: str) -> set[int]:
+        blocked = set()
+        for match in re.finditer(
+            r"(?is)<(script|style|textarea)\b[^>]*>.*?</\1\s*>"
+            r"|@php\b(?![ \t]*\().*?@endphp\b|@verbatim\b.*?@endverbatim\b"
+            r"|<\?php.*?\?>|\{\{--.*?--\}\}|<!--.*?-->",
+            source,
+        ):
+            start = source.count("\n", 0, match.start())
+            end = source.count("\n", 0, match.end())
+            blocked.update(range(start, end + 1))
+        return blocked
+
+    before, after = old.splitlines(), new.splitlines()
+    old_blocked, new_blocked = blocked_lines(old), blocked_lines(new)
+    changes = []
+    for op, i, j, k, l in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if op == "equal":
+            continue
+        if (op != "replace" or j-i != l-k or old_blocked.intersection(range(i, j))
+                or new_blocked.intersection(range(k, l))):
+            return None
+        for a, b in zip(before[i:j], after[k:l]):
+            left, right = COPY_LINE.fullmatch(a), COPY_LINE.fullmatch(b)
+            if not left or not right or left["prefix"] != right["prefix"] or left["suffix"] != right["suffix"]:
+                return None
+            if any(not re.search(r"\w", text) for text in (left["copy"], right["copy"])):
+                return None
+            changes.append((left["copy"], right["copy"]))
+    return changes or None
+
+
+def references_copy(source: str, changes: list[tuple[str, str]], *, test_assertions=True) -> bool:
+    # Identify actual string dependencies, not code identifiers or unchanged
+    # words inside an edited sentence. Keep full literals and affected
+    # fragments of explicit text selectors/assertions.
+    def mentions(text: str, literal: str) -> bool:
+        return bool(re.search(r"(?<![\w])" + re.escape(literal) + r"(?![\w])", text))
+
+    pairs = [(old.strip(), new.strip()) for old, new in changes]
+    for match in re.finditer(r"""(['"])((?:\\.|[^'"\\\n])*?)\1""", source):
+        literal = match[2]
+        if any(mentions(literal, old) != mentions(literal, new)
+               or literal in (old, new) for old, new in pairs):
+            return True
+    if not test_assertions:
+        return False
+    for match in re.finditer(
+        r"""(?:assert(?:Dont)?See(?:Text)?|assertString(?:Not)?ContainsString|getByText)\s*\(\s*(['"])([^'"\n]+)\1|\bname:\s*(['"])([^'"\n]+)\3""", source
+    ):
+        literal = match[2] or match[4]
+        if literal and any(mentions(old.casefold(), literal.casefold()) != mentions(new.casefold(), literal.casefold())
+                           for old, new in pairs):
+            return True
+    # Explicit slash-delimited text patterns used by the browser and PHP
+    # tests. Include anchors, alternatives and wildcard phrases, rather than
+    # confusing regular-expression operators with literal label characters.
+    for match in re.finditer(r"/((?:\\.|[^/\\\n])+)/([igmsuy]*)(?=\s*[,);}'\"])", source):
+        pattern, options = match.groups()
+        if not re.search(r"[A-Za-z]{2,}", pattern):
+            continue
+        try:
+            flags = (re.I if "i" in options else 0) | (re.S if "s" in options else 0)
+            compiled = re.compile(pattern, flags)
+        except re.error:
+            # A pattern outside Python's syntax may still contain literal
+            # label fragments; retain the relevant consumer in that case.
+            fragments = re.findall(r"[A-Za-z][\w -]{2,}", pattern)
+            if any(mentions(old.casefold(), part.strip().casefold()) !=
+                   mentions(new.casefold(), part.strip().casefold())
+                   for part in fragments for old, new in pairs):
+                return True
+            continue
+        if any(bool(compiled.search(old)) != bool(compiled.search(new)) for old, new in pairs):
+            return True
+    return False
+
+
 def validation_fingerprint(ref: str) -> str:
     """Bind proof to tracked inputs, excluding only non-executable prose.
 
@@ -170,7 +267,7 @@ def validation_fingerprint(ref: str) -> str:
             continue
         _, path = entry.split(b"\t", 1)
         name = path.decode()
-        if name == "README.md" or (
+        if name in ("README.md", "AGENTS.md", ".editorconfig", ".gitignore", "achworks.yaml") or (
             matches(name, "docs/*.md", "docs/*.png", "docs/*.svg", "docs/*.jpg", "docs/*.webp")
             and name != "docs/CONFIGURATION.md"
         ):
@@ -231,25 +328,29 @@ def required_job_steps(output: dict) -> dict[str, set[str]]:
                 "relay": "Real two-command Connection Relay systemd and foreign-listener acceptance",
             }.items() if output[key]
         }
-    for key, job in {
-        "updater": "updater-guards",
-        "reverse_host": "managed-reverse-host-openssh",
-        "reverse_e2e": "managed-reverse-single-command-e2e",
-        "database": "database / database-concurrency",
-        "browser": "admin-browser / actual-chromium",
-        "bridge": "bridge-contract / exact-bridge-contract",
-        "package": "update-package / upgrade-from-released-baselines",
-        "upstream": "upstream-oauth / chatgpt-cimd",
-    }.items():
-        if output[key]:
-            required[job] = set()
+    for flag, job, step in (
+        ("updater", "updater-guards", "Validate updater state, recovery and postflight contracts"),
+        ("reverse_host", "managed-reverse-host-openssh", "Verify real restricted OpenSSH control host"),
+        ("reverse_e2e", "managed-reverse-single-command-e2e", "Install exact generated Target command over real local TLS and verify Gateway SSH"),
+        ("bridge", "bridge-contract / exact-bridge-contract", "Execute exact WP AI Bridge OAuth and MCP routing contract"),
+        ("upstream", "upstream-oauth / chatgpt-cimd", "Validate live ChatGPT OAuth client metadata"),
+    ):
+        if output[flag]:
+            required[job] = {step}
+    if output["package"]:
+        required["update-package / upgrade-from-released-baselines"] = {
+            "Build and verify browser update candidate",
+            "Verify clean v3 packaged installer on isolated MariaDB",
+            "Verify released-baseline browser updates",
+            "Verify released-baseline backup integrity fail-safe",
+        }
     if output["database"]:
         required["database / database-concurrency"] = {"Run exactly selected MariaDB group cases"}
     if output["browser"]:
         required["admin-browser / actual-chromium"] = {"Verify real Chromium Admin experience, authorization and CSP restrictions"}
     if output["installed"]:
         for adapter in ("0.6.1", "0.7.2"):
-            required[f"installed-mixed / installed-mixed ({adapter}, 0)"] = set()
+            required[f"installed-mixed / installed-mixed ({adapter}, 0)"] = {"Prove installed HTTPS OAuth, MCP and native SSH"}
     return required
 
 
@@ -363,6 +464,7 @@ class Plan:
         self.lint = set()
         self.database = set()  # groups requiring the entire group
         self.browser_cases = set()
+        self.updater_cases = set()
         self.flags = set()
         self.test_sources = {
             path: (ROOT / path).read_text(encoding="utf-8")
@@ -374,6 +476,17 @@ class Plan:
     def browser(self, *cases: str):
         self.flags.add("browser")
         self.browser_cases.update(cases or BROWSER_CASES)
+
+    def updater(self, *cases: str):
+        self.flags.add("updater")
+        self.updater_cases.update(cases or UPDATER_CASES)
+
+    def route_references(self, *paths: str):
+        # Tests often exercise Admin controllers by HTTP route rather than
+        # importing the class. Include those actual consumers too.
+        for test, source in self.test_sources.items():
+            if any(route in source for route in paths):
+                self.tests.add(test)
 
     def support_consumers(self, path: str) -> bool:
         # A per-test executable or support class is owned by its explicit
@@ -409,6 +522,7 @@ class Plan:
     def full(self):
         self.broad()
         self.flags.update(LANES)
+        self.updater()
         self.lint.update(path for path in self.files if matches(
             path, "app/*.php", "bootstrap/*.php", "config/*.php", "database/*.php",
             "routes/*.php", "tests/*.php", "public/*.php"))
@@ -426,7 +540,38 @@ class Plan:
                 if test == SYSTEMD_TEST:
                     self.flags.add("ssh_job")
 
-    def add(self, path: str, *, contract_changed=True, status="M", previous=None):
+    def add_copy(self, path: str, old: str, new: str) -> bool:
+        if not matches(path, "resources/views/admin/*", "resources/views/oauth/*"):
+            return False
+        changes = visible_copy_changes(old, new)
+        if not changes or any(matches(f, "lang/*", "resources/lang/*") for f in self.files):
+            return False
+        # If runtime code/JS consumes the wording, it is not proven free
+        # display copy. Route normally. Ignore the current template itself.
+        for f in self.files:
+            if matches(f, "app/*.php", "public/js/*.js", "public/css/*.css") and not matches(f, "public/js/vendor/*"):
+                if references_copy((ROOT / f).read_text(encoding="utf-8"), changes, test_assertions=False):
+                    return False
+        tests = {test for test, source in self.test_sources.items() if references_copy(source, changes)}
+        browser = set()
+        for f in self.files:
+            if matches(f, "tests/Browser/*.cjs"):
+                if references_copy((ROOT / f).read_text(encoding="utf-8"), changes):
+                    case = Path(f).stem
+                    browser.update((case,) if case in BROWSER_CASES else BROWSER_CASES)
+            elif matches(f, "tests/Support/*.py", "tests/Support/*browser*.php",
+                         "tests/Support/installed-mixed/*", "tests/Contract/*") and f != "tests/Support/test-ci-scope.py":
+                if (ROOT / f).is_file() and references_copy((ROOT / f).read_text(encoding="utf-8"), changes):
+                    return False
+        self.tests.update(tests)
+        if browser:
+            self.browser(*browser)
+        print(f"Copy-only change: {path}; selected existing text consumers only.")
+        return True
+
+    def add(self, path: str, *, contract_changed=True, status="M", previous=None, new_source=None):
+        if status == "M" and previous is not None and new_source is not None and self.add_copy(path, previous, new_source):
+            return
         self.direct_test_references(path)
         # The installed official-provider matrix is much heavier than
         # isolated adapter/transport tests. Its original outbound MCP
@@ -436,6 +581,10 @@ class Plan:
                    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php",
                    "app/Application/Targets/TargetOperationGate.php",
                    "app/Application/Access/AccessControl.php",
+                   "app/Application/Access/UserAccessManager.php", "app/Application/Access/TargetGroupManager.php",
+                   "app/Application/Targets/TargetConnectorRegistry.php", "app/Application/Targets/TargetTransportBinding.php",
+                   "app/Infrastructure/Mcp/GatewayMcpEndpoint.php",
+                   "app/Infrastructure/Http/SafeHttpClient.php", "app/Infrastructure/Http/OutboundTargetPolicy.php",
                    "app/Http/Middleware/RequireMcpAccessToken.php",
                    "app/Providers/AppServiceProvider.php", "routes/*",
                    "composer.json", "composer.lock", "bootstrap/*", "database/*"):
@@ -460,7 +609,7 @@ class Plan:
             if contract_changed:
                 self.flags.add("configuration")
             return
-        if matches(path, "*.md", ".gitignore", ".gitattributes", "achworks.yaml", "docs/*.png", "docs/*.svg", "docs/*.jpg", "docs/*.webp"):
+        if matches(path, "*.md", ".gitignore", ".editorconfig", "achworks.yaml", "docs/*.png", "docs/*.svg", "docs/*.jpg", "docs/*.webp"):
             return
         if path == ".github/workflows/ci.yml":
             self.full()
@@ -484,17 +633,22 @@ class Plan:
             self.flags.add("license")
             if path in ("LICENSE", "NOTICE"):
                 self.flags.add("package")
-        elif matches(path, ".github/workflows/release-package.yml", "bin/release_publication_guard.py",
-                     "bin/test_release_publication_guard.py"):
+        elif matches(path, "bin/release_publication_guard.py", "bin/test_release_publication_guard.py"):
+            self.flags.add("publication")
+        elif path == ".github/workflows/release-package.yml":
             self.flags.update(("publication", "release_metadata", "package"))
-        elif matches(path, ".github/workflows/update-package.yml", "bin/build-*-package.sh",
-                     "bin/verify-*-package.sh", "bin/prune-production-vendor.php",
-                     "bin/mcp-gateway-web-*", "bin/update-managed-public-paths.txt",
-                     "bin/test-update-*", "bin/test-updater-*", "bin/test-v3-*",
-                     "tests/Support/populated-migration-fixture.php"):
-            self.flags.update(("package", "updater"))
+        elif path in UPDATER_CASES:
+            self.updater(path)
+        elif matches(path, "bin/mcp-gateway-web-*"):
+            self.flags.add("package")
+            self.updater()
             if path == "bin/mcp-gateway-web-recovery.php":
                 self.flags.add("configuration")
+        elif matches(path, ".github/workflows/update-package.yml", "bin/build-*-package.sh",
+                     "bin/verify-*-package.sh", "bin/prune-production-vendor.php",
+                     "bin/update-managed-public-paths.txt", "bin/test-update-*",
+                     "bin/test-v3-*", "tests/Support/populated-migration-fixture.php"):
+            self.flags.add("package")
         elif matches(path, "bin/test-configuration-docs.py", ".github/workflows/configuration-reference.yml"):
             self.flags.add("configuration")
         elif matches(path, ".github/workflows/documentation-contracts.yml"):
@@ -520,6 +674,9 @@ class Plan:
             self.database.update(DB_GROUPS)
         elif path == ".github/workflows/upstream-oauth-compatibility.yml":
             self.flags.add("upstream")
+        elif path == "tests/Support/ensure-ci-packages.sh":
+            self.select(*SSH_FIXTURE_TESTS)
+            self.flags.update(("scope_test", "ssh_job", "relay", "reverse_host", "reverse_e2e", "installed"))
         elif matches(path, "tests/Support/managed-reverse-host-ci-fixture.sh"):
             self.flags.add("reverse_host")
         elif matches(path, "tests/Support/managed-reverse-e2e*"):
@@ -545,7 +702,7 @@ class Plan:
                     self.database.add(group)
         elif path == "tests/Support/ssh-fixture.sh":
             self.select(*SSH_FIXTURE_TESTS)
-            self.flags.update(("ssh_job", "relay", "reverse_e2e"))
+            self.flags.update(("ssh_job", "relay"))
         elif path == "tests/Support/sftp-hostile-fixture.py":
             self.select("tests/Feature/Targets/SshFileFixtureTest.php")
         elif path in ("tests/Support/" + name for name in PHPUNIT_HELPERS) and self.support_consumers(path):
@@ -580,18 +737,109 @@ class Plan:
             self.select("tests/Feature/OAuth/*", "tests/Feature/Admin/AdminLoginLandingTest.php",
                         "tests/Feature/Admin/AdminAuthenticationTest.php")
             self.browser()
+        elif matches(path, "app/Support/AdminLoginIdentity.php", "app/Http/Controllers/Admin/AuthenticatedSessionController.php",
+                     "app/Application/Admin/AdminLoginDestination.php"):
+            self.app("tests/Feature/Admin/AdminAuthenticationTest.php",
+                     "tests/Feature/Admin/AdminLoginCollationMariaDbTest.php",
+                     "tests/Feature/Admin/AdminAbuseProtectionTest.php",
+                     "tests/Feature/Admin/AdminAuthorizationTest.php",
+                     "tests/Feature/Admin/AdminLoginLandingTest.php",
+                     "tests/Feature/Admin/AdminSecurityHeaderFailuresTest.php",
+                     "tests/Feature/OAuth/ChatGptOAuthFlowTest.php",
+                     "tests/Feature/OAuth/DcrOAuthFlowTest.php",
+                     "tests/Feature/Security/AuthorizationRouteBoundaryTest.php")
+            self.browser("admin-experience", "external-authorization", "handoff-race", "feedback-race")
+        elif path == "app/Console/Commands/CreateAdministrator.php":
+            self.app("tests/Feature/Admin/CreateAdministratorCommandTest.php")
+        elif matches(path, "app/Http/Controllers/Admin/ActivityController.php", "config/activity.php"):
+            self.app("tests/Feature/Security/Activity*", "tests/Feature/Security/OperationDiagnostics*",
+                     "tests/Feature/Security/ObservedErrorFidelityTest.php",
+                     "tests/Feature/Security/RateLimitObservabilityTest.php",
+                     "tests/Unit/Support/RoutineActivityBudgetTest.php",
+                     "tests/Feature/Admin/AdminPageConsistencyTest.php",
+                     "tests/Feature/Admin/AdminDashboardOverviewTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php",
+                     "tests/Feature/Mcp/BootstrapMcpHttpIntegrationTest.php",
+                     "tests/Feature/OAuth/OAuthTokenObservabilityTest.php")
+            self.route_references("/admin/activity")
+            self.browser("admin-experience")
+        elif matches(path, "app/Support/OutboundDnsCompatibility.php", "app/Http/Controllers/Admin/OperationalSettingsController.php"):
+            self.app("tests/Unit/Support/OutboundDnsCompatibilityTest.php",
+                     "tests/Feature/Admin/OperationalSettingsAdminTest.php",
+                     "tests/Feature/Admin/AdminPageConsistencyTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php",
+                     "tests/Feature/Admin/AdminAbuseProtectionTest.php")
+            self.route_references("/admin/operations")
+            self.browser("admin-experience", "admin-target-ux")
+        elif matches(path, "app/Support/TargetFormInput.php", "app/Http/Controllers/Admin/TargetConfigurationController.php"):
+            self.app("tests/Feature/Admin/TargetConfigurationAdminTest.php",
+                     "tests/Feature/Admin/TargetManagementAdminTest.php",
+                     "tests/Feature/Admin/TargetFieldAccessibilityTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php",
+                     "tests/Feature/Admin/AdminActionFeedbackTest.php",
+                     "tests/Feature/Admin/SshManagedReverseAdminTest.php",
+                     "tests/Feature/Targets/SshTargetRegistrationTest.php",
+                     "tests/Feature/Targets/WpAiBridgeTargetRegistrationTest.php",
+                     "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php",
+                     "tests/Feature/Security/AuthorizationRouteBoundaryTest.php")
+            self.browser("admin-experience", "admin-target-ux", "managed-reverse")
+        elif matches(path, "app/Http/Controllers/Admin/UserController.php",
+                     "app/Http/Controllers/Admin/UserTargetAccessController.php",
+                     "app/Http/Controllers/Admin/UserWordpressPublishGrantController.php"):
+            self.app("tests/Feature/Admin/User*", "tests/Feature/Admin/WordpressPublishGrantAdminTest.php",
+                     "tests/Feature/Admin/AccessBatch*", "tests/Feature/Admin/AdminAuthorizationTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php",
+                     "tests/Feature/Admin/AdminActionFeedbackTest.php",
+                     "tests/Feature/Admin/AdminAbuseProtectionTest.php",
+                     "tests/Feature/Admin/AdminPageConsistencyTest.php",
+                     "tests/Feature/Security/Access*", "tests/Feature/Access/*",
+                     "tests/Feature/Mcp/TargetGroupMcpAuthorizationTest.php",
+                     "tests/Feature/OAuth/*", "tests/Feature/Targets/TargetGroup*")
+            self.route_references("/admin/users")
+            self.browser("admin-experience", "admin-user-state", "admin-group-workflows", "external-authorization")
+        elif matches(path, "app/Http/Controllers/Admin/TargetGroup*Controller.php"):
+            self.app("tests/Feature/Admin/TargetGroup*", "tests/Feature/Admin/UserAccess*",
+                     "tests/Feature/Admin/AccessBatch*", "tests/Feature/Admin/AdminAuthorizationTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php", "tests/Feature/Admin/AdminActionFeedbackTest.php",
+                     "tests/Feature/Admin/AdminAbuseProtectionTest.php", "tests/Feature/Admin/AdminPageConsistencyTest.php",
+                     "tests/Feature/Access/*", "tests/Feature/Security/Access*",
+                     "tests/Feature/Mcp/TargetGroupMcpAuthorizationTest.php",
+                     "tests/Feature/Targets/TargetGroup*")
+            self.route_references("/admin/target-groups")
+            self.browser("admin-experience", "admin-group-workflows", "admin-user-state")
+        elif matches(path, "app/Http/Controllers/Admin/AccessBatchController.php", "app/Application/Access/AccessBatch*.php"):
+            self.app("tests/Feature/Admin/AccessBatch*", "tests/Feature/Admin/TargetGroup*",
+                     "tests/Feature/Admin/UserAccess*", "tests/Feature/Admin/AdminActionFeedbackTest.php",
+                     "tests/Feature/Admin/AdminAbuseProtectionTest.php", "tests/Feature/Admin/AdminPageConsistencyTest.php",
+                     "tests/Feature/Security/Access*", "tests/Feature/Access/*",
+                     "tests/Feature/Mcp/TargetGroupMcpAuthorizationTest.php")
+            self.browser("admin-group-workflows", "admin-user-state", "admin-experience")
+        elif matches(path, "app/Http/Controllers/Admin/DashboardController.php",
+                     "app/Application/Admin/TargetDashboardOverview.php"):
+            self.app("tests/Feature/Admin/AdminDashboardOverviewTest.php", "tests/Feature/Admin/AdminUiPresentationTest.php",
+                     "tests/Feature/Admin/AdminLoginLandingTest.php", "tests/Feature/Admin/AdminAuthorizationTest.php",
+                     "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php", "tests/Feature/Targets/WpAiBridgeTargetConnectionTest.php")
+            self.browser("admin-experience")
+        elif matches(path, "app/Http/Controllers/Admin/SshBrowserFileController.php"):
+            self.app("tests/Feature/Admin/SshBrowserFileTest.php", "tests/Feature/Admin/AdminActionFeedbackTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php", "tests/Feature/Admin/AdminAbuseProtectionTest.php",
+                     "tests/Feature/Security/AuthorizationRouteBoundaryTest.php")
+            self.browser("admin-experience")
         elif matches(path, "app/Application/Admin/*Presenter.php", "app/Application/Admin/ArvanApiTargetFormCopy.php",
-                     "app/Application/Admin/AdminNavigation.php", "app/Application/Admin/AdminLoginDestination.php"):
+                     "app/Application/Admin/AdminNavigation.php"):
             self.app(*ADMIN_PRESENTATION)
             self.browser()
         elif matches(path, "app/Application/Batch/*", "app/Application/Mcp/TargetBatchMcpToolHandlers.php",
                      "app/Infrastructure/Mcp/TargetBatchMcpToolRegistrar.php",
-                     "app/Http/Controllers/Admin/TargetBatchController.php", "app/Console/Commands/ProcessTargetBatch.php"):
+                     "app/Http/Controllers/Admin/TargetBatchController.php", "app/Console/Commands/ProcessTargetBatch.php", "config/batch.php"):
             self.app("tests/Feature/Batch/*", "tests/Feature/Mcp/TargetInventoryMcpTest.php",
                      "tests/Feature/OAuth/ChatGptOAuthFlowTest.php",
                      "tests/Feature/Security/AccessControlTest.php",
                      "tests/Feature/Security/OperationDiagnostics*",
                      "tests/Feature/Admin/AccessBatchAdminTest.php")
+            if path == "config/batch.php":
+                self.select("tests/Feature/Admin/OperationalSettingsAdminTest.php", "tests/Feature/Admin/AdminUiPresentationTest.php")
+                self.browser("admin-experience")
         elif matches(path, "app/Application/Files/ChatGptFile*.php", "app/Application/Files/VerifiedTransferSpool.php",
                      "app/Application/Files/TargetTransferCapabilities.php",
                      "app/Application/Mcp/ChatGptFileToolAvailability.php",
@@ -614,6 +862,21 @@ class Plan:
             self.app("tests/Feature/Targets/SshFileFixtureTest.php",
                      "tests/Feature/Mcp/SshFileMcpTest.php",
                      "tests/Feature/Admin/SshBrowserFileTest.php")
+        elif matches(path, "app/Application/Targets/SshCommandExecutionDeadline.php",
+                     "app/Application/Targets/SshCommandOutputCollector.php"):
+            self.app("tests/Unit/Targets/SshCommand*Test.php",
+                     "tests/Unit/Targets/SshStagedScriptExecutionTest.php",
+                     "tests/Feature/Mcp/SshCommandMcpTest.php",
+                     "tests/Feature/Targets/SshCommandFixtureTest.php",
+                     "tests/Feature/Targets/SshOperatorFixtureTest.php",
+                     "tests/Feature/Mcp/SshOperatorMcpTest.php",
+                     "tests/Feature/Batch/TargetBatchOpenSshFixtureTest.php",
+                     "tests/Feature/Batch/TargetBatchCoreTest.php")
+            # SshJobCoordinator also calls SshCommandRuntime for lifecycle
+            # observations. Retain its real native proof.
+            self.select("tests/Feature/Mcp/SshJobMcpTest.php",
+                        "tests/Feature/Mcp/SshJobLifecycleRecoveryTest.php")
+            self.flags.add("ssh_job")
         elif matches(path, "app/Application/Targets/Ssh*", "app/Infrastructure/Connectors/SshDirect/*",
                      "app/Application/Mcp/Ssh*", "app/Infrastructure/Mcp/Ssh*",
                      "app/Application/Files/SshWholeFileTransfer.php", "app/Http/Controllers/Mcp/SshWholeFileController.php",
@@ -670,10 +933,6 @@ class Plan:
             self.app("tests/Unit/Support/OperationTimingTest.php", "tests/Feature/Security/OperationDiagnostics*",
                      "tests/Feature/Sites/SafeHttpClientTest.php", "tests/Unit/Infrastructure/Mcp/*",
                      "tests/Feature/Mcp/Wordpress*", "tests/Feature/Targets/WpAiBridge*")
-        elif path == "app/Application/Admin/TargetDashboardOverview.php":
-            self.app("tests/Feature/Admin/AdminDashboardOverviewTest.php", "tests/Feature/Admin/AdminUiPresentationTest.php",
-                     "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php", "tests/Feature/Targets/WpAiBridgeTargetConnectionTest.php")
-            self.database.add("database-inventory")
         elif matches(path, "app/Infrastructure/OAuth/*", "app/Http/Controllers/OAuth/*", "config/oauth.php",
                      "app/Console/Commands/CheckOAuthClientCompatibility.php"):
             self.app(*OAUTH_TESTS)
@@ -736,7 +995,38 @@ class Plan:
                 "lint": sorted(self.lint),
                 "database": " ".join(database_plan),
                 "database_plan": database_plan,
+                "updater_cases": [case for case in UPDATER_CASES if case in self.updater_cases],
                 "browser_cases": [case for case in BROWSER_CASES if case in self.browser_cases]}
+
+
+def changed_paths(base: str, head: str) -> list[tuple[str, str]]:
+    changed = git("diff", "--name-status", "-z", "--no-renames", base, head, "--")
+    entries = changed.decode().rstrip("\0").split("\0") if changed else []
+    if len(entries) % 2:
+        raise ValueError("Malformed git diff")
+    return list(zip(entries[::2], entries[1::2]))
+
+
+def compare_plan(files: set[str], base: str, head: str, paths=None, *, log=False):
+    plan = Plan(files)
+    try:
+        if paths is None:
+            paths = changed_paths(base, head)
+        for status, path in paths:
+            contract = changed_contract(path, base, head) if (
+                path in ("RELEASE_NOTES.md", "docs/CONFIGURATION.md") or
+                matches(path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*")) else True
+            copy_candidate = status == "M" and matches(path, "resources/views/admin/*", "resources/views/oauth/*")
+            previous = read_at(base, path) if (
+                copy_candidate or (matches(path, "tests/*Test.php") and status != "A")) else None
+            new_source = read_at(head, path) if copy_candidate else None
+            plan.add(path, contract_changed=contract, status=status, previous=previous, new_source=new_source)
+        if log:
+            print("Compared paths:", json.dumps(paths))
+    except (subprocess.SubprocessError, UnicodeError, OSError, ValueError) as error:
+        print(f"::warning::Exact comparison unavailable ({error}); selecting full validation.")
+        plan.full()
+    return plan
 
 
 def main():
@@ -764,23 +1054,7 @@ def main():
     if args.full:
         plan.full()
     else:
-        try:
-            # Exact tree diff, not GitHub's truncated changed-files path list.
-            changed = git("diff", "--name-status", "-z", "--no-renames", args.base, args.head, "--")
-            entries = changed.decode().rstrip("\0").split("\0") if changed else []
-            if len(entries) % 2:
-                raise ValueError("Malformed git diff")
-            paths = list(zip(entries[::2], entries[1::2]))
-            for status, path in paths:
-                contract = changed_contract(path, args.base, args.head) if (
-                    path in ("RELEASE_NOTES.md", "docs/CONFIGURATION.md") or
-                    matches(path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*")) else True
-                previous = read_at(args.base, path) if matches(path, "tests/*Test.php") and status != "A" else None
-                plan.add(path, contract_changed=contract, status=status, previous=previous)
-            print("Compared paths:", json.dumps(paths))
-        except (subprocess.SubprocessError, UnicodeError, OSError, ValueError) as error:
-            print(f"::warning::Exact comparison unavailable ({error}); selecting full validation.")
-            plan.full()
+        plan = compare_plan(files, args.base, args.head, log=True)
     proof_name = ""
     if args.reuse_event and not args.full and os.environ.get("GITHUB_REPOSITORY"):
         plan, proof_name = apply_evidence(plan, args.base, args.head, args.reuse_event, args.pr_head,
