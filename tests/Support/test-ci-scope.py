@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("ci_scope", ROOT / "bin/ci-scope.py")
 scope = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scope)
+runner_spec = importlib.util.spec_from_file_location("ci_phpunit", ROOT / scope.PHPUNIT_RUNNER)
+runner = importlib.util.module_from_spec(runner_spec)
+runner_spec.loader.exec_module(runner)
 
 
 class RoutingTest(unittest.TestCase):
@@ -607,6 +610,117 @@ class RoutingTest(unittest.TestCase):
                 self.assertTrue(plan.output()["analyse"])
                 self.assertNotIn(path, plan.nonfunctional_paths)
 
+    def test_configuration_guard_and_router_share_protected_default(self):
+        path = "config/ssh.php"
+        old = (ROOT / path).read_text()
+        new = old.replace("env('SSH_FILE_TRANSFER_ENABLED', false)", "env('SSH_FILE_TRANSFER_ENABLED', true)")
+        self.assertNotEqual(old, new)
+        keys, errors = scope.contract_signature(path, old)
+        self.assertEqual((), errors)
+        changed_keys, errors = scope.contract_signature(path, new)
+        self.assertEqual(keys, changed_keys)
+        self.assertIn("legacy absent-key SSH whole-file fallback must remain false", errors)
+        with patch.object(scope, "read_at", side_effect=(old, new)):
+            selected = scope.compare_plan(self.files, "base", "head", [("M", path)]).output()
+        self.assertTrue(selected["configuration"])
+        previous = selected.copy()
+        self.assertTrue(scope.remove_proven(selected, previous, selected)["configuration"])
+        # An ordinary comment and unprotected default do not select metadata.
+        comment = old.replace("Fresh installs explicitly", "New installations explicitly")
+        unrelated = old.replace("env('SSH_FILE_TRANSFER_MAX_SECONDS', 30)", "env('SSH_FILE_TRANSFER_MAX_SECONDS', 31)")
+        self.assertEqual(scope.contract_signature(path, old), scope.contract_signature(path, unrelated))
+        self.assertEqual(scope.contract_signature(path, old), scope.contract_signature(path, comment))
+        with patch.object(scope, "read_at", side_effect=(old, comment)), \
+             patch.object(scope, "php_nonfunctional_change", return_value=True), \
+             patch.object(scope, "same_mode", return_value=True):
+            self.assertEqual({}, scope.execution_groups(
+                scope.compare_plan(self.files, "base", "head", [("M", path)]).output()))
+        # A misleading lexical equivalence must never override changed
+        # machine-checked metadata, even when source tokens are equivalent.
+        with patch.object(scope, "read_at", side_effect=(old, new)), \
+             patch.object(scope, "php_nonfunctional_change", return_value=True), \
+             patch.object(scope, "same_mode", return_value=True):
+            self.assertTrue(scope.compare_plan(self.files, "base", "head", [("M", path)]).output()["configuration"])
+        commented = new.replace("'enabled' =>", "// env('SSH_FILE_TRANSFER_ENABLED', false)\n        'enabled' =>", 1)
+        self.assertEqual(scope.contract_signature(path, new), scope.contract_signature(path, commented))
+
+    def test_executable_release_inputs_and_receipt_invalidation(self):
+        for path, flags in (
+            ("bin/mcp-gateway-web-updater.php", ("release_metadata", "package", "updater")),
+            ("bin/test-released-baseline-parity.py", ("release_metadata", "package")),
+            (".github/workflows/update-package.yml", ("release_metadata", "package")),
+        ):
+            with self.subTest(path=path):
+                selected = self.plan(path, contract_changed=False)
+                self.assertTrue(all(selected[flag] for flag in flags))
+                self.assertFalse(selected["php"])
+                self.assertTrue(all(scope.remove_proven(selected, selected, selected)[flag] for flag in flags))
+        selected = self.plan("bin/test_released_baseline_parity.py", contract_changed=False)
+        self.assertTrue(selected["release_metadata"])
+        self.assertFalse(selected["package"])
+
+    def test_shared_provider_and_upstream_dependencies_invalidate_direct_proof(self):
+        for path, flag in (
+            ("config/bridge.php", "installed"),
+            ("app/Infrastructure/OAuth/GatewayBridgeClientIdentity.php", "installed"),
+            ("app/Application/Targets/WpAiBridgeTargetConnectionService.php", "installed"),
+            ("composer.json", "upstream"),
+            ("composer.lock", "upstream"),
+            ("config/cache.php", "upstream"),
+        ):
+            with self.subTest(path=path):
+                selected = self.plan(path, contract_changed=False)
+                self.assertTrue(selected[flag])
+                self.assertTrue(scope.remove_proven(selected, selected, selected)[flag])
+        self.assertFalse(self.plan("app/Support/OperationTiming.php", contract_changed=False)["installed"])
+
+    def test_phpunit_only_workflow_change_does_not_invalidate_other_jobs(self):
+        current = (ROOT / ".github/workflows/ci.yml").read_text()
+        old = current.replace(scope.APPLICATION_TEST_STEP, scope.LEGACY_APPLICATION_TEST_STEP)
+        old = old.replace("python3 tests/Support/run-ci-phpunit.py application",
+                          "php vendor/bin/phpunit")
+        self.assertTrue(scope.application_step_only(old, current))
+        selected = self.plan(".github/workflows/ci.yml", previous=old, new_source=current)
+        self.assertTrue(selected["tests"])
+        self.assertTrue(selected["ssh_fixture"])
+        self.assertFalse(selected["analyse"])
+        self.assertFalse(selected["lint"])
+        self.assertFalse(selected["installed"])
+        self.assertFalse(selected["package"])
+        self.assertFalse(selected["browser"])
+        self.assertFalse(selected["ssh_job"])
+        # An additional change outside the proof step still expands scope.
+        mixed = current.replace("timeout-minutes: 3", "timeout-minutes: 4", 1)
+        self.assertFalse(scope.application_step_only(old, mixed))
+        self.assertTrue(self.plan(".github/workflows/ci.yml", previous=old, new_source=mixed)["installed"])
+
+    def test_legacy_aggregate_success_does_not_credit_phpunit_units(self):
+        plan = scope.Plan(self.files)
+        plan.full()
+        requested = plan.output()
+        jobs = [{"name": job, "conclusion": "success",
+                 "steps": [{"name": step, "conclusion": "success"} for step in steps]}
+                for job, steps in scope.required_job_steps(requested).items()]
+        self.assertEqual(requested, scope.credited_units(jobs, requested))
+        for job in jobs:
+            for step in job["steps"]:
+                step["name"] = {scope.APPLICATION_TEST_STEP: scope.LEGACY_APPLICATION_TEST_STEP,
+                                scope.DATABASE_TEST_STEP: scope.LEGACY_DATABASE_TEST_STEP}.get(step["name"], step["name"])
+        self.assertFalse(scope.successful_jobs(jobs, requested))
+        self.assertTrue(scope.successful_jobs(jobs, requested, allow_legacy=True))
+        credited = scope.credited_units(jobs, requested)
+        self.assertEqual([], credited["tests"])
+        self.assertEqual({}, credited["database_plan"])
+        self.assertTrue(credited["analyse"])
+        self.assertTrue(credited["installed"])
+        self.assertTrue(credited["package"])
+        remaining = scope.remove_proven(requested, credited, scope.Plan(self.files).output())
+        self.assertEqual(requested["tests"], remaining["tests"])
+        self.assertEqual(requested["database_plan"], remaining["database_plan"])
+        self.assertFalse(remaining["installed"])
+        self.assertFalse(remaining["package"])
+        self.assertFalse(remaining["lint"])
+
     def test_machine_input_signatures(self):
         begin = "## Complete `.env.example` key reference\n"
         end = "\n## Operational cautions\n"
@@ -626,6 +740,62 @@ class RoutingTest(unittest.TestCase):
         for path, old, new, expected in examples:
             with self.subTest(path=path, expected=expected):
                 self.assertEqual(expected, scope.contract_signature(path, old) != scope.contract_signature(path, new))
+
+
+class PHPUnitExecutionProofTest(unittest.TestCase):
+    def test_exact_discovery_report_and_intentional_omissions(self):
+        import xml.etree.ElementTree as ET
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner, "ROOT", Path(directory)):
+            root = Path(directory)
+            discovery = root / "discovery.xml"
+            report = root / "junit.xml"
+            required = ("tests/Required.php", "Tests\\Required", "test_required")
+            optional = runner.EXTENDED_SSH
+            another = (optional[0], optional[1], "test_regular")
+            dataset = (required[0], required[1], 'test_data with data set "named # case"')
+            cases = [required, optional, another, dataset]
+            listing = ET.Element("testSuite", xmlns="https://xml.phpunit.de/testSuite")
+            classes = {}
+            for path, class_name, name in cases:
+                if (path, class_name) not in classes:
+                    classes[path, class_name] = ET.SubElement(listing, "testClass", file=str(root/path), name=class_name)
+                method, suffix, _ = name.partition(" with data set ")
+                identity = class_name + "::" + method + ("#named # case" if suffix else "")
+                ET.SubElement(classes[path, class_name], "testMethod", name=method, id=identity)
+            ET.ElementTree(listing).write(discovery)
+            files = sorted({key[0] for key in cases})
+            def write_results(omitted, *, missing=(), duplicate=()):
+                xml = ET.Element("testsuites")
+                for key in [*cases, *duplicate]:
+                    if key in missing:
+                        continue
+                    path, class_name, name = key
+                    case = ET.SubElement(xml, "testcase", file=str(root/path), name=name, attrib={"class": class_name})
+                    if key in omitted:
+                        ET.SubElement(case, "skipped")
+                ET.ElementTree(xml).write(report)
+            allowed = runner.intentional_omissions(None, {"SSH_FIXTURE_ENABLED": "1"})
+            self.assertEqual({optional}, allowed)
+            self.assertEqual(set(), runner.intentional_omissions(None, {"SSH_FIXTURE_ENABLED": "1", "SSH_COMMAND_EXTENDED_FIXTURE_SECONDS": "95"}))
+            self.assertEqual({runner.SQLITE_MIGRATION}, runner.intentional_omissions("database-concurrency", {"DB_CONNECTION": "mariadb"}))
+            write_results({optional})
+            self.assertEqual((3, 1), runner.verify(discovery, report, files, allowed))
+            # Aggregate exit success is not sufficient for a wholly skipped file,
+            # a required skipped case within a partly completed file, or missing results.
+            for skipped, missing, duplicate in (
+                ({required, dataset, optional}, (), ()),
+                ({another, optional}, (), ()),
+                ({optional}, (dataset,), ()),
+                ({optional}, (), (required,)),
+            ):
+                with self.subTest(skipped=skipped, missing=missing, duplicate=duplicate):
+                    write_results(skipped, missing=missing, duplicate=duplicate)
+                    with self.assertRaises(ValueError):
+                        runner.verify(discovery, report, files, allowed)
+            write_results({optional})
+            with self.assertRaises(ValueError):
+                runner.verify(discovery, report, files + ["tests/Absent.php"], allowed)
+
 
 
 if __name__ == "__main__":

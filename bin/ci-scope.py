@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+CONFIG_SOURCE_CONTRACT = runpy.run_path(str(ROOT / "bin/test-configuration-docs.py"))["source_contract"]
 DB_GROUPS = ("database-concurrency", "database-activity", "database-inventory", "database-access")
 LANES = (
     "analyse", "composer", "runtime_check", "ssh_fixture", "ssh_job",
@@ -151,9 +153,31 @@ def contract_signature(path: str, text: str) -> tuple:
             return counts, ("invalid-order",)
         inventory = after.split(end, 1)[0]
         return counts, tuple(sorted(re.findall(r"(?m)^\|\s*`([A-Z][A-Z0-9_]*)`\s*\|", inventory)))
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r"^\s*//[^\n]*(?:\n|$)", "", text, flags=re.MULTILINE)
-    return tuple(sorted(set(re.findall(r"""\benv\s*\(\s*['"]([A-Z][A-Z0-9_]*)['"]""", text))))
+    return CONFIG_SOURCE_CONTRACT(path, text)
+
+
+
+APPLICATION_TEST_STEP = "Run and verify selected application tests"
+DATABASE_TEST_STEP = "Run and verify selected MariaDB group cases"
+LEGACY_APPLICATION_TEST_STEP = "Run selected application tests once"
+LEGACY_DATABASE_TEST_STEP = "Run exactly selected MariaDB group cases"
+PHPUNIT_RUNNER = "tests/Support/run-ci-phpunit.py"
+
+
+def application_step_only(old: str | None, new: str | None) -> bool:
+    if old is None or new is None or old == new:
+        return False
+    # An isolated leaf job's test command can change without changing the
+    # plan or other jobs. Accept only one well-bounded step replacement;
+    # ambiguous YAML, job/triggers/other-step edits use the existing full route.
+    names = "|".join(map(re.escape, (APPLICATION_TEST_STEP, LEGACY_APPLICATION_TEST_STEP)))
+    pattern = re.compile(r"(?m)^      - name: (?:" + names +
+                         r")\n(?:[ \t]*\n| {8,}[^\n]*\n)*(?=^      - name: )")
+    def without_step(text):
+        result, count = pattern.subn("      - name: APPLICATION TEST STEP\n", text)
+        return result if count == 1 else None
+    before, after = without_step(old), without_step(new)
+    return before is not None and before == after
 
 
 def same_mode(base: str, head: str, path: str) -> bool:
@@ -358,7 +382,7 @@ def required_job_steps(output: dict) -> dict[str, set[str]]:
             "composer": "Validate Composer metadata and audit changed dependencies",
             "lint": "Check affected PHP style",
             "analyse": "Run static analysis for changed application contracts",
-            "tests": "Run selected application tests once",
+            "tests": APPLICATION_TEST_STEP,
             "runtime_check": "Generate ephemeral keys and validate runtime requirements",
         }.items() if output[key]}
         required["quality"] = steps
@@ -387,7 +411,7 @@ def required_job_steps(output: dict) -> dict[str, set[str]]:
         }
     if output["database"]:
         required["database / database-concurrency"] = {
-            "Validate MariaDB migration path", "Run exactly selected MariaDB group cases"}
+            "Validate MariaDB migration path", DATABASE_TEST_STEP}
     if output["browser"]:
         required["admin-browser / actual-chromium"] = {
             "Verify real Chromium Admin experience, authorization and CSP restrictions"}
@@ -399,16 +423,39 @@ def required_job_steps(output: dict) -> dict[str, set[str]]:
     return required
 
 
-def successful_jobs(jobs: list[dict], output: dict) -> bool:
+def successful_jobs(jobs: list[dict], output: dict, *, allow_legacy=False) -> bool:
     by_name = {job["name"]: job for job in jobs}
     for name, steps in required_job_steps(output).items():
         job = by_name.get(name, {})
         if job.get("conclusion") != "success":
             return False
         passed = {step["name"] for step in job.get("steps", []) if step.get("conclusion") == "success"}
+        if allow_legacy:
+            # Legacy names prove only that the invocation completed; never
+            # let that claim test-file/group credit (see credited_units).
+            if LEGACY_APPLICATION_TEST_STEP in passed:
+                passed.add(APPLICATION_TEST_STEP)
+            if LEGACY_DATABASE_TEST_STEP in passed:
+                passed.add(DATABASE_TEST_STEP)
         if not steps <= passed:
             return False
     return True
+
+
+def credited_units(jobs: list[dict], executed: dict) -> dict:
+    verified = {job["name"]: {step["name"] for step in job.get("steps", [])
+                              if step.get("conclusion") == "success"}
+                for job in jobs if job.get("conclusion") == "success"}
+    credit = executed.copy()
+    if APPLICATION_TEST_STEP not in verified.get("quality", set()):
+        credit["tests"] = []
+        credit["ssh_fixture"] = False
+        credit["php"] = bool(credit["lint"] or any(credit[key] for key in
+                                                 ("analyse", "composer", "runtime_check")))
+    if DATABASE_TEST_STEP not in verified.get("database / database-concurrency", set()):
+        credit["database_plan"] = {}
+        credit["database"] = ""
+    return credit
 
 
 def load_proof(repository: str, run_id: int, name: str) -> dict:
@@ -487,9 +534,9 @@ def direct_receipt(artifact: dict, name: str, base: str, base_fingerprint: str,
     if not ancestor(base, sha) or validation_fingerprint(sha) != proof.get("candidate"):
         return None
     jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-    if jobs.get("total_count", 0) != len(jobs["jobs"]) or not successful_jobs(jobs["jobs"], executed):
+    if jobs.get("total_count", 0) != len(jobs["jobs"]) or not successful_jobs(jobs["jobs"], executed, allow_legacy=True):
         return None
-    return run_id, sha, proof["candidate"], executed
+    return run_id, sha, proof["candidate"], credited_units(jobs["jobs"], executed)
 
 
 def remove_proven(requested: dict, executed: dict, affected: dict, *, exact_package=False) -> dict:
@@ -661,6 +708,10 @@ class Plan:
         self.select(*patterns)
         self.flags.add("analyse")
 
+    def phpunit_execution(self):
+        self.select("tests/Unit/*", "tests/Feature/*")
+        self.tests.discard(SYSTEMD_TEST)
+
     def broad(self):
         self.app("tests/Unit/*", "tests/Feature/*")
         self.database.update(DB_GROUPS)
@@ -732,6 +783,9 @@ class Plan:
         if matches(path, "app/Infrastructure/Mcp/OutboundMcp*.php",
                    "app/Infrastructure/Mcp/RequestOnlyMcpClient.php",
                    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php",
+                   "app/Infrastructure/OAuth/GatewayBridgeClientIdentity.php",
+                   "app/Application/Targets/WpAiBridgeTargetConnectionService.php",
+                   "config/bridge.php",
                    "app/Application/Targets/TargetOperationGate.php",
                    "app/Application/Access/AccessControl.php",
                    "app/Application/Access/UserAccessManager.php", "app/Application/Access/TargetGroupManager.php",
@@ -742,6 +796,10 @@ class Plan:
                    "app/Providers/AppServiceProvider.php", "routes/*",
                    "composer.json", "composer.lock", "bootstrap/*", "database/*"):
             self.flags.add("installed")
+        if matches(path, "composer.json", "composer.lock", "bootstrap/*", "artisan",
+                   "config/cache.php", "config/app.php", "app/Providers/AppServiceProvider.php",
+                   "app/Infrastructure/OAuth/OAuthClientMetadataUnavailable.php"):
+            self.flags.add("upstream")
         if path == ".gitattributes":
             # Archive/export behavior is package-owned, not a docs edit.
             self.flags.add("package")
@@ -757,6 +815,9 @@ class Plan:
         if path == "RELEASE_NOTES.md":
             if contract_changed:
                 self.flags.add("release_metadata")
+                if previous is None or new_source is None or (
+                        contract_signature(path, previous)[0] != contract_signature(path, new_source)[0]):
+                    self.flags.add("package")
             return
         if path == "docs/CONFIGURATION.md":
             if contract_changed:
@@ -765,7 +826,14 @@ class Plan:
         if matches(path, "*.md", ".gitignore", ".editorconfig", "achworks.yaml", "docs/*.png", "docs/*.svg", "docs/*.jpg", "docs/*.webp"):
             return
         if path == ".github/workflows/ci.yml":
-            self.full()
+            if status == "M" and application_step_only(previous, new_source):
+                self.phpunit_execution()
+            else:
+                self.full()
+        elif path == PHPUNIT_RUNNER:
+            self.phpunit_execution()
+            self.database.update(DB_GROUPS)
+            self.flags.add("scope_test")
         elif matches(path, "bin/ci-scope.py", "tests/Support/test-ci-scope.py"):
             # Mapping changes qualify the selector, not the product whose
             # executable inputs are unchanged. Workflow wiring changes and
@@ -780,7 +848,7 @@ class Plan:
                      "bin/render-github-release-notes.sh", "bin/test-github-release-notes.sh"):
             self.flags.add("release_metadata")
             if matches(path, "VERSION", "bin/released-baselines.txt", "bin/validate-version.sh",
-                       "bin/check-candidate-artifact-reuse.sh"):
+                       "bin/check-candidate-artifact-reuse.sh", "bin/test-released-baseline-parity.py"):
                 self.flags.add("package")
         elif matches(path, "LICENSE", "NOTICE", "bin/test_project_license.py"):
             self.flags.add("license")
@@ -797,13 +865,19 @@ class Plan:
             self.updater()
             if path == "bin/mcp-gateway-web-recovery.php":
                 self.flags.add("configuration")
+            if path == "bin/mcp-gateway-web-updater.php":
+                self.flags.add("release_metadata")
         elif matches(path, ".github/workflows/update-package.yml", "bin/build-*-package.sh",
                      "bin/verify-*-package.sh", "bin/prune-production-vendor.php",
                      "bin/update-managed-public-paths.txt", "bin/test-update-*",
                      "bin/test-v3-*", "tests/Support/populated-migration-fixture.php"):
             self.flags.add("package")
+            if path == ".github/workflows/update-package.yml":
+                self.flags.add("release_metadata")
         elif matches(path, "bin/test-configuration-docs.py", ".github/workflows/configuration-reference.yml"):
             self.flags.add("configuration")
+            if path == "bin/test-configuration-docs.py":
+                self.flags.add("scope_test")
         elif matches(path, ".github/workflows/documentation-contracts.yml"):
             # The removed prose-only test lane has no runtime property.
             self.flags.add("scope_test")
@@ -1171,13 +1245,16 @@ def compare_plan(files: set[str], base: str, head: str, paths=None, *, log=False
             copy_candidate = status == "M" and matches(path, "resources/views/admin/*", "resources/views/oauth/*")
             php_candidate = status == "M" and path.endswith(".php") and matches(
                 path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*", "tests/Unit/*", "tests/Feature/*")
+            workflow_candidate = status == "M" and path == ".github/workflows/ci.yml"
             previous = read_at(base, path) if (
-                check_contract or copy_candidate or php_candidate or
+                check_contract or copy_candidate or php_candidate or workflow_candidate or
                 (matches(path, "tests/*Test.php") and status != "A")) else None
-            new_source = read_at(head, path) if check_contract or copy_candidate or php_candidate else None
+            new_source = read_at(head, path) if check_contract or copy_candidate or php_candidate or workflow_candidate else None
             contract = (not check_contract or previous is None or new_source is None or
                         contract_signature(path, previous) != contract_signature(path, new_source))
-            if php_candidate and previous is not None and new_source is not None and php_nonfunctional_change(previous, new_source):
+            if (php_candidate and (not check_contract or not contract)
+                    and previous is not None and new_source is not None
+                    and php_nonfunctional_change(previous, new_source)):
                 if same_mode(base, head, path):
                     plan.nonfunctional_paths.add(path)
                     if log:

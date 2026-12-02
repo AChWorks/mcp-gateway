@@ -180,25 +180,13 @@ jobs:
       - name: Run static analysis for changed application contracts
         if: needs.plan.outputs.analyse == 'true'
         run: composer analyse
-      - name: Run selected application tests once
+      - name: Run and verify selected application tests
         if: needs.plan.outputs.tests != '[]'
         env:
           FILES: ${{ needs.plan.outputs.tests }}
         run: |
           php artisan config:clear --ansi
-          python3 - <<'PY'
-          import json, os, subprocess, xml.etree.ElementTree as ET
-          files = json.loads(os.environ["FILES"])
-          report = os.path.join(os.environ["RUNNER_TEMP"], "phpunit.xml")
-          subprocess.run(["php", "vendor/bin/phpunit", "--fail-on-empty-test-suite", "--log-junit", report, *files], check=True)
-          # The Batch real-SSH proof previously reran after the full suite.
-          # Require it to actually execute in this same invocation instead.
-          if "tests/Feature/Batch/TargetBatchOpenSshFixtureTest.php" in files:
-              assert os.environ.get("SSH_FIXTURE_ENABLED") == "1"
-              cases = [case for case in ET.parse(report).iter("testcase")
-                       if case.get("class", "").endswith("TargetBatchOpenSshFixtureTest")]
-              assert cases and not any(case.find("skipped") is not None for case in cases), "Real SSH Batch proof missing or skipped"
-          PY
+          python3 tests/Support/run-ci-phpunit.py application
       - name: Generate ephemeral keys and validate runtime requirements
         if: needs.plan.outputs.runtime_check == 'true'
         env:
