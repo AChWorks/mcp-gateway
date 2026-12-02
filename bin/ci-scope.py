@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -155,11 +156,51 @@ def contract_signature(path: str, text: str) -> tuple:
     return tuple(sorted(set(re.findall(r"""\benv\s*\(\s*['"]([A-Z][A-Z0-9_]*)['"]""", text))))
 
 
-def changed_contract(path: str, base: str, head: str) -> bool:
-    old, new = read_at(base, path), read_at(head, path)
-    if old is None or new is None:
-        return True
-    return contract_signature(path, old) != contract_signature(path, new)
+def same_mode(base: str, head: str, path: str) -> bool:
+    old = git("ls-tree", base, "--", path).split(b" ", 1)[0]
+    new = git("ls-tree", head, "--", path).split(b" ", 1)[0]
+    return old == new and old in (b"100644", b"100755")
+
+
+def php_nonfunctional_change(old: str, new: str) -> bool:
+    if old == new or not shutil.which("php"):
+        return False
+    # Retain docblocks, tool directives, inline HTML, string/heredoc contents,
+    # and line-sensitive magic constants. Parse source as data, never execute it.
+    lexer = r"""
+function signature(string $source): array {
+    $result = [];
+    foreach (token_get_all($source, TOKEN_PARSE) as $token) {
+        if (!is_array($token)) {
+            $result[] = $token;
+            continue;
+        }
+        [$kind, $text, $line] = $token;
+        if ($kind === T_HALT_COMPILER) throw new RuntimeException('Offset-sensitive source');
+        if ($kind === T_WHITESPACE) continue;
+        if ($kind === T_COMMENT &&
+            !preg_match('/@|phpstan|psalm|phpcs|pint|coverage|noinspection|formatter|coding.?standard|lint|noqa|license|copyright|spdx/i', $text)) {
+            continue;
+        }
+        $result[] = [$kind, $text, $kind === T_LINE ? $line : null];
+    }
+    return $result;
+}
+try {
+    [$old, $new] = json_decode(stream_get_contents(STDIN), true, 512, JSON_THROW_ON_ERROR);
+    echo signature($old) === signature($new) ? 'same' : 'different';
+} catch (Throwable) {
+    exit(2);
+}
+"""
+    try:
+        return subprocess.run(
+            ["php", "-r", lexer], input=json.dumps([old, new]), text=True,
+            capture_output=True, check=True, timeout=5,
+        ).stdout == "same"
+    except (OSError, subprocess.SubprocessError):
+        # Older PHP on a runner or invalid source: retain normal validation.
+        return False
 
 
 COPY_LINE = re.compile(
@@ -345,9 +386,13 @@ def required_job_steps(output: dict) -> dict[str, set[str]]:
             "Verify released-baseline backup integrity fail-safe",
         }
     if output["database"]:
-        required["database / database-concurrency"] = {"Run exactly selected MariaDB group cases"}
+        required["database / database-concurrency"] = {
+            "Validate MariaDB migration path", "Run exactly selected MariaDB group cases"}
     if output["browser"]:
-        required["admin-browser / actual-chromium"] = {"Verify real Chromium Admin experience, authorization and CSP restrictions"}
+        required["admin-browser / actual-chromium"] = {
+            "Verify real Chromium Admin experience, authorization and CSP restrictions"}
+        if any(not case.endswith("-race") for case in output["browser_cases"]):
+            required["admin-browser / actual-chromium"].add("Install isolated browser test dependencies")
     if output["installed"]:
         for adapter in ("0.6.1", "0.7.2"):
             required[f"installed-mixed / installed-mixed ({adapter}, 0)"] = {"Prove installed HTTPS OAuth, MCP and native SSH"}
@@ -373,93 +418,196 @@ def load_proof(repository: str, run_id: int, name: str) -> dict:
         return json.loads((Path(directory) / "ci-inputs.json").read_text())
 
 
-def successful_proof(name: str, base: str, head_fingerprint: str, repository: str, output: dict):
-    # Proof retrieval is an optimization, never a prerequisite for testing.
-    # Avoid spending the whole planning job on old/unavailable artifact lookups.
-    deadline = time.monotonic() + 45
-    artifacts = api(f"repos/{repository}/actions/artifacts?name={name}&per_page=100")["artifacts"]
-    for artifact in artifacts:
-        if time.monotonic() >= deadline:
-            break
-        if artifact.get("expired") or artifact.get("name") != name:
-            continue
-        run_id = (artifact.get("workflow_run") or {}).get("id")
-        if not isinstance(run_id, int):
-            continue
-        run = api(f"repos/{repository}/actions/runs/{run_id}")
-        if (run.get("path") != ".github/workflows/ci.yml" or
-                run.get("event") != "pull_request" or run.get("status") != "completed" or
-                run.get("conclusion") != "success" or
-                (run.get("head_repository") or {}).get("full_name") != repository):
-            continue
-        sha = run.get("head_sha", "")
-        attempt = run.get("run_attempt")
-        if not re.fullmatch(r"[0-9a-f]{40}", sha) or not isinstance(attempt, int):
-            continue
-        try:
-            proof = load_proof(repository, run_id, name)
-            if any(proof.get(key) != value for key, value in {
-                "schema": 2, "repository": repository, "run_id": run_id,
-                "attempt": attempt, "source": sha, "candidate": head_fingerprint,
-                "base": validation_fingerprint(base), "plan": plan_digest(output),
-            }.items()):
-                continue
-            recorded_base = proof.get("base_sha", "")
-            if not re.fullmatch(r"[0-9a-f]{40}", recorded_base):
-                continue
-            if validation_fingerprint(recorded_base) != proof["base"]:
-                continue
-            try:
-                git("cat-file", "-e", f"{sha}^{{commit}}")
-            except subprocess.CalledProcessError:
-                git("fetch", "--no-tags", "origin", sha)
-            if not ancestor(recorded_base, sha) or validation_fingerprint(sha) != head_fingerprint:
-                continue
-            jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-            if jobs.get("total_count", 0) == len(jobs["jobs"]) and successful_jobs(jobs["jobs"], output):
-                return run_id
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            continue
-    return None
+# All output fields belong to exactly one execution group. Reusable workflow
+# matrices stay atomic: a receipt for installed requires both adapter versions.
+PROOF_GROUPS = {
+    "metadata": ("configuration", "release_metadata", "license", "publication", "attribution_test", "scope_test"),
+    "quality": ("php", "tests", "lint", "analyse", "composer", "runtime_check", "ssh_fixture"),
+    "systemd": ("ssh_job", "relay"),
+    "database": ("database", "database_plan"),
+    "browser": ("browser", "browser_cases"),
+    "updater": ("updater", "updater_cases"),
+    **{flag: (flag,) for flag in ("reverse_host", "reverse_e2e", "bridge", "installed", "package", "upstream")},
+}
+
+
+def execution_groups(output: dict) -> dict:
+    return {group: {key: output[key] for key in fields}
+            for group, fields in PROOF_GROUPS.items()
+            if any(output[key] for key in fields)}
+
+
+def proof_identity(base: str) -> str:
+    # Same-base receipts can be discovered in a single artifact query, even
+    # after a squash merge or a different selected execution subset.
+    return f"ci-inputs-v3-{base}"
+
+
+def direct_receipt(artifact: dict, name: str, base: str, base_fingerprint: str,
+                   repository: str, empty: dict):
+    if artifact.get("expired") or artifact.get("name") != name:
+        return None
+    run_id = (artifact.get("workflow_run") or {}).get("id")
+    if not isinstance(run_id, int):
+        return None
+    run = api(f"repos/{repository}/actions/runs/{run_id}")
+    if (run.get("path") != ".github/workflows/ci.yml" or
+            run.get("event") != "pull_request" or run.get("status") != "completed" or
+            run.get("conclusion") != "success" or
+            (run.get("head_repository") or {}).get("full_name") != repository):
+        return None
+    sha, attempt = run.get("head_sha", ""), run.get("run_attempt")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not isinstance(attempt, int):
+        return None
+    proof = load_proof(repository, run_id, name)
+    if not isinstance(proof, dict):
+        return None
+    executed = proof.get("executed")
+    if (not isinstance(executed, dict) or executed.keys() != empty.keys()
+            or any(type(executed[key]) != type(empty[key]) for key in empty)
+            or not execution_groups(executed)
+            or executed["php"] != bool(executed["tests"] or executed["lint"] or
+                                      any(executed[key] for key in ("analyse", "composer", "runtime_check")))
+            or executed["browser"] != bool(executed["browser_cases"])
+            or executed["updater"] != bool(executed["updater_cases"])
+            or not executed["database_plan"].keys() <= set(DB_GROUPS)
+            or executed["database"] != " ".join(group for group in DB_GROUPS if group in executed["database_plan"])
+            or not set(executed["browser_cases"]) <= set(BROWSER_CASES)
+            or not set(executed["updater_cases"]) <= set(UPDATER_CASES)
+            or any(proof.get(key) != value for key, value in {
+                "schema": 3, "repository": repository, "run_id": run_id,
+                "attempt": attempt, "source": sha, "base_sha": base,
+                "base": base_fingerprint, "plan": plan_digest(executed),
+            }.items())):
+        return None
+    try:
+        git("cat-file", "-e", f"{sha}^{{commit}}")
+    except subprocess.CalledProcessError:
+        git("fetch", "--no-tags", "origin", sha)
+    if not ancestor(base, sha) or validation_fingerprint(sha) != proof.get("candidate"):
+        return None
+    jobs = api(f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    if jobs.get("total_count", 0) != len(jobs["jobs"]) or not successful_jobs(jobs["jobs"], executed):
+        return None
+    return run_id, sha, proof["candidate"], executed
+
+
+def remove_proven(requested: dict, executed: dict, affected: dict, *, exact_package=False) -> dict:
+    """Subtract only actual directly selected proof units.
+
+    PHP files, named browser cases, MariaDB groups and standalone guards are
+    already native selection units. No method-level cache, inferred success
+    from a skipped job, or recursive receipt. Changed shared inputs expand
+    affected through the same router.
+    """
+    remaining = requested.copy()
+    derived = {"ssh_fixture", "browser", "updater"}
+    for flag in LANES:
+        if flag not in derived and executed[flag] and not affected[flag]:
+            if flag != "package" or not exact_package:
+                remaining[flag] = False
+    for key in ("tests", "lint", "browser_cases", "updater_cases"):
+        proven = set(executed[key]) - set(affected[key])
+        if key == "tests" and not executed["ssh_fixture"]:
+            proven = {path for path in proven if not matches(path, *SSH_FIXTURE_TESTS)}
+        remaining[key] = [value for value in requested[key] if value not in proven]
+    database = {}
+    for group, files in requested["database_plan"].items():
+        prior = executed["database_plan"].get(group)
+        covered = prior is not None and (not prior or bool(files) and set(files) <= set(prior))
+        if group in affected["database_plan"] or not covered:
+            database[group] = files
+    remaining["database_plan"] = database
+    remaining["database"] = " ".join(database)
+    remaining["php"] = bool(remaining["tests"] or remaining["lint"] or
+                            any(remaining[key] for key in ("analyse", "composer", "runtime_check")))
+    remaining["ssh_fixture"] = any(matches(path, *SSH_FIXTURE_TESTS) for path in remaining["tests"])
+    remaining["browser"] = bool(remaining["browser_cases"])
+    remaining["updater"] = bool(remaining["updater_cases"])
+    return remaining
 
 
 def apply_evidence(plan, base: str, head: str, event: str, pr_head: str, repository: str):
-    """Reuse only complete, identical effective input and selection proof.
+    """Reuse directly executed, unchanged jobs against the same comparison base.
 
-    RC candidate artifact distribution and manual full qualification retain
-    their own exact identity. A reused run never publishes another marker.
+    A receipt contains only jobs actually selected in its own successful run.
+    Other independent receipts can cover other jobs; no recursive proof chain.
+    Every new exact tree delta is routed with the current ownership rules.
     """
     output = plan.output()
-    if event not in ("pull_request", "push") or not (
-        output["php"] or output["database"] or any(output[flag] for flag in LANES)
-    ):
-        return plan, ""
+    if event not in ("pull_request", "push") or not execution_groups(output):
+        return output, ""
+    empty = Plan(plan.files).output()
     try:
         base_fingerprint = validation_fingerprint(base)
         head_fingerprint = validation_fingerprint(head)
-        selection = plan_digest(output)
-        name = "ci-inputs-v2-" + hashlib.sha256(
-            (base_fingerprint + head_fingerprint + selection).encode()
-        ).hexdigest()
+        name = proof_identity(base)
         version = read_at(head, "VERSION") if output["package"] and event == "pull_request" else None
-        exact_candidate = event == "pull_request" and output["package"] and (
+        exact_package = event == "pull_request" and output["package"] and (
             version is None or "-rc." in version)
-        if not exact_candidate:
-            run = successful_proof(name, base, head_fingerprint, repository, output)
-            if run:
-                print(f"Reusing successful PR validation {repository}/actions/runs/{run} for identical inputs.")
-                return Plan(plan.files), ""
-        if (event == "pull_request" and pr_head and ancestor(base, pr_head) and
-                validation_fingerprint(pr_head) == head_fingerprint):
-            return plan, name
+        deadline = time.monotonic() + 45
+        artifacts = api(f"repos/{repository}/actions/artifacts?name={name}&per_page=100")["artifacts"]
+        for artifact in artifacts:
+            if time.monotonic() >= deadline or not execution_groups(output):
+                break
+            try:
+                if event == "pull_request":
+                    source = (artifact.get("workflow_run") or {}).get("head_sha")
+                    if isinstance(source, str) and re.fullmatch(r"[0-9a-f]{40}", source) and not ancestor(source, pr_head):
+                        # A different PR on the same base is not the current
+                        # PR's incremental proof. Exact squash reuse uses
+                        # the separate push comparison below.
+                        continue
+                receipt = direct_receipt(artifact, name, base, base_fingerprint, repository, empty)
+                if receipt is None:
+                    continue
+                run_id, sha, fingerprint, executed = receipt
+                if fingerprint == head_fingerprint:
+                    affected = empty
+                else:
+                    # PRs reuse only their own ancestral source. A main squash
+                    # has a different SHA; exact same-base tree comparison is
+                    # required instead of assuming ancestry means equivalence.
+                    if event == "pull_request" and not ancestor(sha, pr_head):
+                        continue
+                    paths = changed_paths(sha, head)
+                    delta = compare_plan(plan.files, sha, head, paths)
+                    affected = delta.output()
+                    # Stable package proof covers package/upgrade behavior;
+                    # actual shipped functional changes invalidate it.
+                    # Pure nonfunctional edits do not requalify that behavior.
+                    if any(matches(path, "app/*", "config/*", "public/*", "resources/*",
+                                   "bootstrap/*", "database/*", "routes/*", "artisan",
+                                   ".env.example", "composer.*", "VERSION", "LICENSE", "NOTICE",
+                                   "bin/managed-reverse-*", "bin/mcp-gateway-web-*")
+                           and path not in delta.nonfunctional_paths for _, path in paths):
+                        affected["package"] = True
+                    if affected["composer"]:
+                        # A changed dependency can alter Pint itself, even if
+                        # the selected PHP source files are byte-identical.
+                        affected["lint"] = output["lint"]
+                remaining = remove_proven(output, executed, affected, exact_package=exact_package)
+                if remaining != output:
+                    still_needed = execution_groups(remaining)
+                    changed = [group for group, selection in execution_groups(output).items()
+                               if still_needed.get(group) != selection]
+                    print(f"Reusing {', '.join(changed)} (unchanged selected units): "
+                          f"direct successful validation {repository}/actions/runs/{run_id}.")
+                    output = remaining
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                continue
+        if (execution_groups(output) and event == "pull_request" and pr_head
+                and ancestor(base, pr_head) and validation_fingerprint(pr_head) == head_fingerprint):
+            return output, name
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         print(f"::notice::Prior proof unavailable; executing affected validation ({error}).")
-    return plan, ""
+    return output, ""
 
 
 class Plan:
     def __init__(self, files: set[str]):
         self.files = files
+        self.nonfunctional_paths = set()
         self.tests = set()
         self.lint = set()
         self.database = set()  # groups requiring the entire group
@@ -559,11 +707,16 @@ class Plan:
                 if references_copy((ROOT / f).read_text(encoding="utf-8"), changes):
                     case = Path(f).stem
                     browser.update((case,) if case in BROWSER_CASES else BROWSER_CASES)
+            elif matches(f, "bin/test-*.sh", "bin/test-*.php", "bin/verify-*.sh"):
+                if (ROOT / f).is_file() and references_copy((ROOT / f).read_text(encoding="utf-8"), changes):
+                    self.flags.add("package")
+                    return False
             elif matches(f, "tests/Support/*.py", "tests/Support/*browser*.php",
                          "tests/Support/installed-mixed/*", "tests/Contract/*") and f != "tests/Support/test-ci-scope.py":
                 if (ROOT / f).is_file() and references_copy((ROOT / f).read_text(encoding="utf-8"), changes):
                     return False
         self.tests.update(tests)
+        self.nonfunctional_paths.add(path)
         if browser:
             self.browser(*browser)
         print(f"Copy-only change: {path}; selected existing text consumers only.")
@@ -1013,13 +1166,25 @@ def compare_plan(files: set[str], base: str, head: str, paths=None, *, log=False
         if paths is None:
             paths = changed_paths(base, head)
         for status, path in paths:
-            contract = changed_contract(path, base, head) if (
-                path in ("RELEASE_NOTES.md", "docs/CONFIGURATION.md") or
-                matches(path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*")) else True
+            check_contract = path in ("RELEASE_NOTES.md", "docs/CONFIGURATION.md") or matches(
+                path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*")
             copy_candidate = status == "M" and matches(path, "resources/views/admin/*", "resources/views/oauth/*")
+            php_candidate = status == "M" and path.endswith(".php") and matches(
+                path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*", "tests/Unit/*", "tests/Feature/*")
             previous = read_at(base, path) if (
-                copy_candidate or (matches(path, "tests/*Test.php") and status != "A")) else None
-            new_source = read_at(head, path) if copy_candidate else None
+                check_contract or copy_candidate or php_candidate or
+                (matches(path, "tests/*Test.php") and status != "A")) else None
+            new_source = read_at(head, path) if check_contract or copy_candidate or php_candidate else None
+            contract = (not check_contract or previous is None or new_source is None or
+                        contract_signature(path, previous) != contract_signature(path, new_source))
+            if php_candidate and previous is not None and new_source is not None and php_nonfunctional_change(previous, new_source):
+                if same_mode(base, head, path):
+                    plan.nonfunctional_paths.add(path)
+                    if log:
+                        print(f"Nonfunctional PHP comment/whitespace change: {path}")
+                    continue
+            if copy_candidate and not same_mode(base, head, path):
+                new_source = None
             plan.add(path, contract_changed=contract, status=status, previous=previous, new_source=new_source)
         if log:
             print("Compared paths:", json.dumps(paths))
@@ -1040,7 +1205,6 @@ def main():
     parser.add_argument("--proof-file", type=Path)
     args = parser.parse_args()
     files = current_files()
-    plan = Plan(files)
     if git("rev-parse", args.head).strip() != git("rev-parse", "HEAD").strip():
         raise SystemExit("Check out the requested candidate before selecting its tests")
     if args.reuse_event == "pull_request":
@@ -1052,23 +1216,24 @@ def main():
         except (OSError, ValueError, subprocess.SubprocessError):
             args.full = True
     if args.full:
+        plan = Plan(files)
         plan.full()
     else:
         plan = compare_plan(files, args.base, args.head, log=True)
     proof_name = ""
-    if args.reuse_event and not args.full and os.environ.get("GITHUB_REPOSITORY"):
-        plan, proof_name = apply_evidence(plan, args.base, args.head, args.reuse_event, args.pr_head,
-                                          os.environ["GITHUB_REPOSITORY"])
     output = plan.output()
+    if args.reuse_event and not args.full and os.environ.get("GITHUB_REPOSITORY"):
+        output, proof_name = apply_evidence(plan, args.base, args.head, args.reuse_event, args.pr_head,
+                                            os.environ["GITHUB_REPOSITORY"])
     if proof_name and args.proof_file:
         args.proof_file.write_text(json.dumps({
-            "schema": 2, "repository": os.environ["GITHUB_REPOSITORY"],
+            "schema": 3, "repository": os.environ["GITHUB_REPOSITORY"],
             "run_id": int(os.environ["GITHUB_RUN_ID"]),
             "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
             "base_sha": args.base, "source": args.pr_head,
             "base": validation_fingerprint(args.base),
             "candidate": validation_fingerprint(args.head),
-            "plan": plan_digest(output),
+            "plan": plan_digest(output), "executed": output,
         }, sort_keys=True) + "\n")
     output["proof_name"] = proof_name
     print(json.dumps(output, indent=2))

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression coverage for affected CI routing; no product installation needed."""
 import importlib.util
+import json
 import os
 import subprocess
 import tempfile
@@ -178,42 +179,76 @@ class RoutingTest(unittest.TestCase):
             self.assertNotEqual(original, scope.validation_fingerprint("config"))
 
     def test_previous_success_reused_only_with_verified_source_and_attempt(self):
-        name = "ci-inputs-example"
         repo = "AChWorks/mcp-gateway"
         sha, base = "a" * 40, "b" * 40
+        name = scope.proof_identity(base)
         output = self.plan("tests/Unit/Support/OperationTimingTest.php")
+        empty = scope.Plan(self.files).output()
         artifact = {"name": name, "expired": False, "workflow_run": {"id": 123}}
         run = {"path": ".github/workflows/ci.yml", "event": "pull_request",
                "status": "completed", "conclusion": "success", "head_sha": sha,
                "head_repository": {"full_name": repo}, "run_attempt": 2}
-        proof = {"schema": 2, "repository": repo, "run_id": 123, "attempt": 2,
+        proof = {"schema": 3, "repository": repo, "run_id": 123, "attempt": 2,
                  "base_sha": base, "source": sha, "candidate": "wanted",
-                 "base": "wanted", "plan": scope.plan_digest(output)}
+                 "base": "wanted", "plan": scope.plan_digest(output), "executed": output}
         jobs = [{"name": job, "conclusion": "success",
                  "steps": [{"name": step, "conclusion": "success"} for step in steps]}
                 for job, steps in scope.required_job_steps(output).items()]
         cases = (
-            ({}, {}, jobs, 123),
-            ({"conclusion": "failure"}, {}, jobs, None),
-            ({"status": "in_progress"}, {}, jobs, None),
-            ({"path": ".github/workflows/other.yml"}, {}, jobs, None),
-            ({"event": "push"}, {}, jobs, None),
-            ({}, {"attempt": 1}, jobs, None),
-            ({}, {"plan": "unrelated"}, jobs, None),
-            ({}, {"source": "c" * 40}, jobs, None),
-            ({}, {}, jobs[:-1], None),
-            ({}, {}, [jobs[0], jobs[1] | {"steps": []}], None),
-            ({}, {}, [jobs[0], jobs[1] | {"conclusion": "skipped"}], None),
+            ({}, {}, jobs, True),
+            ({"conclusion": "failure"}, {}, jobs, False),
+            ({"status": "in_progress"}, {}, jobs, False),
+            ({"path": ".github/workflows/other.yml"}, {}, jobs, False),
+            ({"event": "push"}, {}, jobs, False),
+            ({"head_repository": {"full_name": "other/fork"}}, {}, jobs, False),
+            ({}, {"attempt": 1}, jobs, False),
+            ({}, {"plan": "unrelated"}, jobs, False),
+            ({}, {"source": "c" * 40}, jobs, False),
+            ({}, {"base_sha": "c" * 40}, jobs, False),
+            ({}, {"candidate": "unrelated"}, jobs, False),
+            ({}, {"executed": empty}, jobs, False),
+            ({}, {}, jobs[:-1], False),
+            ({}, {}, [jobs[0], jobs[1] | {"steps": []}], False),
+            ({}, {}, [jobs[0], jobs[1] | {"conclusion": "skipped"}], False),
         )
-        for changes, proof_changes, actual_jobs, expected in cases:
+        for changes, proof_changes, actual_jobs, accepted in cases:
             with self.subTest(changes=changes, proof=proof_changes, jobs=actual_jobs):
-                with patch.object(scope, "api", side_effect=({"artifacts": [artifact]}, run | changes,
+                with patch.object(scope, "api", side_effect=(run | changes,
                                                            {"total_count": len(actual_jobs), "jobs": actual_jobs})), \
                      patch.object(scope, "load_proof", return_value=proof | proof_changes), \
                      patch.object(scope, "git", return_value=b""), \
                      patch.object(scope, "ancestor", return_value=True), \
                      patch.object(scope, "validation_fingerprint", return_value="wanted"):
-                    self.assertEqual(expected, scope.successful_proof(name, base, "wanted", repo, output))
+                    receipt = scope.direct_receipt(artifact, name, base, "wanted", repo, empty)
+                    self.assertEqual((123, sha, "wanted", output) if accepted else None, receipt)
+
+    def test_receipt_round_trip_preserves_database_order_and_all_selected_steps(self):
+        repo = "AChWorks/mcp-gateway"
+        base, head = "a" * 40, "b" * 40
+        name = scope.proof_identity(base)
+        plan = scope.Plan(self.files)
+        plan.full()
+        output = plan.output()
+        proof = {"schema": 3, "repository": repo, "run_id": 123, "attempt": 1,
+                 "base_sha": base, "source": head, "candidate": "source-fingerprint",
+                 "base": "base-fingerprint", "plan": scope.plan_digest(output), "executed": output}
+        # Actual upload uses sort_keys=True, including nested DB plan keys.
+        proof = json.loads(json.dumps(proof, sort_keys=True))
+        run = {"path": ".github/workflows/ci.yml", "event": "pull_request",
+               "status": "completed", "conclusion": "success", "head_sha": head,
+               "head_repository": {"full_name": repo}, "run_attempt": 1}
+        jobs = [{"name": job, "conclusion": "success",
+                 "steps": [{"name": step, "conclusion": "success"} for step in steps]}
+                for job, steps in scope.required_job_steps(output).items()]
+        artifact = {"name": name, "workflow_run": {"id": 123}, "expired": False}
+        for count, expected in ((len(jobs), True), (len(jobs)+1, False)):
+            with patch.object(scope, "api", side_effect=(run, {"total_count": count, "jobs": jobs})), \
+                 patch.object(scope, "load_proof", return_value=proof), \
+                 patch.object(scope, "git", return_value=b""), \
+                 patch.object(scope, "ancestor", return_value=True), \
+                 patch.object(scope, "validation_fingerprint", return_value="source-fingerprint"):
+                result = scope.direct_receipt(artifact, name, base, "base-fingerprint", repo, scope.Plan(self.files).output())
+                self.assertEqual(expected, result is not None)
 
     def test_proof_requires_every_installed_matrix_entry(self):
         output = self.plan("app/Infrastructure/Mcp/OutboundMcpTransport.php", contract_changed=False)
@@ -228,14 +263,15 @@ class RoutingTest(unittest.TestCase):
         plan = scope.Plan(self.files)
         plan.add("tests/Unit/Support/OperationTimingTest.php")
         with patch.object(scope, "validation_fingerprint", return_value="f" * 64), \
-             patch.object(scope, "successful_proof", return_value=123):
-            p, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
-            self.assertFalse(p.output()["php"])
+             patch.object(scope, "api", return_value={"artifacts": [{}]}), \
+             patch.object(scope, "direct_receipt", return_value=(123, "prior", "f" * 64, plan.output())):
+            output, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
+            self.assertFalse(output["php"])
             self.assertEqual("", marker)
         with patch.object(scope, "validation_fingerprint", return_value="f" * 64), \
-             patch.object(scope, "successful_proof", side_effect=OSError("unavailable")):
-            p, marker = scope.apply_evidence(plan, "base", "head", "push", "", "repo")
-            self.assertTrue(p.output()["php"])
+             patch.object(scope, "api", side_effect=OSError("unavailable")):
+            output, marker = scope.apply_evidence(plan, "base", "head", "push", "", "repo")
+            self.assertTrue(output["php"])
             self.assertEqual("", marker)
 
     def test_package_pr_requires_exact_head_even_with_prior_proof(self):
@@ -243,22 +279,97 @@ class RoutingTest(unittest.TestCase):
         plan.add("VERSION")
         with patch.object(scope, "validation_fingerprint", return_value="f" * 64), \
              patch.object(scope, "read_at", return_value="3.3.1-rc.1"), \
-             patch.object(scope, "successful_proof", return_value=123) as proof, \
+             patch.object(scope, "api", return_value={"artifacts": [{}]}), \
+             patch.object(scope, "direct_receipt", return_value=(123, "prior", "f" * 64, plan.output())), \
              patch.object(scope, "ancestor", return_value=True):
-            p, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
-            self.assertTrue(p.output()["package"])
+            output, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
+            self.assertTrue(output["package"])
+            self.assertFalse(output["release_metadata"])
             self.assertTrue(marker)
-            proof.assert_not_called()
 
     def test_stable_package_can_reuse_identical_successful_inputs(self):
         plan = scope.Plan(self.files)
         plan.add("VERSION")
         with patch.object(scope, "validation_fingerprint", return_value="f" * 64), \
              patch.object(scope, "read_at", return_value="3.3.1"), \
-             patch.object(scope, "successful_proof", return_value=123):
-            p, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
-            self.assertFalse(p.output()["package"])
+             patch.object(scope, "api", return_value={"artifacts": [{}]}), \
+             patch.object(scope, "direct_receipt", return_value=(123, "prior", "f" * 64, plan.output())):
+            output, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
+            self.assertFalse(output["package"])
             self.assertEqual("", marker)
+
+    def test_all_execution_fields_have_a_single_receipt_owner(self):
+        fields = [field for group in scope.PROOF_GROUPS.values() for field in group]
+        self.assertEqual(set(fields), set(scope.Plan(self.files).output()))
+        self.assertEqual(len(fields), len(set(fields)))
+
+    def test_reuse_only_direct_unchanged_selected_units(self):
+        plan = scope.Plan(self.files)
+        plan.full()
+        requested = plan.output()
+        empty = scope.Plan(self.files).output()
+        changed = self.plan("tests/Browser/admin-target-ux.cjs")
+        remaining = scope.remove_proven(requested, requested, changed)
+        self.assertEqual({"browser"}, set(scope.execution_groups(remaining)))
+        self.assertEqual(["admin-target-ux"], remaining["browser_cases"])
+        selected = self.plan("tests/Unit/Support/OperationTimingTest.php")
+        remaining = scope.remove_proven(requested, requested, selected)
+        self.assertEqual(["tests/Unit/Support/OperationTimingTest.php"], remaining["tests"])
+        self.assertEqual(remaining["tests"], remaining["lint"])
+        self.assertFalse(remaining["ssh_fixture"])
+        self.assertFalse(remaining["analyse"])
+        altered = requested | {"tests": requested["tests"][:-1]}
+        remaining = scope.remove_proven(requested, altered, empty)
+        self.assertEqual(requested["tests"][-1:], remaining["tests"])
+        self.assertTrue(remaining["php"])
+        self.assertTrue(scope.remove_proven(requested, requested, empty, exact_package=True)["package"])
+        self.assertEqual(requested, scope.remove_proven(requested, empty, empty))
+        self.assertEqual(empty, scope.remove_proven(requested, requested, empty))
+        # An absent native SSH fixture is not evidence for SSH-dependent cases.
+        remaining = scope.remove_proven(requested, requested | {"ssh_fixture": False}, empty)
+        self.assertTrue(remaining["ssh_fixture"])
+        self.assertTrue(all(scope.matches(path, *scope.SSH_FIXTURE_TESTS) for path in remaining["tests"]))
+
+    def test_reuse_database_group_coverage_and_changed_group(self):
+        requested = self.plan("tests/Feature/Admin/AdminLoginCollationMariaDbTest.php")
+        prior = requested | {"database_plan": {"database-concurrency": []}}
+        empty = scope.Plan(self.files).output()
+        self.assertEqual({}, scope.remove_proven(requested, prior, empty)["database_plan"])
+        self.assertEqual(requested["database_plan"], scope.remove_proven(requested, prior, requested)["database_plan"])
+
+    def test_reuses_independent_receipts_without_chaining_skipped_jobs(self):
+        plan = scope.Plan(self.files)
+        plan.add("tests/Unit/Support/OperationTimingTest.php")
+        plan.add("tests/Browser/admin-target-ux.cjs")
+        requested = plan.output()
+        first = self.plan("tests/Unit/Support/OperationTimingTest.php")
+        second = self.plan("tests/Browser/admin-target-ux.cjs")
+        # A direct receipt for quality, and an independently executed browser
+        # receipt from another ancestor; neither claims the other job.
+        with patch.object(scope, "validation_fingerprint", side_effect=["base", "new", "new"]), \
+             patch.object(scope, "api", return_value={"artifacts": [{}, {}]}), \
+             patch.object(scope, "direct_receipt", side_effect=[(1, "prior", "old", first), (2, "prior2", "new", second)]), \
+             patch.object(scope, "ancestor", return_value=True), \
+             patch.object(scope, "changed_paths", return_value=[("M", "tests/Browser/admin-target-ux.cjs")]):
+            output, marker = scope.apply_evidence(plan, "base", "head", "pull_request", "pr", "repo")
+            self.assertEqual(set(), set(scope.execution_groups(output)))
+            self.assertEqual("", marker)
+        self.assertEqual({"quality", "browser"}, set(scope.execution_groups(requested)))
+
+    def test_nonfunctional_php_comments_do_not_hide_directives_or_code(self):
+        import shutil
+        if not shutil.which("php"):
+            self.skipTest("Native PHP lexer unavailable; normal validation fallback")
+        original = "<?php\n// Explain this value.\nfunction value(): int { return 1; }\n"
+        self.assertTrue(scope.php_nonfunctional_change(original, original.replace("Explain this", "Describe the")))
+        self.assertFalse(scope.php_nonfunctional_change(original, original.replace("return 1", "return 2")))
+        self.assertFalse(scope.php_nonfunctional_change(original, original.replace("// Explain this value.", "// @phpstan-ignore-next-line")))
+        self.assertFalse(scope.php_nonfunctional_change(original, original.replace("// Explain this value.", "/** Explain this value. */")))
+        self.assertFalse(scope.php_nonfunctional_change(original, original.replace("return 1;", "return 1")))
+        self.assertFalse(scope.php_nonfunctional_change("<?php return __LINE__;","<?php\n// comment\nreturn __LINE__;"))
+        self.assertFalse(scope.php_nonfunctional_change("<?php return 'a // b';","<?php return 'a // c';"))
+        with patch.object(scope.shutil, "which", return_value=None):
+            self.assertFalse(scope.php_nonfunctional_change(original, original.replace("Explain", "Describe")))
 
     def test_installed_matrix_has_real_contract_owners(self):
         p = self.plan("app/Infrastructure/Mcp/OutboundMcpTransport.php", contract_changed=False)
@@ -328,33 +439,35 @@ class RoutingTest(unittest.TestCase):
         self.assertFalse(p["ssh_job"])
         self.assertFalse(p["installed"])
 
-    def test_real_unreferenced_copy_does_not_select_product_tests(self):
-        path = "resources/views/admin/targets/index.blade.php"
-        source = (ROOT / path).read_text()
-        updated = source.replace("__('Filter')", "__('Apply filters')", 1)
-        self.assertNotEqual(source, updated)
-        p = self.plan(path, previous=source, new_source=updated, contract_changed=False)
-        self.assertFalse(any(p[flag] for flag in scope.LANES))
-        self.assertFalse(p["php"])
-        self.assertFalse(p["database"])
-        path = "resources/views/admin/users/edit.blade.php"
-        source = (ROOT / path).read_text()
-        updated = source.replace("__('New password')", "__('New account password')", 1)
-        self.assertNotEqual(source, updated)
-        p = self.plan(path, previous=source, new_source=updated, contract_changed=False)
-        self.assertFalse(any(p[flag] for flag in scope.LANES))
-        self.assertFalse(p["php"])
-
-    def test_copy_used_by_existing_tests_selects_only_consumers(self):
-        path = "resources/views/admin/targets/index.blade.php"
-        source = (ROOT / path).read_text()
-        updated = source.replace("__('Add Target')", "__('Create gateway target')", 1)
-        self.assertNotEqual(source, updated)
-        p = self.plan(path, previous=source, new_source=updated, contract_changed=False)
-        self.assertEqual(["tests/Feature/Admin/AdminUiPresentationTest.php"], p["tests"])
-        self.assertEqual(["admin-experience"], p["browser_cases"])
-        self.assertFalse(p["ssh_fixture"])
-        self.assertFalse(p["database"])
+    def test_unreferenced_and_referenced_copy_route_only_consumers(self):
+        path = "resources/views/admin/example.blade.php"
+        test = "tests/Feature/Admin/ExampleTest.php"
+        browser = "tests/Browser/admin-experience.cjs"
+        original = "<button type='submit'>{{ __('Synthetic action') }}</button>"
+        updated = original.replace("Synthetic action", "Edited action")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in ((path, original), (test, "<?php // no label assertion"),
+                                  (browser, "// no label selector")):
+                file = root / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content)
+            with patch.object(scope, "ROOT", root):
+                plan = scope.Plan({path, test, browser})
+                plan.add(path, previous=original, new_source=updated, contract_changed=False)
+                p = plan.output()
+                self.assertFalse(any(p[flag] for flag in scope.LANES))
+                self.assertFalse(p["php"])
+                self.assertEqual({path}, plan.nonfunctional_paths)
+                (root / test).write_text("<?php $this->assertSee('Synthetic action');")
+                (root / browser).write_text("page.getByRole('button', {name: 'Synthetic action'})")
+                plan = scope.Plan({path, test, browser})
+                plan.add(path, previous=original, new_source=updated, contract_changed=False)
+                p = plan.output()
+                self.assertEqual([test], p["tests"])
+                self.assertEqual(["admin-experience"], p["browser_cases"])
+                self.assertFalse(p["ssh_fixture"])
+                self.assertFalse(p["database"])
 
     def test_copy_classifier_does_not_hide_executable_changes(self):
         a = "<button type=\"submit\">{{ __('Filter') }}</button>"
@@ -461,6 +574,39 @@ class RoutingTest(unittest.TestCase):
         self.assertFalse(p["php"])
         self.assertFalse(any(p[flag] for flag in scope.LANES))
 
+    def test_exact_git_delta_classifies_comments_and_modes(self):
+        import shutil
+        if not shutil.which("php"):
+            self.skipTest("Native PHP lexer unavailable; normal validation fallback")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = "app/Support/OperationTiming.php"
+            file = root / path
+            file.parent.mkdir(parents=True)
+            source = "<?php\n// First comment.\nfunction duration(): int { return 1; }\n"
+            file.write_text(source)
+            (root / "README.md").write_text("First")
+            with patch.object(scope, "ROOT", root):
+                scope.git("init", "-q")
+                scope.git("config", "user.name", "Synthetic test")
+                scope.git("config", "user.email", "synthetic@example.invalid")
+                scope.git("add", ".")
+                scope.git("commit", "-qm", "base")
+                base = scope.git("rev-parse", "HEAD").decode().strip()
+                file.write_text(source.replace("First comment", "Improved explanation"))
+                (root / "README.md").write_text("Updated")
+                scope.git("add", ".")
+                scope.git("commit", "-qm", "comments and docs")
+                plan = scope.compare_plan(scope.current_files(), base, "HEAD")
+                self.assertEqual({}, scope.execution_groups(plan.output()))
+                self.assertEqual({path}, plan.nonfunctional_paths)
+                file.chmod(0o755)
+                scope.git("add", path)
+                scope.git("commit", "-qm", "changed mode")
+                plan = scope.compare_plan(scope.current_files(), base, "HEAD")
+                self.assertTrue(plan.output()["analyse"])
+                self.assertNotIn(path, plan.nonfunctional_paths)
+
     def test_machine_input_signatures(self):
         begin = "## Complete `.env.example` key reference\n"
         end = "\n## Operational cautions\n"
@@ -479,8 +625,7 @@ class RoutingTest(unittest.TestCase):
         )
         for path, old, new, expected in examples:
             with self.subTest(path=path, expected=expected):
-                with patch.object(scope, "read_at", side_effect=(old, new)):
-                    self.assertEqual(expected, scope.changed_contract(path, "base", "head"))
+                self.assertEqual(expected, scope.contract_signature(path, old) != scope.contract_signature(path, new))
 
 
 if __name__ == "__main__":
