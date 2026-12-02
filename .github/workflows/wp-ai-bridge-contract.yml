@@ -1,47 +1,7 @@
 name: WP AI Bridge Contract
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'tests/Contract/**'
-      - 'tests/Support/**'
-      - 'tests/Unit/Infrastructure/Http/**'
-      - 'bin/check-wp-ai-bridge-contract.sh'
-      - '.github/workflows/wp-ai-bridge-contract.yml'
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'tests/Contract/**'
-      - 'tests/Support/**'
-      - 'tests/Unit/Infrastructure/Http/**'
-      - 'bin/check-wp-ai-bridge-contract.sh'
-      - '.github/workflows/wp-ai-bridge-contract.yml'
+  workflow_call:
 
 permissions:
   contents: read

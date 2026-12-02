@@ -48,46 +48,56 @@ CONSUMER_PATTERN = re.compile(r"\benv\(\s*['\"]([A-Z][A-Z0-9_]*)['\"]")
 DOC_ROW_PATTERN = re.compile(r"^\|\s*`([A-Z][A-Z0-9_]*)`\s*\|", re.MULTILINE)
 
 
-def source_consumers() -> set[str]:
+def source_contract(path: str, source: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Machine-owned per-file inputs, shared with affected CI routing."""
     references: set[str] = set()
-    for folder in ("app", "config", "bootstrap", "routes", "database"):
-        for path in (ROOT / folder).rglob("*.php"):
-            source = path.read_text()
-            # Ignore *commented-out* stock example config, not executable
-            # Laravel env() expressions; support multiline PHP calls.
-            source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
-            source = re.sub(r"^\s*//[^\n]*(?:\n|$)", "", source, flags=re.MULTILINE)
-            references.update(CONSUMER_PATTERN.findall(source))
+    errors: list[str] = []
+    # Use the same consumer extraction and safety assertions for selection
+    # and the guard. Commented-out examples are not executable settings.
+    source = re.sub(r"/\*.*?\*/", "", source, flags=re.DOTALL)
+    source = re.sub(r"^\s*//[^\n]*(?:\n|$)", "", source, flags=re.MULTILINE)
+    references.update(CONSUMER_PATTERN.findall(source))
+    if path == "app/Support/SimpleWebInstaller.php":
+        try:
+            method = source.split("function buildEnvironment(", 1)[1]
+            values = method.split("$values = [", 1)[1].split("];", 1)[0]
+        except IndexError as error:
+            raise ValueError("Installer environment values no longer recognizable") from error
+        references.update(re.findall(r"['\"]([A-Z][A-Z0-9_]*)['\"]\s*=>", values))
+        for key, error in (
+            ("SSH_FILE_TRANSFER_ENABLED", "fresh web installer must explicitly enable SSH whole-file flag"),
+            ("SESSION_SECURE_COOKIE", "production web installer must force secure session cookie"),
+        ):
+            if not re.search(rf"'{key}'\s*=>\s*'true'", values):
+                errors.append(error)
+    elif path == "bin/mcp-gateway-web-recovery.php":
+        references.update(re.findall(r"\bgetenv\(\s*['\"]([A-Z][A-Z0-9_]*)['\"]", source))
+        fence = re.search(r"foreach\s*\(\s*\[(.*?)\]\s*as\s*\$name\s*\)", source, re.DOTALL)
+        if not fence:
+            raise ValueError("Recovery DB override identity fence is no longer recognizable")
+        references.update(re.findall(r"['\"]([A-Z][A-Z0-9_]*)['\"]", fence.group(1)))
+    elif path == "config/ssh.php":
+        if not re.search(r"env\('SSH_FILE_TRANSFER_ENABLED',\s*false\)", source):
+            errors.append("legacy absent-key SSH whole-file fallback must remain false")
+    return tuple(sorted(references)), tuple(errors)
 
-    # The installer writes these overriding settings from its approved
-    # literal values array; they remain first-party even if Laravel config
-    # stops directly referencing one of them in the future.
-    installer = (ROOT / "app/Support/SimpleWebInstaller.php").read_text()
-    method = installer.split("function buildEnvironment(", 1)[1]
-    values = method.split("$values = [", 1)[1].split("];", 1)[0]
-    references.update(re.findall(r"['\"]([A-Z][A-Z0-9_]*)['\"]\s*=>", values))
 
-    # The *installed* emergency recovery CLI also consumes process-level
-    # DB identity override names and a disposable-only test loopback knob.
-    # The rest of bin/ contains release/CI fixtures, not installed .env API.
-    recovery = (ROOT / "bin/mcp-gateway-web-recovery.php").read_text()
-    references.update(re.findall(r"\bgetenv\(\s*['\"]([A-Z][A-Z0-9_]*)['\"]", recovery))
-    fence = re.search(
-        r"foreach\s*\(\s*\[(.*?)\]\s*as\s*\$name\s*\)",
-        recovery,
-        re.DOTALL,
-    )
-    if not fence:
-        raise ValueError("Recovery DB override identity fence is no longer recognizable")
-    references.update(re.findall(r"['\"]([A-Z][A-Z0-9_]*)['\"]", fence.group(1)))
-    return references
+def source_consumers() -> tuple[set[str], list[str]]:
+    references: set[str] = set()
+    errors: list[str] = []
+    paths = [path for folder in ("app", "config", "bootstrap", "routes", "database")
+             for path in (ROOT / folder).rglob("*.php")]
+    paths.append(ROOT / "bin/mcp-gateway-web-recovery.php")
+    for path in paths:
+        keys, violations = source_contract(path.relative_to(ROOT).as_posix(), path.read_text())
+        references.update(keys)
+        errors.extend(violations)
+    return references, errors
 
 
 def main() -> int:
     example = EXAMPLE.read_text()
     reference = DOC.read_text()
-    readme = (ROOT / "README.md").read_text()
-    deployment = (ROOT / "docs/DEPLOYMENT.md").read_text()
     errors: list[str] = []
 
     keys = KEY_PATTERN.findall(example)
@@ -120,7 +130,8 @@ def main() -> int:
         errors.append("duplicate exclusions in unsupported config-key groups")
 
     try:
-        source = source_consumers()
+        source, source_errors = source_consumers()
+        errors.extend(source_errors)
     except (ValueError, IndexError) as e:
         errors.append(f"first-party environment-source scan unavailable: {e}")
         source = set()
@@ -133,11 +144,6 @@ def main() -> int:
         errors.append(f"unsupported scaffold key was advertised in template: {k}")
     for k in sorted(excluded - source):
         errors.append(f"stale explicit unsupported-key exception: {k}")
-
-    if "docs/CONFIGURATION.md" not in readme:
-        errors.append("README does not link canonical configuration guide")
-    if "(CONFIGURATION.md)" not in deployment:
-        errors.append("deployment does not link canonical configuration guide")
 
     # The template is safe for *local HTTP*, while fresh production installer
     # forces secure HTTPS cookies. Do not silently enable reverse proxy trust.
@@ -168,21 +174,10 @@ def main() -> int:
         "MYSQL_ATTR_SSL_CA",
         "MAIL_PASSWORD",
         "REDIS_PASSWORD",
-        "GATEWAY_TARGET_RESET_ACKNOWLEDGED",
-        "GATEWAY_TARGET_RESET_DATABASE_BACKUP_VERIFIED",
         "MCP_GATEWAY_RECOVERY_TEST_LOOPBACK",
     ):
         if key in active:
             errors.append(f"sensitive/rare key accidentally active: {key}")
-
-    installer = (ROOT / "app/Support/SimpleWebInstaller.php").read_text()
-    if not re.search(r"'SSH_FILE_TRANSFER_ENABLED'\s*=>\s*'true'", installer):
-        errors.append("fresh web installer must explicitly enable SSH whole-file flag")
-    if not re.search(r"'SESSION_SECURE_COOKIE'\s*=>\s*'true'", installer):
-        errors.append("production web installer must force secure session cookie")
-    ssh_config = (ROOT / "config/ssh.php").read_text()
-    if not re.search(r"env\('SSH_FILE_TRANSFER_ENABLED',\s*false\)", ssh_config):
-        errors.append("legacy absent-key SSH whole-file fallback must remain false")
 
     if errors:
         for error in errors:

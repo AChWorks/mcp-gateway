@@ -34,7 +34,9 @@ This index helps contributors and operators find the **appropriate maintained re
 | Owner-managed users, groups, Target access and bulk selection/review | [Admin access workflows](ADMIN-ACCESS-WORKFLOWS.md) |
 | Recover WordPress connection/revocation uncertainty | [Target disconnect recovery](TARGET-DISCONNECT-RECOVERY.md) |
 | Permission-authorized local removal of an unreachable Target | [Offline Target removal](OFFLINE-TARGET-REMOVAL.md) |
-| Historical **v1 Site→v2 Target** transition only (not usable for v3 clean installation) | [Legacy Target transition runbook](TARGET-TRANSITION-RUNBOOK.md) |
+
+
+Legacy v1→v2 migration procedures remain in the [immutable v2.7.3 documentation](https://github.com/AChWorks/mcp-gateway/blob/v2.7.3/docs/TARGET-TRANSITION-RUNBOOK.md). They do not apply to v3.
 
 ## Authority and maintenance
 

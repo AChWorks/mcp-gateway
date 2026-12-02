@@ -1,41 +1,11 @@
 name: MariaDB Concurrency
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'tests/**'
-      - '.github/workflows/database-concurrency.yml'
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'tests/**'
-      - '.github/workflows/database-concurrency.yml'
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -93,7 +63,7 @@ jobs:
           DB_PASSWORD: test-password
         run: php artisan migrate:fresh --force
 
-      - name: Run MariaDB OAuth and Target concurrency tests
+      - name: Run and verify selected MariaDB group cases
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
@@ -103,40 +73,5 @@ jobs:
           DB_DATABASE: mcp_gateway_test
           DB_USERNAME: mcp_gateway
           DB_PASSWORD: test-password
-        run: php artisan test --group=database-concurrency
-
-      - name: Run MariaDB Activity hot-path tests
-        env:
-          APP_ENV: testing
-          APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
-          DB_CONNECTION: mariadb
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: mcp_gateway_test
-          DB_USERNAME: mcp_gateway
-          DB_PASSWORD: test-password
-        run: php artisan test --group=database-activity
-
-      - name: Run MariaDB inventory query-plan tests
-        env:
-          APP_ENV: testing
-          APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
-          DB_CONNECTION: mariadb
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: mcp_gateway_test
-          DB_USERNAME: mcp_gateway
-          DB_PASSWORD: test-password
-        run: php artisan test --group=database-inventory
-
-      - name: Run MariaDB access-control tests
-        env:
-          APP_ENV: testing
-          APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
-          DB_CONNECTION: mariadb
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: mcp_gateway_test
-          DB_USERNAME: mcp_gateway
-          DB_PASSWORD: test-password
-        run: php artisan test --group=database-access
+          DB_TEST_PLAN: ${{ inputs.plan }}
+        run: python3 tests/Support/run-ci-phpunit.py database

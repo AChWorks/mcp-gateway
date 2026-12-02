@@ -22,6 +22,7 @@ use Tests\TestCase;
  * Relay disable. No sockets, real target or OS changes.
  */
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class ConnectionRelayConcurrencyTest extends TestCase
 {
     private ConnectionRelay $relay;

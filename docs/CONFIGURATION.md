@@ -321,8 +321,6 @@ The ordinary Gateway profile requires **no Redis, Memcached, external queue work
 
 | Key | Source default / optional example | Effect / operator note |
 | --- | --- | --- |
-| `GATEWAY_TARGET_RESET_ACKNOWLEDGED` | unset | **Danger: historical destructive Site-to-Target transition only.** Use the exact Owner-approved migration attestation in [Target transition](TARGET-TRANSITION-RUNBOOK.md), never during a normal upgrade. |
-| `GATEWAY_TARGET_RESET_DATABASE_BACKUP_VERIFIED` | unset | Separate operator attestation of an independently restorable DB backup for the same historical migration; flag does not create/verify a backup. Remove after use. |
 | `MCP_GATEWAY_RECOVERY_TEST_LOOPBACK` | unset | **Disposable APP_ENV=testing only:** guarded local loopback HTTP override in recovery CLI tests; never set on any installed operator/production host. |
 
 Unsupported framework scaffold entries (e.g. AWS/SQS/Beanstalkd/DynamoDB/Postmark/Resend/Slack-bot adapters and arbitrary auth-driver replacement) are **not** shipped Gateway capabilities; they are intentionally absent from the template, even where Laravel's example config references them. The first-party source inventory guard documents and checks these explicit exclusions. Do not install extra dependencies, enable arbitrary external services or change `AUTH_MODEL` to make the template appear complete.
@@ -359,4 +357,4 @@ These values do not replace `SSH_FILE_TRANSFER_MAX_BYTES`, internal stream/chunk
 - **Versions:** `.env.example` is a development template, not evidence of the settings active on the actual server. Published GitHub Release, installed runtime, and a source prerelease candidate are different identities. A release does not auto-update your site.
 - **Support:** provide installed version, sanitized symptoms, timestamps/timezone, and safe correlation IDs. Never provide raw `.env`, tokens, passwords, private keys, database backups, full authorization headers, or user/Target secrets.
 
-Related: [README](../README.md), [Deployment and upgrade](DEPLOYMENT.md), [Client profile runbook](CLIENT-PROFILE-RUNBOOK.md), [Whole-file exchange](WHOLE-FILE-EXCHANGE.md), [Target transition runbook](TARGET-TRANSITION-RUNBOOK.md).
+Related: [README](../README.md), [Deployment and upgrade](DEPLOYMENT.md), [Client profile runbook](CLIENT-PROFILE-RUNBOOK.md), [Whole-file exchange](WHOLE-FILE-EXCHANGE.md).

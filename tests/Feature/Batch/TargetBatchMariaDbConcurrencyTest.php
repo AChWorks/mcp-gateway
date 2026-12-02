@@ -111,6 +111,7 @@ final class RaceTestBatchResolver implements BatchProviderResolver
 }
 
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class TargetBatchMariaDbConcurrencyTest extends TestCase
 {
     protected function setUp(): void

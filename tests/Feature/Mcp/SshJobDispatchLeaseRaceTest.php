@@ -21,6 +21,7 @@ use Tests\TestCase;
 
 /** Independent MariaDB process/transaction race at an old lease expiry. */
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class SshJobDispatchLeaseRaceTest extends TestCase
 {
     protected function setUp(): void

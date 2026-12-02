@@ -14,6 +14,7 @@ use Tests\TestCase;
  * Neither worker fetches source bytes or makes any remote network request.
  */
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class ChatGptFileCapacityConcurrencyTest extends TestCase
 {
     protected function setUp(): void

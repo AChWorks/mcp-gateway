@@ -1,51 +1,11 @@
 name: Admin External Authorization Browser
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'resources/**'
-      - 'public/**'
-      - 'VERSION'
-      - 'tests/Browser/**'
-      - 'tests/Support/**'
-      - 'bin/check-admin-external-authorization-browser.sh'
-      - '.github/workflows/admin-authorization-browser.yml'
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/**'
-      - 'bootstrap/**'
-      - 'config/**'
-      - 'database/**'
-      - 'routes/**'
-      - 'artisan'
-      - '.env.example'
-      - 'composer.json'
-      - 'composer.lock'
-      - 'phpunit.xml'
-      - 'resources/**'
-      - 'public/**'
-      - 'VERSION'
-      - 'tests/Browser/**'
-      - 'tests/Support/**'
-      - 'bin/check-admin-external-authorization-browser.sh'
-      - '.github/workflows/admin-authorization-browser.yml'
+  workflow_call:
+    inputs:
+      cases:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -76,9 +36,31 @@ jobs:
         run: composer install --no-interaction --prefer-dist --no-progress
 
       - name: Install isolated browser test dependencies
+        if: >-
+          contains(inputs.cases, 'external-authorization') ||
+          contains(inputs.cases, 'admin-experience') ||
+          contains(inputs.cases, 'managed-reverse') ||
+          contains(inputs.cases, 'admin-target-ux') ||
+          contains(inputs.cases, 'admin-group-workflows') ||
+          contains(inputs.cases, 'admin-user-state')
         run: |
           npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.61.1
-          npx playwright install --with-deps chromium
+          # Retain the supported system/font dependencies, but avoid
+          # updating apt or installing packages that already exist.
+          if ! npx playwright install-deps --dry-run chromium; then
+            npx playwright install-deps chromium
+          fi
+          # Every current browser case uses default Chromium headless mode.
+          npx playwright install --only-shell chromium
 
       - name: Verify real Chromium Admin experience, authorization and CSP restrictions
-        run: bash bin/check-admin-external-authorization-browser.sh
+        env:
+          BROWSER_CASES: ${{ inputs.cases }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          cases = json.loads(os.environ["BROWSER_CASES"])
+          if not cases:
+              raise SystemExit("Browser lane selected without cases")
+          subprocess.run(["bash", "bin/check-admin-external-authorization-browser.sh", "--cases", *cases], check=True)
+          PY

@@ -17,6 +17,7 @@ use RuntimeException;
 use Tests\TestCase;
 
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class WpAiBridgeTargetConcurrencyTest extends TestCase
 {
     private bool $ownsFixture = false;

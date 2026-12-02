@@ -47,28 +47,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up PHP
-        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: '8.5'
-          extensions: curl, mbstring, openssl, pdo_mysql, pdo_sqlite, sodium
-          coverage: none
-          tools: composer:v2
-
-      - name: Install development dependencies
-        run: composer install --no-interaction --prefer-dist --no-progress
-
-      - name: Validate release source
-        run: |
-          composer validate --strict
-          python3 bin/test_project_license.py
-          composer audit --locked
-          composer check
-          python3 bin/test-released-baseline-parity.py
-          python3 bin/test_released_baseline_parity.py
-          python3 bin/test_release_publication_guard.py
-          bash bin/test-github-release-notes.sh
-
+      # Reject stale approvals and existing immutable release identities before
+      # installing dependencies or running source/build validation.
       - name: Verify explicit immutable publication envelope
         env:
           APPROVED_SHA: ${{ inputs.approved_sha }}
@@ -99,10 +79,12 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           bash bin/validate-version.sh release "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "package=mcp-gateway-v$version" >> "$GITHUB_OUTPUT"
-          echo "update_package=mcp-gateway-update-v$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "package=mcp-gateway-v$version"
+            echo "update_package=mcp-gateway-update-v$version"
+          } >> "$GITHUB_OUTPUT"
 
       # An existing or partial Release never implies success.
       - name: Require new release/tag before packaging
@@ -111,6 +93,28 @@ jobs:
           APPROVED_SHA: ${{ inputs.approved_sha }}
           APPROVED_VERSION: ${{ inputs.approved_version }}
         run: python3 bin/release_publication_guard.py before
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          php-version: '8.5'
+          extensions: curl, mbstring, openssl, pdo_mysql, pdo_sqlite, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Install development dependencies
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Validate release source
+        run: |
+          composer validate --strict
+          python3 bin/test_project_license.py
+          composer audit --locked
+          composer check
+          python3 bin/test-released-baseline-parity.py
+          python3 bin/test_released_baseline_parity.py
+          python3 bin/test_release_publication_guard.py
+          bash bin/test-github-release-notes.sh
 
       - name: Build fresh-install deployment ZIP
         env:

@@ -4,10 +4,43 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 mode="${1:-browser}"
-if [[ "$mode" != browser && "$mode" != concurrency-only && "$mode" != experience-only && "$mode" != target-only && "$mode" != groups-only && "$mode" != user-state-only ]]; then
-    echo 'Usage: check-admin-external-authorization-browser.sh [concurrency-only|experience-only|target-only|groups-only|user-state-only]' >&2
+# Keep the existing local modes; CI can select the exact ordered case union.
+all_cases=(handoff-race external-authorization admin-experience managed-reverse admin-target-ux admin-group-workflows admin-user-state feedback-race)
+case "$mode" in
+    browser) cases=("${all_cases[@]}") ;;
+    concurrency-only) cases=(handoff-race feedback-race) ;;
+    experience-only) cases=(admin-experience managed-reverse admin-target-ux) ;;
+    target-only) cases=(admin-target-ux) ;;
+    groups-only) cases=(admin-group-workflows) ;;
+    user-state-only) cases=(admin-user-state) ;;
+    --cases) shift; cases=("$@") ;;
+    *) echo 'Unknown Admin acceptance mode.' >&2; exit 2 ;;
+esac
+if (( ${#cases[@]} == 0 )); then
+    echo 'No Admin acceptance case selected.' >&2
     exit 2
 fi
+selected() {
+    local wanted="$1" item
+    for item in "${cases[@]}"; do
+        [[ "$item" != "$wanted" ]] || return 0
+    done
+    return 1
+}
+for item in "${cases[@]}"; do
+    case " ${all_cases[*]} " in
+        *" $item "*) ;;
+        *) echo "Unknown Admin acceptance case: $item" >&2; exit 2 ;;
+    esac
+done
+need_browser=false
+need_race=false
+for item in "${cases[@]}"; do
+    case "$item" in
+        handoff-race|feedback-race) need_race=true ;;
+        *) need_browser=true ;;
+    esac
+done
 for tool in php curl python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "ERROR: missing browser test prerequisite: $tool" >&2
@@ -18,7 +51,7 @@ if [[ ! -f vendor/autoload.php ]]; then
     echo 'ERROR: install Composer dependencies first.' >&2
     exit 1
 fi
-if [[ "$mode" != concurrency-only ]]; then
+if [[ "$need_browser" == true ]]; then
     if ! command -v node >/dev/null 2>&1 || [[ ! -f node_modules/playwright/package.json ]]; then
         echo 'ERROR: full browser mode requires Node and installed Playwright.' >&2
         exit 1
@@ -77,16 +110,19 @@ PHP_CLI_SERVER_WORKERS=4 php -S "127.0.0.1:$port" -t public tests/Support/extern
 fixture_pids+=("$!")
 # Separate listener processes force distinct PHP workers into the race.
 # All three share the same disposable encrypted file session and file cache.
-PHP_CLI_SERVER_WORKERS=1 php -S "127.0.0.1:$port_one" -t public tests/Support/external-authorization-browser-router.php \
-    >"$fixture_dir/worker-one.log" 2>&1 &
-fixture_pids+=("$!")
-PHP_CLI_SERVER_WORKERS=1 php -S "127.0.0.1:$port_two" -t public tests/Support/external-authorization-browser-router.php \
-    >"$fixture_dir/worker-two.log" 2>&1 &
-fixture_pids+=("$!")
-
-for url in "$APP_URL" "$GATEWAY_BROWSER_RACE_GET_ONE_URL" "$GATEWAY_BROWSER_RACE_GET_TWO_URL"; do
+urls=("$APP_URL")
+if [[ "$need_race" == true ]]; then
+    PHP_CLI_SERVER_WORKERS=1 php -S "127.0.0.1:$port_one" -t public tests/Support/external-authorization-browser-router.php \
+        >"$fixture_dir/worker-one.log" 2>&1 &
+    fixture_pids+=("$!")
+    PHP_CLI_SERVER_WORKERS=1 php -S "127.0.0.1:$port_two" -t public tests/Support/external-authorization-browser-router.php \
+        >"$fixture_dir/worker-two.log" 2>&1 &
+    fixture_pids+=("$!")
+    urls+=("$GATEWAY_BROWSER_RACE_GET_ONE_URL" "$GATEWAY_BROWSER_RACE_GET_TWO_URL")
+fi
+for url in "${urls[@]}"; do
     ready=false
-    for attempt in $(seq 1 40); do
+    for _ in $(seq 1 40); do
         if curl --fail --silent --output /dev/null --max-time 1 "$url/up"; then
             ready=true
             break
@@ -99,32 +135,17 @@ for url in "$APP_URL" "$GATEWAY_BROWSER_RACE_GET_ONE_URL" "$GATEWAY_BROWSER_RACE
     fi
 done
 
-if [[ "$mode" == browser || "$mode" == concurrency-only ]]; then
+if selected handoff-race; then
     python3 tests/Support/external_authorization_concurrency.py
 fi
-if [[ "$mode" == browser ]]; then
-    node tests/Browser/external-authorization.cjs
-fi
-if [[ "$mode" == browser || "$mode" == experience-only ]]; then
-    node tests/Browser/admin-experience.cjs
-fi
-if [[ "$mode" == browser || "$mode" == experience-only ]]; then
-    node tests/Browser/managed-reverse.cjs
-fi
-if [[ "$mode" == browser || "$mode" == experience-only || "$mode" == target-only ]]; then
-    node tests/Browser/admin-target-ux.cjs
-fi
-if [[ "$mode" == browser || "$mode" == groups-only ]]; then
-    node tests/Browser/admin-group-workflows.cjs
-fi
-if [[ "$mode" == browser || "$mode" == user-state-only ]]; then
-    node tests/Browser/admin-user-state.cjs
-fi
+for scenario in external-authorization admin-experience managed-reverse admin-target-ux admin-group-workflows admin-user-state; do
+    if selected "$scenario"; then
+        node "tests/Browser/$scenario.cjs"
+    fi
+done
 
-# The real feedback regression completes a valid OAuth callback and therefore
-# changes the disposable browser-wp Target to connected. Execute after the
-# separate initial authorization browser contract, which needs disconnected
-# browser-wp. The concurrency-only mode remains self-contained.
-if [[ "$mode" == browser || "$mode" == concurrency-only ]]; then
+# This regression mutates the disposable browser-wp fixture; run after
+# external-authorization, which requires the initial disconnected Target.
+if selected feedback-race; then
     python3 tests/Support/admin_feedback_http_concurrency.py
 fi

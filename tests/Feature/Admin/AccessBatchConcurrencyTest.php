@@ -19,6 +19,7 @@ use Tests\TestCase;
 
 /** Two real connections prove fresh review checks after waiting on access locks. */
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class AccessBatchConcurrencyTest extends TestCase
 {
     private User $owner;

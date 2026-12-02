@@ -19,6 +19,7 @@ use RuntimeException;
 use Tests\TestCase;
 
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class DcrAuthorizationRetirementConcurrencyTest extends TestCase
 {
     private const CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';

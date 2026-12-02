@@ -4,19 +4,7 @@
 name: Upstream ChatGPT OAuth Compatibility
 
 on:
-  push:
-    branches:
-      - main
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
-    paths:
-      - 'app/Infrastructure/OAuth/**'
-      - 'config/oauth.php'
-      - '.github/workflows/upstream-oauth-compatibility.yml'
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '17 6 * * *'

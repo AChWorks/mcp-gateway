@@ -13,6 +13,7 @@ use Tests\TestCase;
 
 /** V3 starts with the final durable DCR consent schema, not a v2 backfill. */
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class DcrAuthorizationHistoryMigrationTest extends TestCase
 {
     public function test_fresh_v3_dcr_consent_witness_survives_user_and_grant_deletion(): void

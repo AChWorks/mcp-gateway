@@ -20,6 +20,7 @@ use Tests\TestCase;
  * No real SSH, external request, production Target or remote side effect.
  */
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class SshJobAdmissionConcurrencyTest extends TestCase
 {
     protected function setUp(): void

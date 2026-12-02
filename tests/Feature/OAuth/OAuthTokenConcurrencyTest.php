@@ -19,6 +19,7 @@ use RuntimeException;
 use Tests\TestCase;
 
 #[Group('database-concurrency')]
+#[Group('mariadb-only')]
 final class OAuthTokenConcurrencyTest extends TestCase
 {
     private const CLIENT_ID = 'https://chatgpt.com/oauth/client.json';
