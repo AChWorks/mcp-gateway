@@ -16,7 +16,7 @@ The source implements a scheduled CLI Batch worker (`php artisan gateway:batch-w
 | **Diagnose an installed host** | [Environment check](#8-run-the-repository-owned-environment-gate) → [HTTP checks](#9-safe-http-verification) → [Diagnostics](#production-diagnostics-runbook) |
 | **Build/test a v3 candidate** | [Development](DEVELOPMENT.md#v3-clean-database-development-boundary) and [acceptance Issue #330](https://github.com/AChWorks/mcp-gateway/issues/330) |
 
-This runbook describes **current v3 installations and v3-to-v3 upgrades**. Historical v1/v2 release and migration details belong to [Release notes](../RELEASE_NOTES.md) and archived Git history; they are not active installation instructions.
+This runbook describes **current v3 installations and v3-to-v3 upgrades**. Historical v1/v2 release and migration details belong to [the archived v2 release notes](https://github.com/AChWorks/mcp-gateway/blob/v2.7.3/RELEASE_NOTES.md) and Git history; they are not active installation instructions.
 
 This document separates the **current CI validation profile (PHP 8.5 + MariaDB 12.3 on a GitHub-hosted Linux runner)** from historical host acceptance (PHP 8.4 + MariaDB 10.11 and aaPanel/OpenLiteSpeed). PHP ^8.4.1 and MySQL remain compatibility contracts; shared PHP hosting is supported when only `public/` is web-served. The Owner-reported common Debian 13 + NGINX/PHP-FPM installation must still undergo actual host validation: GitHub Ubuntu CI is not evidence of that environment.
 

@@ -49,6 +49,8 @@ jobs:
       scope_test: ${{ steps.scope.outputs.scope_test }}
       browser: ${{ steps.scope.outputs.browser }}
       database: ${{ steps.scope.outputs.database }}
+      database_plan: ${{ steps.scope.outputs.database_plan }}
+      browser_cases: ${{ steps.scope.outputs.browser_cases }}
     steps:
       - name: Check out exact candidate and comparison history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -84,13 +86,9 @@ jobs:
             base="$PUSH_BEFORE"
             [[ "$GITHUB_EVENT_NAME" != 'pull_request' ]] || base="$PR_BASE"
             python3 bin/ci-scope.py --base "$base" --head "$GITHUB_SHA" --output "$GITHUB_OUTPUT" \
-              --reuse-event "$GITHUB_EVENT_NAME" --pr-head "$PR_HEAD"
+              --reuse-event "$GITHUB_EVENT_NAME" --pr-head "$PR_HEAD" \
+              --proof-file "$RUNNER_TEMP/ci-inputs.json"
           fi
-
-      - name: Record candidate validation input identity
-        if: steps.scope.outputs.proof_name != ''
-        run: |
-          git rev-parse HEAD HEAD^{tree} > "$RUNNER_TEMP/ci-inputs.txt"
 
       - name: Publish reusable proof identity (only usable after CI succeeds)
         if: steps.scope.outputs.proof_name != ''
@@ -98,7 +96,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ steps.scope.outputs.proof_name }}
-          path: ${{ runner.temp }}/ci-inputs.txt
+          path: ${{ runner.temp }}/ci-inputs.json
           if-no-files-found: error
           overwrite: true
           retention-days: 14
@@ -342,12 +340,14 @@ jobs:
     if: needs.plan.outputs.database != ''
     uses: ./.github/workflows/database-concurrency.yml
     with:
-      groups: ${{ needs.plan.outputs.database }}
+      plan: ${{ needs.plan.outputs.database_plan }}
 
   admin-browser:
     needs: plan
     if: needs.plan.outputs.browser == 'true'
     uses: ./.github/workflows/admin-authorization-browser.yml
+    with:
+      cases: ${{ needs.plan.outputs.browser_cases }}
 
   bridge-contract:
     needs: plan

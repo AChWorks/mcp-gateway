@@ -139,7 +139,11 @@ class RoutingTest(unittest.TestCase):
         expected = {f for f in self.files if f.endswith("Test.php") and
                     f.startswith(("tests/Unit/", "tests/Feature/"))}
         expected.remove(scope.SYSTEMD_TEST)
+        db_only = {f for f in expected if "#[Group('mariadb-only')]" in (ROOT / f).read_text()}
+        expected -= db_only
         self.assertEqual(expected, set(p["tests"]))
+        self.assertEqual(set(scope.DB_GROUPS), set(p["database_plan"]))
+        self.assertTrue(all(any(group in (ROOT / f).read_text() for group in p["database_plan"]) for f in db_only))
         self.assertTrue(all(p[flag] for flag in scope.LANES))
         self.assertEqual(len(expected), len(p["tests"]))
 
@@ -154,38 +158,68 @@ class RoutingTest(unittest.TestCase):
             return (f"100644 blob {readme}\tREADME.md\0"
                     f"100644 blob {runtime}\tapp/Service.php\0"
                     f"100644 blob {config}\tdocs/CONFIGURATION.md\0").encode()
+        begin = "## Complete `.env.example` key reference\n"
+        end = "\n## Operational cautions"
+        original_config = begin + "| `FOO` | A |" + end
+        revised_config = begin + "| `FOO` | B |" + end
+        changed_config = begin + "| `BAR` | B |" + end
         with patch.object(scope, "git", side_effect=(tree("a", "b", "c"),
-                                                    tree("z", "b", "c"),
+                                                    tree("z", "b", "d"),
                                                     tree("a", "x", "c"),
-                                                    tree("a", "b", "x"))):
+                                                    tree("a", "b", "x"))), \
+             patch.object(scope, "read_at", side_effect=(original_config, revised_config,
+                                                        original_config, changed_config)):
             original = scope.validation_fingerprint("base")
             self.assertEqual(original, scope.validation_fingerprint("docs"))
             self.assertNotEqual(original, scope.validation_fingerprint("runtime"))
             self.assertNotEqual(original, scope.validation_fingerprint("config"))
 
-    def test_previous_success_reused_only_with_verified_source(self):
+    def test_previous_success_reused_only_with_verified_source_and_attempt(self):
         name = "ci-inputs-example"
         repo = "AChWorks/mcp-gateway"
-        sha = "a" * 40
+        sha, base = "a" * 40, "b" * 40
+        output = self.plan("tests/Unit/Support/OperationTimingTest.php")
         artifact = {"name": name, "expired": False, "workflow_run": {"id": 123}}
         run = {"path": ".github/workflows/ci.yml", "event": "pull_request",
                "status": "completed", "conclusion": "success", "head_sha": sha,
-               "head_repository": {"full_name": repo}}
-        for changes, expected in (({}, 123), ({"conclusion": "failure"}, None),
-                                  ({"status": "in_progress"}, None),
-                                  ({"path": ".github/workflows/other.yml"}, None),
-                                  ({"event": "push"}, None)):
-            with self.subTest(changes=changes):
-                with patch.object(scope, "api", side_effect=({"artifacts": [artifact]}, run | changes)), \
+               "head_repository": {"full_name": repo}, "run_attempt": 2}
+        proof = {"schema": 2, "repository": repo, "run_id": 123, "attempt": 2,
+                 "base_sha": base, "source": sha, "candidate": "wanted",
+                 "base": "wanted", "plan": scope.plan_digest(output)}
+        jobs = [{"name": job, "conclusion": "success",
+                 "steps": [{"name": step, "conclusion": "success"} for step in steps]}
+                for job, steps in scope.required_job_steps(output).items()]
+        cases = (
+            ({}, {}, jobs, 123),
+            ({"conclusion": "failure"}, {}, jobs, None),
+            ({"status": "in_progress"}, {}, jobs, None),
+            ({"path": ".github/workflows/other.yml"}, {}, jobs, None),
+            ({"event": "push"}, {}, jobs, None),
+            ({}, {"attempt": 1}, jobs, None),
+            ({}, {"plan": "unrelated"}, jobs, None),
+            ({}, {"source": "c" * 40}, jobs, None),
+            ({}, {}, jobs[:-1], None),
+            ({}, {}, [jobs[0], jobs[1] | {"steps": []}], None),
+            ({}, {}, [jobs[0], jobs[1] | {"conclusion": "skipped"}], None),
+        )
+        for changes, proof_changes, actual_jobs, expected in cases:
+            with self.subTest(changes=changes, proof=proof_changes, jobs=actual_jobs):
+                with patch.object(scope, "api", side_effect=({"artifacts": [artifact]}, run | changes,
+                                                           {"total_count": len(actual_jobs), "jobs": actual_jobs})), \
+                     patch.object(scope, "load_proof", return_value=proof | proof_changes), \
                      patch.object(scope, "git", return_value=b""), \
                      patch.object(scope, "ancestor", return_value=True), \
                      patch.object(scope, "validation_fingerprint", return_value="wanted"):
-                    self.assertEqual(expected, scope.successful_proof(name, "base", "wanted", repo))
-        with patch.object(scope, "api", side_effect=({"artifacts": [artifact]}, run)), \
-             patch.object(scope, "git", return_value=b""), \
-             patch.object(scope, "ancestor", return_value=True), \
-             patch.object(scope, "validation_fingerprint", return_value="different"):
-            self.assertIsNone(scope.successful_proof(name, "base", "wanted", repo))
+                    self.assertEqual(expected, scope.successful_proof(name, base, "wanted", repo, output))
+
+    def test_proof_requires_every_installed_matrix_entry(self):
+        output = self.plan("app/Infrastructure/Mcp/OutboundMcpTransport.php", contract_changed=False)
+        jobs = [{"name": job, "conclusion": "success",
+                 "steps": [{"name": step, "conclusion": "success"} for step in steps]}
+                for job, steps in scope.required_job_steps(output).items()]
+        self.assertTrue(scope.successful_jobs(jobs, output))
+        self.assertFalse(scope.successful_jobs(
+            [job for job in jobs if "0.7.2" not in job["name"]], output))
 
     def test_reuse_fails_open_to_validation_and_no_chained_markers(self):
         plan = scope.Plan(self.files)
@@ -235,6 +269,62 @@ class RoutingTest(unittest.TestCase):
         self.assertFalse(p["installed"])
         self.assertFalse(p["package"])
 
+    def test_db_test_and_helper_select_the_same_exact_case_file(self):
+        path = "tests/Feature/Admin/AdminLoginCollationMariaDbTest.php"
+        for changed in (path, "tests/Support/admin_concurrent_login_request.php"):
+            p = self.plan(changed)
+            self.assertEqual([], p["tests"])
+            self.assertEqual({"database-concurrency": [path]}, p["database_plan"])
+            self.assertFalse(p["ssh_fixture"])
+            self.assertFalse(p["ssh_job"])
+            self.assertFalse(p["browser"])
+        self.assertEqual([], self.plan(path, "phpunit.xml")["database_plan"]["database-concurrency"])
+        mixed = "tests/Feature/Batch/TargetBatchAuthorityMigrationTest.php"
+        p = self.plan(mixed)
+        self.assertEqual([mixed], p["tests"])
+        self.assertEqual({"database-concurrency": [mixed]}, p["database_plan"])
+
+    def test_unknown_fixture_keeps_conservative_scope(self):
+        p = self.plan("tests/Support/new-shared-helper.php")
+        self.assertGreater(len(p["tests"]), 100)
+        self.assertTrue(p["ssh_job"])
+        self.assertEqual(set(scope.DB_GROUPS), set(p["database_plan"]))
+
+    def test_sftp_pagination_owns_actual_consumers(self):
+        p = self.plan("app/Infrastructure/Connectors/SshDirect/SftpDirectoryPaginator.php", contract_changed=False)
+        self.assertEqual(set(p["tests"]), {
+            "tests/Feature/Targets/SshFileFixtureTest.php",
+            "tests/Feature/Mcp/SshFileMcpTest.php",
+            "tests/Feature/Admin/SshBrowserFileTest.php",
+        })
+        self.assertTrue(p["ssh_fixture"])
+        self.assertFalse(p["database"])
+        self.assertFalse(p["ssh_job"])
+        self.assertFalse(p["installed"])
+
+    def test_browser_cases_match_changed_scenario_and_union(self):
+        p = self.plan("public/css/admin.css")
+        self.assertEqual([case for case in scope.BROWSER_CASES if not case.endswith("-race")], p["browser_cases"])
+        p = self.plan("tests/Browser/admin-user-state.cjs", "tests/Support/admin_feedback_http_concurrency.py")
+        self.assertEqual(["admin-user-state", "feedback-race"], p["browser_cases"])
+        p = self.plan("tests/Browser/admin-user-state.cjs", "routes/web.php")
+        self.assertEqual(list(scope.BROWSER_CASES), p["browser_cases"])
+
+    def test_scope_only_changes_do_not_requalify_product(self):
+        p = self.plan("bin/ci-scope.py", "tests/Support/test-ci-scope.py")
+        self.assertTrue(p["scope_test"])
+        self.assertFalse(p["php"])
+        self.assertFalse(p["database"])
+        self.assertFalse(p["installed"])
+
+    def test_batch_worker_keeps_real_and_database_batch_proof(self):
+        p = self.plan("app/Application/Batch/TargetBatchWorker.php", contract_changed=False)
+        self.assertIn("tests/Feature/Batch/TargetBatchOpenSshFixtureTest.php", p["tests"])
+        self.assertIn("tests/Feature/Batch/TargetBatchMariaDbConcurrencyTest.php", p["database_plan"]["database-concurrency"])
+        self.assertTrue(p["ssh_fixture"])
+        self.assertFalse(p["ssh_job"])
+        self.assertFalse(p["installed"])
+
     def test_machine_input_signatures(self):
         begin = "## Complete `.env.example` key reference\n"
         end = "\n## Operational cautions\n"
@@ -244,6 +334,10 @@ class RoutingTest(unittest.TestCase):
             ("docs/CONFIGURATION.md", begin + "| `FOO` | a |" + end, begin + end + "| `FOO` | a |", True),
             ("RELEASE_NOTES.md", "# 3.3.0\n\nRelease\n\nOld text", "# 3.3.0\n\nRelease\n\nNew text", False),
             ("RELEASE_NOTES.md", "# 3.3.0", "# 3.3.1", True),
+            ("RELEASE_NOTES.md", "# MCP Gateway v3.3.0\n\n**Stable v3.3.0 — Old.**",
+                                 "# MCP Gateway v3.3.0\n\n**Stable v3.3.0 — New.**", False),
+            ("RELEASE_NOTES.md", "# MCP Gateway v3.3.0\n\n**Stable v3.3.0 — Old.**",
+                                 "# MCP Gateway v3.3.0\n\n**Stable v3.3.1 — Old.**", True),
             ("config/example.php", "env('FOO')", "env('BAR')", True),
             ("config/example.php", "env('FOO', 1)", "env('FOO', 2)", False),
         )

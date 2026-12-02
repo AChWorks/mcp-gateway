@@ -3,7 +3,7 @@ name: MariaDB Concurrency
 on:
   workflow_call:
     inputs:
-      groups:
+      plan:
         required: true
         type: string
 
@@ -63,8 +63,7 @@ jobs:
           DB_PASSWORD: test-password
         run: php artisan migrate:fresh --force
 
-      - name: Run MariaDB OAuth and Target concurrency tests
-        if: contains(inputs.groups, 'database-concurrency')
+      - name: Run exactly selected MariaDB group cases
         env:
           APP_ENV: testing
           APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
@@ -74,43 +73,13 @@ jobs:
           DB_DATABASE: mcp_gateway_test
           DB_USERNAME: mcp_gateway
           DB_PASSWORD: test-password
-        run: php artisan test --group=database-concurrency
-
-      - name: Run MariaDB Activity hot-path tests
-        if: contains(inputs.groups, 'database-activity')
-        env:
-          APP_ENV: testing
-          APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
-          DB_CONNECTION: mariadb
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: mcp_gateway_test
-          DB_USERNAME: mcp_gateway
-          DB_PASSWORD: test-password
-        run: php artisan test --group=database-activity
-
-      - name: Run MariaDB inventory query-plan tests
-        if: contains(inputs.groups, 'database-inventory')
-        env:
-          APP_ENV: testing
-          APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
-          DB_CONNECTION: mariadb
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: mcp_gateway_test
-          DB_USERNAME: mcp_gateway
-          DB_PASSWORD: test-password
-        run: php artisan test --group=database-inventory
-
-      - name: Run MariaDB access-control tests
-        if: contains(inputs.groups, 'database-access')
-        env:
-          APP_ENV: testing
-          APP_KEY: base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s=
-          DB_CONNECTION: mariadb
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_DATABASE: mcp_gateway_test
-          DB_USERNAME: mcp_gateway
-          DB_PASSWORD: test-password
-        run: php artisan test --group=database-access
+          DB_TEST_PLAN: ${{ inputs.plan }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+          plan = json.loads(os.environ["DB_TEST_PLAN"])
+          if not plan:
+              raise SystemExit("MariaDB lane selected without a test plan")
+          for group, files in plan.items():
+              subprocess.run(["php", "vendor/bin/phpunit", "--fail-on-empty-test-suite", "--group=" + group, *files], check=True)
+          PY

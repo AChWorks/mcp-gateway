@@ -99,10 +99,12 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           bash bin/validate-version.sh release "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "package=mcp-gateway-v$version" >> "$GITHUB_OUTPUT"
-          echo "update_package=mcp-gateway-update-v$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "package=mcp-gateway-v$version"
+            echo "update_package=mcp-gateway-update-v$version"
+          } >> "$GITHUB_OUTPUT"
 
       # An existing or partial Release never implies success.
       - name: Require new release/tag before packaging

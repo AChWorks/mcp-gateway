@@ -9,6 +9,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 #[Group('database-inventory')]
+#[Group('mariadb-only')]
 final class TargetInventoryDatabaseTest extends TestCase
 {
     use RefreshDatabase;

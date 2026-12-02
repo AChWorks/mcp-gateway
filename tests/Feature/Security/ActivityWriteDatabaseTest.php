@@ -10,6 +10,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 #[Group('database-activity')]
+#[Group('mariadb-only')]
 final class ActivityWriteDatabaseTest extends TestCase
 {
     use RefreshDatabase;

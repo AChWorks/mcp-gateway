@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 #[Group('database-access')]
+#[Group('mariadb-only')]
 final class TargetGroupDatabaseTest extends TestCase
 {
     use RefreshDatabase;
