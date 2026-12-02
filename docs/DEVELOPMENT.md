@@ -362,7 +362,8 @@ Direct successful same-base PR receipts bind the repository, source, base and ca
 | README/docs prose, navigation, comments in Markdown | No product tests; existing attribution and lightweight scope inspection only |
 | Config inventory or release identity headings | Focused metadata guard, not runtime/package suites |
 | Specific PHPUnit test | Changed test and relevant DB/SSH fixture if it needs them |
-| Pure PHP comment/whitespace edit | No product tests when native PHP token comparison proves identical executable tokens and file mode; preserve docblocks, tool directives, strings, line-sensitive code and uncertain syntax |\n| Isolated visible Blade label or copy | No product tests when a literal-only change has no identified consumer; direct text assertions/selectors retain their affected tests. Dynamic, structural, or ambiguous changes retain normal routing |
+| Pure PHP comment/whitespace edit | No product tests when native PHP token comparison proves identical executable tokens and file mode; preserve docblocks, tool directives, strings, line-sensitive code and uncertain syntax |
+| Isolated visible Blade label or copy | No product tests when a literal-only change has no identified consumer; direct text assertions/selectors retain their affected tests. Dynamic, structural, or ambiguous changes retain normal routing |
 | Admin presentation/CSS/JS | Relevant Admin PHP tests and affected browser scenarios; CSS/JS runs visual scenarios without unrelated HTTP races; no update matrix |
 | Isolated SSH, WordPress, Arvan or OAuth surface | Related application/adapter and cross-connector tests; DB/real transport/browser lanes when owned by that scope; the full installed official-provider matrix only for affected cross-provider contracts |
 | Shared authority, routing, framework/bootstrap/schema or unknown runtime path | Conservative broad application checks; applicable isolated integration lanes |
