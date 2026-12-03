@@ -87,6 +87,79 @@ try {
         $report[$profile] = ['protocol' => $version, 'calls' => 1, 'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2), 'discovery' => $projectionEvidence];
     }
     if ($mode === 'direct') {
+        $beforeEvents = $events();
+        $beforeCalls = $callCount();
+        $index = $call('capabilities-discover', ['view' => 'index']);
+        $inventory = $call('capabilities-discover', ['view' => 'targets', 'limit' => 100]);
+        $check(($index['ok'] ?? false) && ($inventory['ok'] ?? false)
+            && ($inventory['next_cursor'] ?? null) === null && $events() === $beforeEvents, 'Local discovery contacted an actual peer.');
+        $profiles = array_column($index['profiles'], 'id', 'name');
+        $groups = array_column($index['groups'], 'id', 'name');
+        $profileId = $profiles['Mixed discovery selected'] ?? null;
+        $groupId = $groups['Mixed discovery legacy'] ?? null;
+        $check(is_string($profileId) && is_string($groupId), 'Installed selected profile/group not discoverable.');
+        $walk = static function (array $args) use ($call, $check, $events): array {
+            $cursor = null;
+            $items = [];
+            $coverage = [];
+            do {
+                $before = $events();
+                $page = $call('capabilities-discover', [...$args, ...($cursor === null ? [] : ['cursor' => $cursor])]);
+                $check($page['ok'] ?? false, 'Cross-Target operation page failed.');
+                foreach ($page['coverage'] as $examined) {
+                    if ($examined['target_id'] === 'mixed-generic-middle') {
+                        $check($examined['status'] === 'target_paused' && ! $examined['page_complete']
+                            && $page['items'] === [] && $events() === $before, 'Paused catalog contacted actual peer or claimed complete.');
+                    }
+                    $coverage[] = $examined['target_id'];
+                }
+                array_push($items, ...$page['items']);
+                $cursor = $page['next_cursor'];
+            } while ($cursor !== null);
+            $check($page['traversal_complete'], 'Cross-Target continuation did not terminate truthfully.');
+
+            return ['items' => $items, 'targets' => array_values(array_unique($coverage)), 'complete' => $page['coverage_complete']];
+        };
+        $query = ['view' => 'operations', 'query' => 'fixture.echo', 'limit' => 100];
+        $all = $walk($query);
+        $expected = ['mixed-generic-legacy', 'mixed-generic-modern'];
+        $check($all['targets'] === array_column($inventory['targets'], 'target_id')
+            && array_column($all['items'], 'target_id') === $expected
+            && $all['complete'] === false, 'All accessible traversal skipped a Target or lost earlier incomplete coverage.');
+        $selected = $walk([...$query, 'profile_id' => $profileId]);
+        $check($selected['targets'] === $expected && $selected['items'] === $all['items']
+            && $selected['complete'], 'Selected profile broadened scope or lost a matching capability.');
+        $group = $walk([...$query, 'group_id' => $groupId]);
+        $check($group['targets'] === [$expected[0]] && $group['items'] === [$all['items'][0]] && $group['complete'], 'Group-only traversal escaped selection.');
+        foreach ($selected['items'] as $item) {
+            $detail = $call('capability-detail', ['target_id' => $item['target_id'], 'identity' => $item['identity']]);
+            $native = $call('mcp-tool-detail', ['target_id' => $item['target_id'], 'name' => $item['name']]);
+            $check(($detail['ok'] ?? false) && $detail['tool'] === $native['tool'], 'Cross-Target selected identity did not resolve to native definition.');
+        }
+
+        // Actual authenticated operator has visibility of the Legacy Target
+        // but retains the existing Inspect denial; no peer dispatch is allowed.
+        $operator = Client::builder()->setClientInfo('installed-discovery-inspect-denied', '1')->setMaxRetries(0)
+            ->setInitTimeout(8)->setRequestTimeout(30)->build();
+        try {
+            $operator->connect(new HttpTransport(endpoint: 'https://11.22.33.45/mcp',
+                headers: ['Authorization' => 'Bearer '.$state['operator_token']], httpClient: $http));
+            $operatorCall = static fn (string $tool, array $arguments): array => $operator->callTool($tool, $arguments)->structuredContent ?? [];
+            $before = $events();
+            $visible = $operatorCall('targets-list', ['connector_type' => 'generic_mcp']);
+            $hidden = $operatorCall('capabilities-discover', ['view' => 'operations', 'connector_type' => 'generic_mcp', 'query' => 'fixture.echo']);
+            $denied = $operatorCall('capability-detail', ['target_id' => $expected[0], 'identity' => $selected['items'][0]['identity']]);
+            $check(($visible['ok'] ?? false) && array_column($visible['targets'], 'target_id') === [$expected[0]]
+                && ($hidden['ok'] ?? false) && $hidden['items'] === [] && $hidden['coverage'] === []
+                && ($denied['error'] ?? null) === 'target_not_found' && $events() === $before, 'Inspect-denied actual client leaked metadata or dispatched.');
+        } finally {
+            $operator->disconnect();
+        }
+        $check($callCount() === $beforeCalls, 'Cross-Target discovery executed a Generic MCP tool.');
+        $report['cross_target_discovery'] = ['all_targets' => $all['targets'], 'selected_targets' => $selected['targets'],
+            'group_targets' => $group['targets'], 'all_complete' => $all['complete'], 'selected_complete' => $selected['complete'],
+            'inspect_denial_no_dispatch' => true, 'exact_native_detail' => true, 'executed' => false];
+
         // Real independent SDK pages in both eras, not a Gateway mock.
         // Keep the existing fixture lifecycle and do not execute a scale tool.
         file_put_contents($peer.'/discovery-scale', 'enabled', LOCK_EX);

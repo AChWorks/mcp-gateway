@@ -37,33 +37,53 @@ final class OpenApiOperationCatalog
     /**
      * @param  array<string, mixed>  $spec
      * @param  (Closure(array<string,mixed>):bool)|null  $summaryFilter
-     * @return array{operations:list<array<string, mixed>>,next_offset:?int,total:int}
+     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null): array
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false): array
     {
         if ($offset < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Invalid API catalog pagination.');
         }
         $items = [];
         $total = 0;
+        $catalogIssues = [];
+        $definitionsEvidence = [];
         foreach ($spec['paths'] as $path => $definitions) {
-            if (! is_string($path) || ! str_starts_with($path, '/') || ! is_array($definitions)) {
+            if (is_string($path) && str_starts_with($path, 'x-')) {
                 continue;
             }
+            if (! is_string($path) || ! str_starts_with($path, '/') || ! is_array($definitions)) {
+                $catalogIssues['invalid_path_item'] = ($catalogIssues['invalid_path_item'] ?? 0) + 1;
+
+                continue;
+            }
+            $pathIssues = [];
+            $definitions = $this->pathItem($spec, $definitions, $pathIssues);
+            if (! empty($definitions['additionalOperations'])) {
+                $pathIssues[] = 'unsupported_additional_operations';
+            }
+            foreach (array_unique($pathIssues) as $issue) {
+                $catalogIssues[$issue] = ($catalogIssues[$issue] ?? 0) + 1;
+            }
             foreach ($definitions as $method => $operation) {
-                if (! is_string($method) || ! is_array($operation)
-                    || ! preg_match('/^(get|head|options|post|put|patch|delete|[a-z][a-z0-9-]*)$/D', $method)
+                if (! is_string($method)
+                    || ! preg_match('/^[a-z][a-z0-9-]*$/D', $method)
                     || str_starts_with($method, 'x-')
                     || in_array($method, ['parameters', 'servers', 'summary', 'description'], true)) {
+                    continue;
+                }
+                if (! is_array($operation)) {
+                    $catalogIssues['invalid_operation'] = ($catalogIssues['invalid_operation'] ?? 0) + 1;
+
                     continue;
                 }
                 if (($exactMethod !== null && strtoupper($method) !== $exactMethod)
                     || ($exactPath !== null && $path !== $exactPath)) {
                     continue;
                 }
-                $summary = (string) ($operation['summary'] ?? '');
-                $operationId = (string) ($operation['operationId'] ?? '');
+                $summary = is_string($operation['summary'] ?? null) ? $operation['summary'] : '';
+                $operationId = is_string($operation['operationId'] ?? null) ? $operation['operationId'] : '';
                 $tags = array_values(array_filter((array) ($operation['tags'] ?? []), 'is_string'));
                 if ($search !== null && $search !== ''
                     && stripos($path.' '.$method.' '.$summary.' '.$operationId.' '.implode(' ', $tags), $search) === false) {
@@ -83,47 +103,18 @@ final class OpenApiOperationCatalog
                     continue;
                 }
                 $identity ??= $this->identity($path, $method, $operationId, $summary, $tags);
-                if ($summaryOnly) {
+                if ($summaryOnly && ! $withProjection) {
                     $items[] = $identity;
 
                     continue;
                 }
-                $parameterEntries = array_merge(
-                    is_array($definitions['parameters'] ?? null) ? $definitions['parameters'] : [],
-                    is_array($operation['parameters'] ?? null) ? $operation['parameters'] : [],
-                );
-                $parameters = [];
-                foreach ($parameterEntries as $parameter) {
-                    if (! is_array($parameter)) {
-                        continue;
-                    }
-                    $resolved = $this->resolve($spec, $parameter);
-                    $parameters[] = [
-                        'name' => $resolved['name'] ?? null,
-                        'in' => $resolved['in'] ?? null,
-                        'required' => $resolved['required'] ?? false,
-                        'schema' => $resolved['schema'] ?? null,
-                    ];
+                // Inspect only selected definitions. Summary mode checks
+                // reference objects but never expands/traverses schemas.
+                $definition = $this->definition($spec, $definitions, $operation, $summaryOnly, $withProjection, $pathIssues);
+                $items[] = $summaryOnly ? $identity : [...$identity, ...$definition['fields']];
+                if ($withProjection) {
+                    $definitionsEvidence[] = $definition['projection'];
                 }
-                $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []));
-                if ($body === [] && isset($spec['swagger'])) {
-                    $body = $this->swagger2RequestBody($spec, $operation, $parameterEntries);
-                }
-                if (is_array($body['content'] ?? null)) {
-                    foreach ($body['content'] as $media => $definition) {
-                        if (is_array($definition) && is_array($definition['schema'] ?? null)) {
-                            $body['content'][$media]['schema'] = $this->resolve($spec, $definition['schema']);
-                        }
-                    }
-                }
-                $items[] = [
-                    ...$identity,
-                    'parameters' => $parameters,
-                    'request_body' => $body !== [] ? [
-                        'required' => $body['required'] ?? false,
-                        'content' => $body['content'] ?? null,
-                    ] : null,
-                ];
             }
         }
 
@@ -131,7 +122,149 @@ final class OpenApiOperationCatalog
             'operations' => $items,
             'next_offset' => $total > $offset + $limit ? $offset + $limit : null,
             'total' => $total,
+            ...($withProjection ? ['catalog_projection' => ['complete' => $catalogIssues === [], 'issues' => $catalogIssues],
+                'definition_projections' => $definitionsEvidence] : []),
         ];
+    }
+
+    /**
+     * Only resolve document-local Path Items. Unresolved/cyclic references
+     * and conflicting siblings are evidence of unknown operations, not empty
+     * paths. Keep explicit inline members and any resolved nonconflicting ones.
+     *
+     * @param  array<string,mixed>  $spec
+     * @param  array<mixed,mixed>  $item
+     * @param  list<string>  $issues
+     * @return array<mixed,mixed>
+     */
+    private function pathItem(array $spec, array $item, array &$issues): array
+    {
+        $layers = [];
+        $seen = [];
+        while (array_key_exists('$ref', $item)) {
+            $ref = $item['$ref'];
+            unset($item['$ref']);
+            $layers[] = $item;
+            $next = $this->localReference($spec, $ref);
+            if (! is_string($ref) || ! is_array($next) || isset($seen[$ref])) {
+                $issues[] = 'unresolved_path_item';
+                $item = [];
+
+                break;
+            }
+            $seen[$ref] = true;
+            $item = $next;
+        }
+        foreach (array_reverse($layers) as $layer) {
+            foreach ($layer as $key => $value) {
+                if (array_key_exists($key, $item) && $item[$key] !== $value) {
+                    $issues[] = 'conflicting_path_item';
+                }
+                $item[$key] = $value;
+            }
+        }
+
+        return $item;
+    }
+
+    /**
+     * @param  array<string,mixed>  $spec
+     * @param  array<mixed,mixed>  $path
+     * @param  array<mixed,mixed>  $operation
+     * @param  list<string>  $issues
+     * @return array{fields:array<string,mixed>,projection:array{complete:?bool,schema_inspected:bool,issues:list<string>}}
+     */
+    private function definition(array $spec, array $path, array $operation, bool $summaryOnly, bool $withProjection, array $issues): array
+    {
+        if (array_key_exists('$ref', $operation)) {
+            $issues[] = 'unsupported_operation_reference';
+        }
+        $parameterEntries = [];
+        foreach ([$path, $operation] as $source) {
+            if (array_key_exists('parameters', $source) && ! is_array($source['parameters'])) {
+                $issues[] = 'invalid_parameters';
+            }
+            if (is_array($source['parameters'] ?? null)) {
+                $parameterEntries = array_merge($parameterEntries, $source['parameters']);
+            }
+        }
+        $parameters = [];
+        $resolvedEntries = [];
+        $schemaSeen = [];
+        foreach ($parameterEntries as $parameter) {
+            if (! is_array($parameter)) {
+                $issues[] = 'invalid_parameter';
+
+                continue;
+            }
+            $resolved = $this->resolve($spec, $parameter, $complete);
+            $resolvedEntries[] = $resolved;
+            if (! $complete || ! is_string($resolved['name'] ?? null) || ! is_string($resolved['in'] ?? null)) {
+                $issues[] = 'unresolved_parameter';
+            }
+            if (array_key_exists('content', $resolved) && ! array_key_exists('schema', $resolved)) {
+                // The existing native parameter shape cannot represent
+                // content-based parameters completely.
+                $issues[] = 'unsupported_parameter_content';
+            }
+            if (! $summaryOnly) {
+                if ($withProjection && array_key_exists('schema', $resolved)
+                    && ! $this->schemaReferencesComplete($spec, $resolved['schema'], $schemaSeen)) {
+                    $issues[] = 'unresolved_schema_reference';
+                }
+                $parameters[] = [
+                    'name' => $resolved['name'] ?? null,
+                    'in' => $resolved['in'] ?? null,
+                    'required' => $resolved['required'] ?? false,
+                    'schema' => $resolved['schema'] ?? null,
+                ];
+            }
+        }
+        if (array_key_exists('requestBody', $operation) && ! is_array($operation['requestBody'])) {
+            $issues[] = 'invalid_request_body';
+        }
+        $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []), $complete);
+        if (! $complete || (array_key_exists('requestBody', $operation) && ! is_array($body['content'] ?? null))) {
+            $issues[] = 'unresolved_request_body';
+        }
+        if (! $summaryOnly) {
+            if ($body === [] && isset($spec['swagger'])) {
+                $body = $this->swagger2RequestBody($spec, $operation, $resolvedEntries);
+            }
+            if (is_array($body['content'] ?? null)) {
+                foreach ($body['content'] as $media => $definition) {
+                    if (! is_array($definition)) {
+                        $issues[] = 'invalid_request_body';
+
+                        continue;
+                    }
+                    if (! array_key_exists('schema', $definition)) {
+                        continue;
+                    }
+                    if ($withProjection && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen)) {
+                        $issues[] = 'unresolved_schema_reference';
+                    }
+                    if (is_array($definition['schema'])) {
+                        // Preserve recursive reference structure and schema
+                        // siblings; do not flatten an entire schema graph.
+                        $body['content'][$media]['schema'] = $this->resolveSchema($spec, $definition['schema']);
+                    }
+                }
+            }
+        }
+        $issues = array_values(array_unique($issues));
+
+        return ['fields' => $summaryOnly ? [] : [
+            'parameters' => $parameters,
+            'request_body' => $body !== [] ? [
+                'required' => $body['required'] ?? false,
+                'content' => $body['content'] ?? null,
+            ] : null,
+        ], 'projection' => [
+            'complete' => $issues !== [] ? false : ($summaryOnly ? null : true),
+            'schema_inspected' => ! $summaryOnly && $withProjection,
+            'issues' => $issues,
+        ]];
     }
 
     /** @param list<string> $tags
@@ -166,7 +299,6 @@ final class OpenApiOperationCatalog
             if (! is_array($entry)) {
                 continue;
             }
-            $entry = $this->resolve($spec, $entry);
             if (($entry['in'] ?? '') === 'body') {
                 $body = $entry;
             } elseif (($entry['in'] ?? '') === 'formData' && is_string($entry['name'] ?? null)) {
@@ -201,26 +333,158 @@ final class OpenApiOperationCatalog
         ];
     }
 
-    /** @param array<string,mixed> $spec
-     * @param  array<string,mixed>  $entry
-     * @return array<string,mixed>
-     */
-    private function resolve(array $spec, array $entry): array
+    /** @param array<string,mixed> $spec */
+    private function localReference(array $spec, mixed $ref): mixed
     {
-        $ref = $entry['$ref'] ?? null;
         if (! is_string($ref) || ! str_starts_with($ref, '#/')) {
-            return $entry;
+            return null;
         }
-        $parts = explode('/', substr($ref, 2));
+        $parts = explode('/', rawurldecode(substr($ref, 2)));
         $value = $spec;
         foreach ($parts as $part) {
             $part = str_replace(['~1', '~0'], ['/', '~'], $part);
             if (! is_array($value) || ! array_key_exists($part, $value)) {
-                return $entry;
+                return null;
             }
             $value = $value[$part];
         }
 
-        return is_array($value) ? $value : $entry;
+        return $value;
+    }
+
+    /**
+     * Reference Objects (parameters and request bodies), unlike schemas,
+     * need an actual terminal object to provide their native fields.
+     *
+     * @param  array<string,mixed>  $spec
+     * @param  array<string,mixed>  $entry
+     *
+     * @param-out bool $complete
+     *
+     * @return array<string,mixed>
+     */
+    private function resolve(array $spec, array $entry, ?bool &$complete = null): array
+    {
+        $complete = true;
+        $seen = [];
+        while (array_key_exists('$ref', $entry)) {
+            $ref = $entry['$ref'];
+            $value = $this->localReference($spec, $ref);
+            if (! is_string($ref) || ! is_array($value) || isset($seen[$ref])) {
+                $complete = false;
+
+                return $entry;
+            }
+            $seen[$ref] = true;
+            $entry = $value;
+        }
+
+        return $entry;
+    }
+
+    /**
+     * Resolve the top-level schema alias for the existing native projection.
+     * A schema may be recursive, boolean, or have meaningful ref siblings.
+     *
+     * @param  array<string,mixed>  $spec
+     * @param  array<string,mixed>  $schema
+     * @return array<string,mixed>|bool
+     */
+    private function resolveSchema(array $spec, array $schema): array|bool
+    {
+        $seen = [];
+        while (count($schema) === 1 && array_key_exists('$ref', $schema)) {
+            $ref = $schema['$ref'];
+            $value = $this->localReference($spec, $ref);
+            if (! is_string($ref) || (! is_array($value) && ! is_bool($value)) || isset($seen[$ref])) {
+                return $schema;
+            }
+            if (is_bool($value)) {
+                return $value;
+            }
+            $seen[$ref] = true;
+            $schema = $value;
+        }
+
+        return $schema;
+    }
+
+    /**
+     * Validate reference availability only, not the schema's validity or
+     * execution policy. Walk schema-bearing locations, never example/default
+     * instance data. Repeated local refs (including recursion) need one visit.
+     * Unsupported anchors/base changes are reported, never fetched externally.
+     *
+     * @param  array<string,mixed>  $spec
+     * @param  array<string,bool>  $seen
+     */
+    private function schemaReferencesComplete(array $spec, mixed $schema, array &$seen, bool $documentBase = true): bool
+    {
+        if (is_bool($schema)) {
+            return true;
+        }
+        if (! is_array($schema)) {
+            return false;
+        }
+        $documentBase = $documentBase && ! array_key_exists('$id', $schema) && ! array_key_exists('id', $schema);
+        if (array_key_exists('$dynamicRef', $schema) || array_key_exists('$recursiveRef', $schema)) {
+            return false;
+        }
+        if (array_key_exists('$ref', $schema)) {
+            $ref = $schema['$ref'];
+            if (! $documentBase || ! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref)) && ! is_bool($value))) {
+                return false;
+            }
+            if (! isset($seen[$ref])) {
+                $seen[$ref] = true;
+                if (! $this->schemaReferencesComplete($spec, $value, $seen)) {
+                    unset($seen[$ref]);
+
+                    return false;
+                }
+            }
+        }
+        foreach (['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'] as $key) {
+            if (is_array($schema[$key] ?? null)) {
+                foreach ($schema[$key] as $child) {
+                    if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        foreach (['allOf', 'anyOf', 'oneOf', 'prefixItems'] as $key) {
+            if (is_array($schema[$key] ?? null)) {
+                foreach ($schema[$key] as $child) {
+                    if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        foreach (['items', 'not', 'if', 'then', 'else', 'contains', 'additionalProperties', 'additionalItems',
+            'unevaluatedProperties', 'unevaluatedItems', 'propertyNames', 'contentSchema'] as $key) {
+            if (! array_key_exists($key, $schema)) {
+                continue;
+            }
+            $child = $schema[$key];
+            if ($key === 'items' && is_array($child) && $child !== [] && array_is_list($child)) {
+                foreach ($child as $item) {
+                    if (! $this->schemaReferencesComplete($spec, $item, $seen, $documentBase)) {
+                        return false;
+                    }
+                }
+            } elseif (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                return false;
+            }
+        }
+        foreach ((array) ($schema['dependencies'] ?? []) as $child) {
+            if ((is_bool($child) || (is_array($child) && ! array_is_list($child)))
+                && ! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

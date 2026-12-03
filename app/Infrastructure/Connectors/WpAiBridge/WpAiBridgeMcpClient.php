@@ -41,6 +41,7 @@ final readonly class WpAiBridgeMcpClient
         ?string $namespace = null,
         ?string $search = null,
         ?OperationTiming $timing = null,
+        bool $lossAware = false,
     ): array {
         $parameters = $ability !== null
             ? ['action' => 'get', 'name' => $ability]
@@ -52,7 +53,7 @@ final readonly class WpAiBridgeMcpClient
                 'search' => $search,
             ], static fn (mixed $value): bool => $value !== null);
 
-        $result = $this->callAbilityOnRouting($this->routingContext($target, $timing, $authorize), $parameters, $correlationId, $authorize, $timing);
+        $result = $this->callAbilityOnRouting($this->routingContext($target, $timing, $authorize), $parameters, $correlationId, $authorize, $timing, $lossAware);
         if (! is_array($result)) {
             throw new WpAiBridgeMcpException('protocol_error', 'WP AI Bridge returned an invalid ability catalog result.');
         }
@@ -197,13 +198,13 @@ final readonly class WpAiBridgeMcpClient
      * @param  array<string,mixed>  $input
      * @param  Closure():bool  $authorize
      */
-    private function callAbilityOnRouting(array $routing, array $input, string $correlationId, Closure $authorize, ?OperationTiming $timing = null): mixed
+    private function callAbilityOnRouting(array $routing, array $input, string $correlationId, Closure $authorize, ?OperationTiming $timing = null, bool $lossAware = false): mixed
     {
         return $this->withConnection($routing, $correlationId, $authorize,
-            function (OutboundMcpConnection $connection) use ($routing, $input, $authorize, $timing): mixed {
+            function (OutboundMcpConnection $connection) use ($routing, $input, $authorize, $timing, $lossAware): mixed {
                 $calledAt = $timing?->stamp() ?? 0;
                 try {
-                    return $this->callTool($connection, self::CATALOG_ABILITY, $input, false, 2, $timing, $this->guard($routing, $authorize));
+                    return $this->callTool($connection, self::CATALOG_ABILITY, $input, false, 2, $timing, $this->guard($routing, $authorize), $lossAware);
                 } finally {
                     $timing?->finish('mcp_catalog_ms', $calledAt);
                 }
@@ -317,7 +318,7 @@ final readonly class WpAiBridgeMcpClient
      * @param  array<string, mixed>  $input
      * @param  Closure():void  $beforeDispatch
      */
-    private function callTool(OutboundMcpConnection $connection, string $ability, array $input, bool $mutationRisk, int $requestId, ?OperationTiming $timing, Closure $beforeDispatch): mixed
+    private function callTool(OutboundMcpConnection $connection, string $ability, array $input, bool $mutationRisk, int $requestId, ?OperationTiming $timing, Closure $beforeDispatch, bool $lossAware = false): mixed
     {
         $response = null;
         try {
@@ -401,7 +402,68 @@ final readonly class WpAiBridgeMcpClient
                 ]);
         }
 
+        if ($lossAware) {
+            // Before converting the wire's objects to PHP arrays, retain
+            // member identity and count actual loss using the shared projector.
+            return $this->projectAbilityCatalog($connection, $wire->result->structuredContent->data);
+        }
+
         return $connection->redactSecrets($structured['data']);
+    }
+
+    /** @return array<string,mixed> */
+    private function projectAbilityCatalog(OutboundMcpConnection $connection, mixed $data): array
+    {
+        $rawItems = $data instanceof stdClass ? ($data->items ?? null) : null;
+        $isList = is_array($rawItems) && array_is_list($rawItems);
+        // Project the envelope and each item once. Do not add back an
+        // omitted member name or let a redacted name become an identity.
+        $envelope = $data;
+        if ($isList) {
+            $envelope = clone $data;
+            $envelope->items = [];
+        }
+        $projected = $connection->projectSecrets($envelope);
+        $safe = $projected['value'];
+        $loss = ['redacted_values' => $projected['redacted_values'], 'omitted_members' => $projected['omitted_members'], 'omitted_abilities' => 0];
+        $issues = [];
+        if ($isList && $safe instanceof stdClass && property_exists($safe, 'items')) {
+            foreach ($rawItems as $index => $raw) {
+                $item = $connection->projectSecrets($raw);
+                $loss['redacted_values'] += $item['redacted_values'];
+                $loss['omitted_members'] += $item['omitted_members'];
+                $name = $raw instanceof stdClass ? ($raw->name ?? null) : null;
+                $value = $item['value'];
+                $identityAvailable = is_string($name) && $name !== '' && $value instanceof stdClass
+                    && ($value->name ?? null) === $name && $connection->projectSecrets($name)['redacted_values'] === 0;
+                if (! $identityAvailable) {
+                    $loss['omitted_abilities']++;
+                    $issues[] = ['index' => $index, 'reason' => 'ability_identity_unavailable'];
+
+                    continue;
+                }
+                if ($item['redacted_values'] > 0 || $item['omitted_members'] > 0) {
+                    $issues[] = ['index' => $index, 'name' => $name, 'reason' => 'redacted_ability_metadata',
+                        'projection' => ['complete' => false, 'redacted_values' => $item['redacted_values'], 'omitted_members' => $item['omitted_members']]];
+                }
+                $safe->items[] = $value;
+            }
+        } elseif ($isList) {
+            $loss['omitted_abilities'] = count($rawItems);
+        }
+
+        $catalog = self::providerArrays($safe);
+        if (! $isList) {
+            // A malformed object-valued items member cannot establish list
+            // entry identity. Never expose its redacted names as capabilities.
+            $catalog = is_array($catalog) ? $catalog : [];
+            unset($catalog['items']);
+            $issues[] = ['reason' => 'invalid_catalog_items'];
+        }
+
+        return ['catalog' => $catalog,
+            'projection' => ['complete' => $isList && array_sum($loss) === 0, ...$loss],
+            'catalog_issues' => $issues];
     }
 
     private function projectFailure(OutboundMcpFailure $exception, bool $mutationRisk, ?int $httpStatus = null): WpAiBridgeMcpException

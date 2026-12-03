@@ -152,6 +152,8 @@ if [[ "${1:-}" == inside ]]; then
     tests/Support/installed-mixed/seed.php generic-mcp register >"$MIXED_EVIDENCE/generic-mcp-register.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" \
     php "$ROOT/gateway/tests/Support/installed-mixed/generic-mcp-client.php" direct >"$MIXED_EVIDENCE/generic-mcp-direct.json"
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php tests/Support/installed-mixed/seed.php generic-mcp discovery-cleanup
   echo 'Stage: real Generic MCP personal OAuth over HTTPS Direct'
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
     php -d "curl.cainfo=$ROOT/secrets/tls.crt" -d "openssl.cafile=$ROOT/secrets/tls.crt" \

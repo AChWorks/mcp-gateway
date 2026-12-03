@@ -175,6 +175,130 @@ final class CapabilityDiscoveryTest extends TestCase
         self::assertSame('cursor_restart_required', $discovery->discover($owner, 'operations', 'match', 'generic', cursor: $first['next_cursor'], limit: 2)['error']);
     }
 
+    public function test_cross_target_operation_traversal_keeps_live_scope_and_earlier_partial_coverage(): void
+    {
+        $actor = $this->user('operator@example.test', 'operator');
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return ['1.1.1.1'];
+            }
+        });
+        Http::preventStrayRequests();
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $targets = [];
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls) {
+            $host = (string) parse_url($request->url(), PHP_URL_HOST);
+            $wire = json_decode($request->body());
+            $calls[] = [$host, $wire->method];
+            $names = match ($host) {
+                'alpha-peer.example.test' => ['needle.alpha.one', 'needle.alpha.two'],
+                'gamma-empty.example.test' => ['unrelated'],
+                'omega-peer.example.test' => ['needle.omega'],
+                default => ['needle.not-authorized'],
+            };
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => array_map(static fn ($name) => ['name' => $name, 'inputSchema' => ['type' => 'object']], $names)],
+                default => throw new \LogicException('Unexpected discovery execution: '.$wire->method),
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result]]);
+        });
+        foreach (['alpha-peer', 'beta-paused', 'delta-denied', 'gamma-empty', 'omega-peer'] as $id) {
+            $targets[$id] = $adapter->register(['target_id' => $id, 'display_name' => $id,
+                'mcp_endpoint_url' => 'https://'.$id.'.example.test/mcp/', 'mcp_auth_mode' => 'none']);
+            $adapter->test($targets[$id]);
+        }
+        $calls = [];
+        $targets['beta-paused']->forceFill(['operations_paused' => true])->save();
+        $deny = static function (Target $target) use ($actor): void {
+            DB::table('user_target_permission_denials')->insert([
+                'user_id' => $actor->id, 'target_record_id' => $target->id, 'permission' => GatewayPermission::GenericMcpInspect->value,
+            ]);
+        };
+        $deny($targets['delta-denied']);
+        $group = TargetGroup::query()->create(['name' => 'Selected peers']);
+        DB::table('target_group_users')->insert(['target_group_id' => $group->id, 'user_id' => $actor->id, 'created_at' => now(), 'updated_at' => now()]);
+        foreach (['alpha-peer', 'delta-denied'] as $id) {
+            DB::table('target_group_targets')->insert(['target_group_id' => $group->id,
+                'target_record_id' => $targets[$id]->id, 'created_at' => now(), 'updated_at' => now()]);
+        }
+        $profile = app(DiscoveryProfiles::class)->save($actor, ['name' => 'Selected scope', 'scope_mode' => 'selected',
+            'groups' => [$group->id], 'targets' => [$targets['omega-peer']->id]]);
+        $discovery = app(CapabilityDiscovery::class);
+        self::assertSame('none', $discovery->discover($actor)['catalog_io']);
+        self::assertSame([], $calls);
+
+        $walk = function (array $expected, ?string $profileId = null, ?string $groupId = null, int $limit = 1) use ($discovery, $actor): array {
+            $cursor = null;
+            $items = [];
+            $pages = [];
+            foreach ($expected as $index => $targetId) {
+                $page = $discovery->discover($actor, 'operations', 'needle', profileId: $profileId, groupId: $groupId, cursor: $cursor, limit: $limit);
+                self::assertTrue($page['ok'], json_encode($page));
+                self::assertSame([$targetId], array_column($page['coverage'], 'target_id'));
+                self::assertStringNotContainsString('delta-denied', json_encode($page));
+                array_push($items, ...$page['items']);
+                $pages[] = $page;
+                $cursor = $page['next_cursor'];
+                if ($index < count($expected) - 1) {
+                    self::assertNotNull($cursor);
+                    self::assertFalse($page['traversal_complete']);
+                }
+            }
+            self::assertNull($cursor);
+            self::assertTrue($page['traversal_complete']);
+
+            return [$items, $pages];
+        };
+
+        [$items, $all] = $walk(['alpha-peer', 'alpha-peer', 'beta-paused', 'gamma-empty', 'omega-peer']);
+        self::assertSame(['needle.alpha.one', 'needle.alpha.two', 'needle.omega'], array_column($items, 'name'));
+        self::assertSame('target_paused', $all[2]['coverage'][0]['status']);
+        self::assertSame([], $all[2]['items']);
+        self::assertSame([], $all[3]['items']);
+        self::assertTrue($all[3]['coverage'][0]['target_range_complete']);
+        self::assertTrue($all[4]['coverage'][0]['target_range_complete']);
+        self::assertFalse($all[4]['coverage_complete']);
+        self::assertSame(['alpha-peer.example.test', 'alpha-peer.example.test', 'gamma-empty.example.test', 'omega-peer.example.test'],
+            array_values(array_column(array_filter($calls, static fn (array $call) => $call[1] === 'tools/list'), 0)));
+
+        $calls = [];
+        [$selected, $pages] = $walk(['alpha-peer', 'omega-peer'], $profile->id, limit: 20);
+        self::assertSame($items, $selected);
+        self::assertTrue($pages[1]['coverage_complete']);
+        [$groupItems, $groupPages] = $walk(['alpha-peer'], groupId: $group->id, limit: 20);
+        self::assertSame(array_slice($items, 0, 2), $groupItems);
+        self::assertTrue($groupPages[0]['coverage_complete']);
+        foreach ([$selected[0], $selected[2]] as $item) {
+            $detail = $discovery->detail($actor, $item['target_id'], $item['identity']);
+            self::assertTrue($detail['ok']);
+            self::assertSame($item['name'], $detail['tool']->name);
+            self::assertSame('mcp-tool-call', $detail['invocation']['tool']);
+        }
+        self::assertSame('target_not_found', $discovery->detail($actor, 'delta-denied', ['kind' => 'mcp', 'name' => 'needle.not-authorized'])['error']);
+        self::assertSame(['alpha-peer.example.test', 'omega-peer.example.test'], array_values(array_unique(array_column($calls, 0))));
+        self::assertNotContains('tools/call', array_column($calls, 1));
+
+        // A newly denied Target must not be contacted on the next boundary.
+        $boundary = $discovery->discover($actor, 'operations', 'needle', profileId: $profile->id, limit: 20);
+        $deny($targets['omega-peer']);
+        $calls = [];
+        $end = $discovery->discover($actor, 'operations', 'needle', profileId: $profile->id, cursor: $boundary['next_cursor'], limit: 20);
+        self::assertTrue($end['traversal_complete']);
+        self::assertSame([], $end['items']);
+        self::assertSame([], $calls);
+        $active = $discovery->discover($actor, 'operations', 'needle', profileId: $profile->id, limit: 1);
+        $deny($targets['alpha-peer']);
+        $calls = [];
+        self::assertSame('cursor_restart_required', $discovery->discover($actor, 'operations', 'needle',
+            profileId: $profile->id, cursor: $active['next_cursor'], limit: 1)['error']);
+        self::assertSame([], $calls);
+    }
+
     public function test_continuation_binds_target_record_and_current_route_without_remote_scan(): void
     {
         Http::preventStrayRequests();

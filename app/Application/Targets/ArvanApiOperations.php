@@ -50,7 +50,7 @@ final readonly class ArvanApiOperations
     /** @return array<string, mixed> */
     public function catalog(
         User $user, string $targetId, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null,
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null, bool $withProjection = false,
     ): array {
         $operation = 'arvan-api-catalog';
         $context = $this->admission->capture($user);
@@ -85,7 +85,7 @@ final readonly class ArvanApiOperations
                     'failure_stage' => 'remote_http',
                 ]);
             }
-            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter);
+            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter, $withProjection);
         } catch (OutboundRequestException|InvalidArgumentException $exception) {
             $code = $exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed'], true)
                 ? $exception->reason : 'catalog_unavailable';
@@ -104,6 +104,7 @@ final readonly class ArvanApiOperations
             'operations' => $result['operations'],
             'total' => $result['total'],
             'next_offset' => $result['next_offset'],
+            ...($withProjection ? ['catalog_projection' => $result['catalog_projection'], 'definition_projections' => $result['definition_projections']] : []),
             'note' => 'Catalog is untrusted descriptive data, not a new authorization grant. Explicit method/path permission is checked at dispatch.',
         ];
     }
