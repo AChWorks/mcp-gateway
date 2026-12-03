@@ -1,4 +1,11 @@
 @if($genericMcpConfig !== null)
+    @if($genericMcpConfig->isPrivate() && $genericMcpBindingProblem !== null)
+        <p class="field-help" role="status">{{ __('Private MCP service binding unavailable: :reason. Check the registered SSH Target, its route and login, or save an authorized replacement binding.', ['reason' => $genericMcpBindingProblem]) }}
+        @can('targets.configure', $target)
+            <a href="{{ route('admin.targets.edit', ['target' => $target->target_id, 'section' => 'mcp-connection']).'#target-connection-settings' }}">{{ __('Open connection settings') }}</a>
+        @endcan
+        </p>
+    @endif
     @if($genericMcpConfig->auth_mode === 'bearer' && !$genericMcpHasCredential)
         <p class="field-help" role="status">{{ __('No bearer token is stored. Add a token in Advanced connector connection settings, then test the connection.') }}
             @can('targets.configure', $target)

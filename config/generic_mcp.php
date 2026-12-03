@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'openssh_binary' => env('GATEWAY_MCP_OPENSSH_BINARY', '/usr/bin/ssh'),
     // Separate from WordPress. Existing shared decoded-body capacity still applies.
     'connect_timeout_seconds' => (int) env('GATEWAY_MCP_CONNECT_TIMEOUT_SECONDS', 5),
     'request_timeout_seconds' => (int) env('GATEWAY_MCP_REQUEST_TIMEOUT_SECONDS', 120),

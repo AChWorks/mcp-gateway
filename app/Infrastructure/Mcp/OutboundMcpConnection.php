@@ -4,6 +4,7 @@ namespace App\Infrastructure\Mcp;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\OutboundHttpBudget;
+use App\Infrastructure\Http\PrivateMcpHttpRoute;
 use LogicException;
 use Mcp\Schema\Enum\ProtocolVersion;
 
@@ -14,6 +15,7 @@ use Mcp\Schema\Enum\ProtocolVersion;
  */
 final readonly class OutboundMcpConnection
 {
+    /** @param list<string> $extraSecrets */
     public function __construct(
         public string $resourceUrl,
         private ?string $authorization,
@@ -23,6 +25,9 @@ final readonly class OutboundMcpConnection
         public ?string $sessionId = null,
         public ?OutboundHttpBudget $httpBudget = null,
         public bool $allowCompletedSse = false,
+        public ?OutboundMcpLineChannel $line = null,
+        public ?PrivateMcpHttpRoute $privateRoute = null,
+        private array $extraSecrets = [],
     ) {}
 
     public function authorizationHeader(): ?string
@@ -32,7 +37,7 @@ final readonly class OutboundMcpConnection
 
     public function using(ProtocolVersion $protocol, ?string $sessionId = null): self
     {
-        return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId, $this->httpBudget, $this->allowCompletedSse);
+        return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId, $this->httpBudget, $this->allowCompletedSse, $this->line, $this->privateRoute, $this->extraSecrets);
     }
 
     /**
@@ -64,7 +69,7 @@ final readonly class OutboundMcpConnection
     private function secrets(): array
     {
         $token = is_string($this->authorization) && str_starts_with($this->authorization, 'Bearer ') ? substr($this->authorization, 7) : '';
-        $secrets = array_values(array_filter([$this->authorization, $token, $this->sessionId],
+        $secrets = array_values(array_filter([$this->authorization, $token, $this->sessionId, ...$this->extraSecrets],
             static fn (?string $secret): bool => $secret !== null && $secret !== ''));
         usort($secrets, static fn (string $left, string $right): int => strlen($right) <=> strlen($left));
 

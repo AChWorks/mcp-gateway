@@ -29,6 +29,7 @@ use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use RuntimeException;
 
 final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, TargetEnrollmentPreflight, TargetPublicMetadataContributor
@@ -40,6 +41,7 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
         private GenericMcpClient $client,
         private TargetTransportBinding $bindings,
         private ActivityRecorder $activity,
+        private PrivateMcpBinding $privateBinding,
     ) {}
 
     public function type(): string
@@ -49,22 +51,43 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
 
     public function registrationRules(): array
     {
+        return $this->rules(true);
+    }
+
+    /** @return array<string,list<string>> */
+    private function rules(bool $register): array
+    {
         return [
-            'mcp_endpoint_url' => ['required', 'string', 'url:https', 'max:2048'],
-            'mcp_auth_mode' => ['required', 'in:bearer,none'],
-            'mcp_bearer_token' => ['required_if:mcp_auth_mode,bearer', 'nullable', 'string'],
+            'mcp_transport' => ['nullable', 'in:https,ssh_subsystem,ssh_stdio,ssh_http'],
+            'mcp_endpoint_url' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'string', 'max:2048'],
+            'mcp_auth_mode' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'in:bearer,none'],
+            'mcp_bearer_token' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', ...($register ? ['required_if:mcp_auth_mode,bearer'] : []), 'nullable', 'string'],
+            'mcp_ssh_target' => ['required_if:mcp_transport,ssh_subsystem,ssh_stdio,ssh_http', 'nullable', 'string', 'max:64'],
+            'mcp_subsystem' => ['required_if:mcp_transport,ssh_subsystem', 'nullable', 'string'],
+            'mcp_executable' => ['required_if:mcp_transport,ssh_stdio', 'nullable', 'string'],
+            'mcp_arguments' => ['nullable', 'string'],
+            'mcp_working_directory' => ['nullable', 'string'],
+            'mcp_socket_kind' => ['required_if:mcp_transport,ssh_http', 'nullable', 'in:tcp,unix'],
+            'mcp_remote_socket' => ['nullable', 'string'],
         ];
     }
 
     public function preflightRules(): array
     {
-        return ['mcp_endpoint_url' => ['required', 'string', 'url:https', 'max:2048']];
+        return ['mcp_transport' => ['nullable', 'in:https,ssh_subsystem,ssh_stdio,ssh_http'],
+            'mcp_endpoint_url' => ['required_unless:mcp_transport,ssh_subsystem,ssh_stdio,ssh_http', 'nullable', 'string', 'max:2048']];
     }
 
     public function preflight(array $input): TargetPreflightResult
     {
+        if (($input['mcp_transport'] ?? 'https') !== 'https') {
+            throw new TargetConnectorFailure(__('Private MCP uses the registered SSH Target. Register the service, then run Test connection.'), 'mcp_transport', 'private_mcp_preflight_not_applicable');
+        }
         try {
-            return $this->preflightService->publicHttpsOrigin((string) $input['mcp_endpoint_url'], 2048, 'mcp_endpoint_url');
+            $result = $this->preflightService->publicHttpsOrigin((string) $input['mcp_endpoint_url'], 2048, 'mcp_endpoint_url');
+
+            return new TargetPreflightResult($result->message, $result->limitation, $result->checkedSubject,
+                [...$result->checkedFields, 'mcp_transport' => 'https']);
         } catch (UnsafeOutboundTarget|OutboundRequestException) {
             throw new TargetConnectorFailure(__('MCP endpoint preflight failed. Check the public HTTPS endpoint and DNS.'),
                 'mcp_endpoint_url', 'unsafe_target');
@@ -75,18 +98,22 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
     {
         // The existing credential enrollment confirmation is reused; no
         // extra confirmation is introduced for a credential-free direct Target.
-        return ($input['mcp_auth_mode'] ?? 'bearer') === 'bearer';
+        return ($input['mcp_transport'] ?? 'https') !== 'https' || ($input['mcp_auth_mode'] ?? 'bearer') === 'bearer';
     }
 
     public function register(array $input, ?User $creator = null, ?Closure $authorize = null): Target
     {
-        [$endpoint, $mode, $token] = $this->configurationInput($input);
+        [$endpoint, $mode, $token, $service] = $this->configurationInput($input);
         if ($mode === 'bearer' && $token === '') {
             $this->missingToken();
         }
         try {
-            return DB::transaction(function () use ($input, $creator, $authorize, $endpoint, $mode, $token): Target {
+            return DB::transaction(function () use ($input, $creator, $authorize, $endpoint, $mode, $token, $service): Target {
                 $this->admit($authorize);
+                $private = $this->privateFields($service, $input, $creator);
+                if ($service !== null && ! empty($input['connection_relay_id'])) {
+                    throw new TargetConnectorFailure(__('Private MCP inherits its SSH Target route.'), 'connection_relay_id', 'private_mcp_route_conflict');
+                }
                 $target = Target::query()->forceCreate([
                     'target_id' => (string) $input['target_id'],
                     'display_name' => (string) $input['display_name'],
@@ -98,7 +125,7 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
                 $this->bindings->onRegistration($target, $input['connection_relay_id'] ?? null);
                 $config = GenericMcpTargetConfig::query()->create([
                     'target_record_id' => $target->getKey(), 'endpoint_url' => $endpoint,
-                    'auth_mode' => $mode, 'binding_id' => (string) Str::ulid(),
+                    'auth_mode' => $mode, 'binding_id' => (string) Str::ulid(), ...$private,
                 ]);
                 if ($mode === 'bearer') {
                     $this->saveToken($target, $config, $token);
@@ -118,9 +145,7 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
     {
         return [
             'configuration_revision' => ['required', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/D'],
-            'mcp_endpoint_url' => ['required', 'string', 'url:https', 'max:2048'],
-            'mcp_auth_mode' => ['required', 'in:bearer,none'],
-            'mcp_bearer_token' => ['nullable', 'string'],
+            ...$this->rules(false),
         ];
     }
 
@@ -135,13 +160,15 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
     {
         return TargetConfigurationRevision::make($target, [
             'endpoint' => $config->endpoint_url, 'auth_mode' => $config->auth_mode, 'binding_id' => $config->binding_id,
+            'transport' => $config->transport, 'ssh_parent' => $config->ssh_target_record_id,
+            'ssh_binding' => $config->ssh_binding, 'service_ciphertext' => $config->getRawOriginal('private_service'),
         ], $credential?->authorityFingerprint());
     }
 
-    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null): TargetConnectorResult
+    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult
     {
-        [$endpoint, $mode, $token] = $this->configurationInput($input);
-        DB::transaction(function () use ($target, $input, $authorize, $endpoint, $mode, $token): void {
+        [$endpoint, $mode, $token, $service] = $this->configurationInput($input);
+        DB::transaction(function () use ($target, $input, $authorize, $endpoint, $mode, $token, $service, $actor): void {
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             $this->admit($authorize);
             $config = $this->config($locked);
@@ -149,7 +176,10 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
             if (! hash_equals($this->revision($locked, $config, $credential), (string) $input['configuration_revision'])) {
                 throw new TargetConnectorFailure(__('Target configuration changed. Reload before editing.'), 'configuration_revision', 'target_changed');
             }
-            $changed = $config->endpoint_url !== $endpoint || $config->auth_mode !== $mode;
+            $private = $this->privateFields($service, $input, $actor);
+            $changed = $config->endpoint_url !== $endpoint || $config->auth_mode !== $mode
+                || $config->transport !== $private['transport'] || $config->ssh_target_record_id !== $private['ssh_target_record_id']
+                || $config->ssh_binding !== $private['ssh_binding'] || $config->private_service !== $private['private_service'];
             if ($mode === 'bearer' && $token === '' && ($changed || $credential === null)) {
                 $this->missingToken();
             }
@@ -157,7 +187,14 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
                 return;
             }
 
-            $config->forceFill(['endpoint_url' => $endpoint, 'auth_mode' => $mode, 'binding_id' => (string) Str::ulid()])->save();
+            if ($service !== null && $locked->transportKind() !== 'direct') {
+                // Changing from a public HTTPS Relay to an inherited route
+                // retires the child's old independent route atomically.
+                $this->bindings->change($locked, $this->bindings->revision($locked), null);
+                $locked->refresh();
+            }
+            $config->forceFill(['endpoint_url' => $endpoint, 'auth_mode' => $mode,
+                'binding_id' => (string) Str::ulid(), ...$private])->save();
             if ($mode === 'bearer') {
                 $this->saveToken($locked, $config, $token, $credential);
             } else {
@@ -254,7 +291,8 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
         return GenericMcpTargetConfig::query()->whereIn('target_record_id', array_map(
             static fn (Target $target): string => (string) $target->getKey(), $targets))
             ->get()->mapWithKeys(static fn (GenericMcpTargetConfig $config): array => [
-                $config->target_record_id => ['mcp_auth_mode' => $config->auth_mode],
+                $config->target_record_id => ['mcp_auth_mode' => $config->auth_mode,
+                    ...($config->isPrivate() ? ['mcp_transport' => $config->transport] : [])],
             ])->all();
     }
 
@@ -268,18 +306,34 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
     }
 
     /** @param array<string,mixed> $input
-     * @return array{string,string,string}
+     * @return array{string,string,string,?PrivateMcpService}
      */
     private function configurationInput(array $input): array
     {
-        try {
-            // Full MCP endpoint, not an API base: preserve the exact path
-            // (including a meaningful trailing slash).
-            $endpoint = $this->policy->validate((string) $input['mcp_endpoint_url'])->url;
-        } catch (UnsafeOutboundTarget|OutboundRequestException) {
-            throw new TargetConnectorFailure(__('Enter a valid public HTTPS MCP endpoint without embedded credentials, query or fragment.'), 'mcp_endpoint_url', 'unsafe_target');
+        $transport = $input['mcp_transport'] ?? 'https';
+        $service = null;
+        if ($transport === 'https') {
+            try {
+                $endpoint = $this->policy->validate((string) ($input['mcp_endpoint_url'] ?? ''))->url;
+            } catch (UnsafeOutboundTarget|OutboundRequestException) {
+                throw new TargetConnectorFailure(__('Enter a valid public HTTPS MCP endpoint without embedded credentials, query or fragment.'), 'mcp_endpoint_url', 'unsafe_target');
+            }
+        } else {
+            try {
+                $service = match ($transport) {
+                    'ssh_subsystem' => PrivateMcpService::subsystem((string) ($input['mcp_subsystem'] ?? '')),
+                    'ssh_stdio' => PrivateMcpService::stdio((string) ($input['mcp_executable'] ?? ''),
+                        $this->arguments($input['mcp_arguments'] ?? null), $input['mcp_working_directory'] ?? null),
+                    'ssh_http' => PrivateMcpService::http((string) ($input['mcp_endpoint_url'] ?? ''),
+                        ($input['mcp_socket_kind'] ?? 'tcp') === 'unix' ? (string) ($input['mcp_remote_socket'] ?? '') : null),
+                    default => throw new InvalidArgumentException('Unsupported MCP transport.'),
+                };
+            } catch (InvalidArgumentException $exception) {
+                throw new TargetConnectorFailure(__($exception->getMessage()), 'mcp_transport', 'invalid_input');
+            }
+            $endpoint = $service->endpoint ?? '';
         }
-        $mode = (string) $input['mcp_auth_mode'];
+        $mode = $service !== null && $service->transport !== 'ssh_http' ? 'none' : (string) ($input['mcp_auth_mode'] ?? '');
         if (! in_array($mode, ['bearer', 'none'], true)) {
             throw new TargetConnectorFailure(__('Select a supported MCP authentication mode.'), 'mcp_auth_mode', 'invalid_input');
         }
@@ -288,7 +342,45 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
             throw new TargetConnectorFailure(__('Paste a valid bearer token without the Bearer prefix or whitespace.'), 'mcp_bearer_token', 'invalid_input');
         }
 
-        return [$endpoint, $mode, $token];
+        return [$endpoint, $mode, $token, $service];
+    }
+
+    /** @return list<string> */
+    private function arguments(mixed $text): array
+    {
+        if ($text === null || $text === '') {
+            return [];
+        }
+        if (! is_string($text)) {
+            throw new InvalidArgumentException('Invalid launcher arguments.');
+        }
+        $text = str_replace("\r\n", "\n", $text);
+        if (str_ends_with($text, "\n")) {
+            $text = substr($text, 0, -1);
+        }
+
+        return explode("\n", $text);
+    }
+
+    /** @param array<string,mixed> $input
+     * @return array{transport:string,ssh_target_record_id:?string,ssh_binding:?string,private_service:?array<string,mixed>}
+     */
+    private function privateFields(?PrivateMcpService $service, array $input, ?User $actor): array
+    {
+        if ($service === null) {
+            return ['transport' => 'https', 'ssh_target_record_id' => null, 'ssh_binding' => null, 'private_service' => null];
+        }
+        if (! $actor instanceof User) {
+            throw new TargetConnectorFailure(__('Explicit authorization to configure the selected SSH Target and run SSH commands is required.'), 'mcp_ssh_target', 'private_mcp_parent_not_admitted');
+        }
+        try {
+            $parent = $this->privateBinding->enroll($actor, (string) ($input['mcp_ssh_target'] ?? ''));
+        } catch (OutboundMcpFailure $exception) {
+            throw new TargetConnectorFailure(__('The selected SSH Target is unavailable or you cannot delegate a service from it.'), 'mcp_ssh_target', $exception->reason, $exception->details);
+        }
+
+        return ['transport' => $service->transport, 'ssh_target_record_id' => (string) $parent->target->getKey(),
+            'ssh_binding' => $parent->fingerprint(), 'private_service' => $service->toArray()];
     }
 
     private function missingToken(): never

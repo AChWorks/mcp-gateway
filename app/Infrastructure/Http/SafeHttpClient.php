@@ -75,9 +75,9 @@ final class SafeHttpClient
      * @param  array<string, mixed>  $json
      * @param  array<string, string>  $headers
      */
-    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null): SafeHttpResponse
     {
-        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget);
+        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute);
     }
 
     /**
@@ -114,9 +114,9 @@ final class SafeHttpClient
     }
 
     /** @param array<string, string> $headers */
-    public function delete(string $url, array $headers = [], ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    public function delete(string $url, array $headers = [], ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null): SafeHttpResponse
     {
-        return $this->send('DELETE', $url, $headers, [], 'none', null, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget);
+        return $this->send('DELETE', $url, $headers, [], 'none', null, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute);
     }
 
     /**
@@ -125,7 +125,7 @@ final class SafeHttpClient
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
      * @param  array<string,mixed>  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null): SafeHttpResponse
     {
         // Existing connector calls retain their operational settings exactly.
         // A new connector supplies its own budget instead of inheriting WP policy.
@@ -151,9 +151,19 @@ final class SafeHttpClient
         // before selecting the numeric, TLS-validated destination.
         $dnsStarted = $timing?->stamp() ?? 0;
         try {
-            $target = $chatgptFile
-                ? $this->targets->validateChatgptFileUrl($url, $deadlineNs)
-                : $this->targets->validate($url, 2048, $deadlineNs);
+            $privateSocket = null;
+            $target = null;
+            if ($privateRoute !== null) {
+                if ($chatgptFile || $relay !== null || ! extension_loaded('curl') || ! defined('CURLOPT_UNIX_SOCKET_PATH')) {
+                    throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forwarding is unavailable.', [], true);
+                }
+                $privateSocket = $privateRoute->socketFor($url);
+            } else {
+                $target = $chatgptFile
+                    ? $this->targets->validateChatgptFileUrl($url, $deadlineNs)
+                    : $this->targets->validate($url, 2048, $deadlineNs);
+            }
+            $destination = $target === null ? $url : $target->url;
         } finally {
             $timing?->finish('dns_policy_ms', $dnsStarted);
         }
@@ -181,7 +191,9 @@ final class SafeHttpClient
             // CURLOPT_NOPROXY; its scheme-prefixed proxy option controls both
             // and overrides ambient NO_PROXY (verified against real handler).
             $curlOptions = [];
-            if (filter_var($target->host, FILTER_VALIDATE_IP) === false) {
+            if ($privateSocket !== null) {
+                $curlOptions[CURLOPT_UNIX_SOCKET_PATH] = $privateSocket;
+            } elseif ($target !== null && filter_var($target->host, FILTER_VALIDATE_IP) === false) {
                 if (! defined('CURLOPT_RESOLVE')) {
                     throw new OutboundRequestException('runtime', 'Secure outbound DNS pinning is unavailable.', [], true);
                 }
@@ -222,23 +234,26 @@ final class SafeHttpClient
                 throw new OutboundRequestException('network_failure', 'Outbound request deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
             }
             $request->connectTimeout(min($connectTimeout, $remainingSeconds))->timeout($remainingSeconds);
+            if ($privateRoute !== null && $privateRoute->socketFor($url) !== $privateSocket) {
+                throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forward changed before dispatch.', [], true);
+            }
 
             $httpStarted = $timing?->stamp() ?? 0;
             $timing?->outboundCall();
             try {
                 $response = match ($format) {
                     'raw_body' => $request->withBody((string) $payload, $rawContentType ?? 'application/octet-stream')
-                        ->send($method, $target->url),
-                    'multipart' => $request->asMultipart()->send($method, $target->url, ['multipart' => $payload]),
+                        ->send($method, $destination),
+                    'multipart' => $request->asMultipart()->send($method, $destination, ['multipart' => $payload]),
                     'form' => $method === 'POST'
-                        ? $request->asForm()->post($target->url, $payload)
-                        : $request->asForm()->send($method, $target->url, ['form_params' => $payload]),
-                    'json' => $request->asJson()->post($target->url, $payload),
+                        ? $request->asForm()->post($destination, $payload)
+                        : $request->asForm()->send($method, $destination, ['form_params' => $payload]),
+                    'json' => $request->asJson()->post($destination, $payload),
                     default => match ($method) {
-                        'POST' => $request->asForm()->post($target->url, []),
-                        'DELETE' => $request->delete($target->url),
-                        'GET' => $request->get($target->url),
-                        default => $request->send($method, $target->url),
+                        'POST' => $request->asForm()->post($destination, []),
+                        'DELETE' => $request->delete($destination),
+                        'GET' => $request->get($destination),
+                        default => $request->send($method, $destination),
                     },
                 };
             } catch (ConnectionException|RequestException $exception) {

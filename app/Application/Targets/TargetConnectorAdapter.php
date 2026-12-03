@@ -31,7 +31,7 @@ interface TargetConnectorAdapter
     public function configurationRevision(Target $target): string;
 
     /** @param array<string, mixed> $input */
-    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null): TargetConnectorResult;
+    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult;
 
     public function connect(Target $target, ?Closure $authorize = null): TargetConnectorResult;
 

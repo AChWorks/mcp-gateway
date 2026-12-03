@@ -2,9 +2,15 @@
 
 namespace App\Application\Admin;
 
+use App\Application\Access\AccessControl;
+use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
+use App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport;
+use App\Infrastructure\Mcp\OutboundMcpFailure;
+use App\Models\User;
 
 final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresenter
 {
@@ -19,13 +25,16 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
             detailActionsView: 'admin.targets.connectors.generic-mcp.detail-actions',
             recoveryActionsView: 'admin.targets.connectors.generic-mcp.recovery-actions',
             validationAttributes: ['mcp_endpoint_url' => __('MCP endpoint URL'), 'mcp_auth_mode' => __('Authentication'),
-                'mcp_bearer_token' => __('Bearer token')],
+                'mcp_bearer_token' => __('Bearer token'), 'mcp_transport' => __('Transport'),
+                'mcp_ssh_target' => __('SSH Target'), 'mcp_subsystem' => __('Subsystem name'),
+                'mcp_executable' => __('Executable'), 'mcp_arguments' => __('Arguments'),
+                'mcp_working_directory' => __('Working directory'), 'mcp_remote_socket' => __('Remote socket path')],
         );
     }
 
     public function safeOldInputFields(): array
     {
-        return ['mcp_endpoint_url', 'mcp_auth_mode'];
+        return ['mcp_endpoint_url', 'mcp_auth_mode', 'mcp_transport', 'mcp_ssh_target', 'mcp_subsystem', 'mcp_executable', 'mcp_working_directory', 'mcp_socket_kind', 'mcp_remote_socket'];
     }
 
     public function registrationStatus(): string
@@ -35,8 +44,45 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
 
     public function details(Target $target): array
     {
-        return ['genericMcpConfig' => GenericMcpTargetConfig::forTarget($target),
-            'genericMcpHasCredential' => GenericMcpTargetConfig::credential($target) !== null];
+        $config = GenericMcpTargetConfig::forTarget($target);
+        $parentLabel = null;
+        $parentId = null;
+        $service = null;
+        $bindingProblem = null;
+        if ($config?->isPrivate()) {
+            $parent = $config->ssh_target_record_id === null ? null : Target::query()->find($config->ssh_target_record_id);
+            $actor = request()->user();
+            $access = app(AccessControl::class);
+            if ($parent instanceof Target && $actor instanceof User) {
+                if ($access->allows($actor, GatewayPermission::TargetsView, $parent)) {
+                    $parentLabel = $parent->display_name.' — '.$parent->target_id;
+                    $parentId = $parent->target_id;
+                }
+                if ($access->allows($actor, GatewayPermission::TargetsConfigure, $target)
+                    && ! in_array(false, $access->allowsTargetPermissions($actor, $parent,
+                        [GatewayPermission::TargetsConfigure, GatewayPermission::SshCommandRun]), true)) {
+                    try {
+                        $service = $config->service();
+                        $parentId = $parent->target_id;
+                    } catch (\Throwable) {
+                        $bindingProblem = 'private_mcp_binding_unavailable';
+                    }
+                }
+            }
+            try {
+                app(PrivateMcpBinding::class)->current($config);
+            } catch (OutboundMcpFailure $exception) {
+                $bindingProblem = $exception->reason;
+            }
+            if ($bindingProblem === null && ! PrivateMcpNativeTransport::available()) {
+                $bindingProblem = 'native_ssh_unavailable';
+            }
+        }
+
+        return ['genericMcpConfig' => $config,
+            'genericMcpHasCredential' => GenericMcpTargetConfig::credential($target) !== null,
+            'genericMcpParentLabel' => $parentLabel, 'genericMcpParentId' => $parentId,
+            'genericMcpPrivateService' => $service, 'genericMcpBindingProblem' => $bindingProblem];
     }
 
     public function inventory(array $targets): array
@@ -46,12 +92,13 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
 
     public function recovery(Target $target, array $details): array
     {
-        $connected = $target->getAttribute('connection_state') === TargetConnectionState::Connected;
+        $problem = $details['genericMcpBindingProblem'] ?? null;
+        $connected = $target->getAttribute('connection_state') === TargetConnectionState::Connected && $problem === null;
 
         return [
             'title' => $connected ? __('MCP connection verified') : __('MCP connection not verified'),
             'description' => __('A connection test checks the registered endpoint and its live tool catalog, not every downstream tool. Registration or a past successful test does not establish current reachability.'),
-            'reachability' => __('Run Test connection to check the current endpoint.'),
+            'reachability' => $problem === null ? __('Run Test connection to check the current endpoint.') : __('The private service binding is currently unavailable: :reason.', ['reason' => $problem]),
             'authorization' => __('Authorized Gateway users use this Target’s registered service authentication. Catalog annotations are not permission grants.'),
             'operation' => __('Live catalog inspection and tool calls follow the current Target permissions and Pause state.'),
             'history' => $target->last_error_code === null ? null

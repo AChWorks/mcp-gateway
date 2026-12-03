@@ -18,7 +18,7 @@ final class TargetFormInput
     {
         $input = $request->only($fields);
         foreach ($input as $field => $value) {
-            if (($field === 'url' || str_ends_with($field, '_url')) && ! self::safeUrl($value)) {
+            if (($field === 'url' || str_ends_with($field, '_url')) && ! self::safeUrl($value, $field === 'mcp_endpoint_url' && $request->input('mcp_transport') === 'ssh_http')) {
                 unset($input[$field]);
             }
         }
@@ -26,7 +26,7 @@ final class TargetFormInput
         return $input;
     }
 
-    private static function safeUrl(mixed $url): bool
+    private static function safeUrl(mixed $url, bool $allowHttp = false): bool
     {
         if (! is_string($url) || $url === '' || preg_match('/[\\x00-\\x20\\x7f]/', $url) === 1) {
             return false;
@@ -35,7 +35,7 @@ final class TargetFormInput
         $parts = parse_url($url);
 
         return is_array($parts)
-            && strtolower((string) ($parts['scheme'] ?? '')) === 'https'
+            && in_array(strtolower((string) ($parts['scheme'] ?? '')), $allowHttp ? ['https', 'http'] : ['https'], true)
             && is_string($parts['host'] ?? null) && $parts['host'] !== ''
             && ! isset($parts['user']) && ! isset($parts['pass'])
             && ! isset($parts['query']) && ! isset($parts['fragment']);

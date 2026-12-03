@@ -160,7 +160,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
         ], $credential?->authorityFingerprint());
     }
 
-    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null): TargetConnectorResult
+    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult
     {
         try {
             $base = $this->canonical((string) $input['api_base_url']);

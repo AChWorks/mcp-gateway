@@ -154,7 +154,7 @@ if ($evidenceColumns !== ["target_record_id", "kind", "transport_revision", "att
     throw new RuntimeException("Invalid installed Target check evidence schema.");
 }
 $genericMcpColumns = $pdo->query("SHOW COLUMNS FROM generic_mcp_target_configs")->fetchAll(PDO::FETCH_COLUMN);
-if ($genericMcpColumns !== ["target_record_id", "endpoint_url", "auth_mode", "binding_id", "created_at", "updated_at"]) {
+if ($genericMcpColumns !== ["target_record_id", "endpoint_url", "auth_mode", "binding_id", "created_at", "updated_at", "transport", "ssh_target_record_id", "ssh_binding", "private_service"]) {
     throw new RuntimeException("Invalid installed Generic MCP Target configuration schema.");
 }
 if ((int) $count !== 48 || (int) $owner !== 1 || $historic !== []) {

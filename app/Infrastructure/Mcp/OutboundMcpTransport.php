@@ -98,7 +98,7 @@ final readonly class OutboundMcpTransport
         }
 
         try {
-            return $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget);
+            return $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute);
         } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
             throw self::transportFailure($exception, $method);
         }
@@ -318,6 +318,65 @@ final readonly class OutboundMcpTransport
         }
     }
 
+    /**
+     * @template T
+     *
+     * @param  Closure():void  $guard
+     * @param  callable(OutboundMcpConnection):T  $operation
+     * @return T
+     */
+    public function withLineConnection(OutboundMcpConnection $endpoint, Closure $guard, callable $operation): mixed
+    {
+        $line = $endpoint->line ?? throw new \LogicException('Missing MCP stdio channel.');
+        $modern = $endpoint->using(self::MODERN);
+        $id = bin2hex(random_bytes(8));
+        $wire = $line->exchange(self::MODERN, 'server/discover', [], $id, $guard);
+        if ($wire === null) {
+            throw $this->failure('invalid_discovery', 'discovery', true);
+        }
+        $details = ['failure_origin' => 'downstream_mcp', 'failure_stage' => 'stdio_discovery'];
+        $protocol = null;
+        if (property_exists($wire, 'error')) {
+            if ($wire->error->code === -32601
+                || ($wire->error->code === -32022 && self::advertisesLegacyOnly($wire->error->data ?? null))) {
+                $protocol = self::LEGACY;
+            } else {
+                throw $this->rpcFailure(null, $modern, $wire->error, 'discovery');
+            }
+        } else {
+            $result = get_object_vars($wire->result);
+            if (! self::validDiscovery($result)) {
+                throw $this->failure('invalid_discovery', 'discovery', true, $details);
+            }
+            foreach ([self::MODERN, self::LEGACY] as $candidate) {
+                if (in_array($candidate->value, $result['supportedVersions'], true)) {
+                    $protocol = $candidate;
+                    break;
+                }
+            }
+        }
+        if ($protocol === null) {
+            throw $this->failure('unsupported_protocol', 'protocol', true, $details);
+        }
+        $connection = $endpoint->using($protocol);
+        if (! $protocol->isModern()) {
+            $wire = $line->exchange($protocol, 'initialize', [
+                'protocolVersion' => $protocol->value, 'capabilities' => (object) [],
+                'clientInfo' => ['name' => 'mcp-gateway', 'version' => '1'],
+            ], bin2hex(random_bytes(8)), $guard);
+            if ($wire === null) {
+                throw $this->failure('invalid_initialize', 'initialize', true);
+            }
+            if (property_exists($wire, 'error')) {
+                throw $this->rpcFailure(null, $connection, $wire->error, 'initialize');
+            }
+            $this->validateInitialize($wire->result, $protocol, ['failure_origin' => 'downstream_mcp', 'failure_stage' => 'stdio_initialize']);
+            $line->exchange($protocol, 'notifications/initialized', [], null, $guard);
+        }
+
+        return $operation($connection);
+    }
+
     public function requireHttpSuccess(SafeHttpResponse $response, OutboundMcpConnection $connection, int|string|null $id = null, string $stage = 'remote_http'): void
     {
         if ($response->status === 200) {
@@ -353,7 +412,7 @@ final readonly class OutboundMcpTransport
         );
     }
 
-    public function rpcFailure(SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation'): OutboundMcpFailure
+    public function rpcFailure(?SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation'): OutboundMcpFailure
     {
         // A JSON-RPC error attests a reported failure, not rollback of a
         // possibly dispatched application effect. Only actual profile
@@ -364,10 +423,10 @@ final readonly class OutboundMcpTransport
             $error->code === -32022 ? 'unsupported_protocol' : 'downstream_rpc_error',
             'unknown', $profile ? 'protocol' : 'operation', 'Downstream MCP returned a JSON-RPC error.',
             [
-                ...$this->rpcEvidence($error, $connection), 'http_status' => $response->status,
+                ...$this->rpcEvidence($error, $connection), ...($response === null ? [] : ['http_status' => $response->status]),
                 'failure_origin' => 'downstream_mcp', 'failure_stage' => $stage, 'request_not_sent' => false,
             ],
-            upstreamRequestId: $this->responseRequestId($response, $connection),
+            upstreamRequestId: $response === null ? null : $this->responseRequestId($response, $connection),
         );
     }
 
@@ -493,19 +552,7 @@ final readonly class OutboundMcpTransport
         }
         $connection = $connection->using($connection->protocol, $sessionId);
         try {
-            $result = $wire->result;
-            if (! is_string($result->protocolVersion ?? null)
-                || ! ($result->capabilities ?? null) instanceof stdClass
-                || ! ($result->serverInfo ?? null) instanceof stdClass
-                || ! is_string($result->serverInfo->name ?? null)
-                || $result->serverInfo->name === ''
-                || ! is_string($result->serverInfo->version ?? null)
-                || (property_exists($result, 'instructions') && ! is_string($result->instructions))) {
-                throw $this->failure('invalid_initialize', 'initialize', true, $details);
-            }
-            if ($result->protocolVersion !== $connection->protocol->value) {
-                throw $this->failure('unsupported_protocol', 'initialize', true, $details);
-            }
+            $this->validateInitialize($wire->result, $connection->protocol, $details);
         } catch (OutboundMcpFailure $exception) {
             // A matched result issued a usable session identifier; retire it
             // under the exact original cleanup fence even if the result was
@@ -517,6 +564,23 @@ final readonly class OutboundMcpTransport
         return $connection;
     }
 
+    /** @param array<string,mixed> $details */
+    private function validateInitialize(stdClass $result, ProtocolVersion $protocol, array $details): void
+    {
+        if (! is_string($result->protocolVersion ?? null)
+            || ! ($result->capabilities ?? null) instanceof stdClass
+            || ! ($result->serverInfo ?? null) instanceof stdClass
+            || ! is_string($result->serverInfo->name ?? null)
+            || $result->serverInfo->name === ''
+            || ! is_string($result->serverInfo->version ?? null)
+            || (property_exists($result, 'instructions') && ! is_string($result->instructions))) {
+            throw $this->failure('invalid_initialize', 'initialize', true, $details);
+        }
+        if ($result->protocolVersion !== $protocol->value) {
+            throw $this->failure('unsupported_protocol', 'initialize', true, $details);
+        }
+    }
+
     private function close(OutboundMcpConnection $connection, Closure $beforeCleanup, ?OperationTiming $timing): void
     {
         if ($connection->sessionId === null) {
@@ -524,7 +588,7 @@ final readonly class OutboundMcpTransport
         }
         $started = $timing?->stamp() ?? 0;
         try {
-            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget);
+            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget, $connection->privateRoute);
         } catch (Throwable) {
             // Best effort only; never replace the authoritative operation
             // result or attempt cleanup through a retired connection binding.

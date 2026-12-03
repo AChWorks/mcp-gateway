@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\Mcp;
 
+use App\Application\Targets\SshTargetConnectionException;
 use Closure;
 use InvalidArgumentException;
 use JsonException;
@@ -180,8 +181,13 @@ final class OutboundMcpLineChannel
 
     private function failure(string $reason, bool $dispatched, string $phase, ?Throwable $previous = null): OutboundMcpFailure
     {
+        if ($previous instanceof SshTargetConnectionException) {
+            $reason = $previous->reason;
+        }
+
         return new OutboundMcpFailure($reason, $dispatched ? 'unknown' : 'not_executed', $phase,
-            'Downstream MCP stdio exchange failed; no automatic replay occurred.', $this->details($dispatched, $phase),
+            'Downstream MCP stdio exchange failed; no automatic replay occurred.',
+            [...$this->details($dispatched, $phase), ...($previous instanceof SshTargetConnectionException ? $previous->diagnostics : [])],
             previous: $previous);
     }
 }
