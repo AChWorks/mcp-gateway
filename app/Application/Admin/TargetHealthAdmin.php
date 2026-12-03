@@ -27,6 +27,10 @@ final readonly class TargetHealthAdmin
         $arvanIds = array_map(static fn (Target $target): string => (string) $target->getKey(),
             array_filter($targets, static fn (Target $target): bool => $target->connector_type === 'arvancloud'));
         $probePaths = $arvanIds === [] ? [] : DB::table('arvan_api_target_configs')->whereIn('target_record_id', $arvanIds)->pluck('probe_path', 'target_record_id')->all();
+        $restIds = array_map(static fn (Target $target): string => (string) $target->getKey(),
+            array_filter($targets, static fn (Target $target): bool => $target->connector_type === 'generic_rest'));
+        $restProbePaths = $restIds === [] ? [] : DB::table('generic_rest_target_configs')->whereIn('target_record_id', $restIds)->pluck('probe_path', 'target_record_id')->all();
+        $restPersonal = $restIds === [] ? [] : array_fill_keys(DB::table('generic_rest_target_configs')->whereIn('target_record_id', $restIds)->where('auth_mode', 'user_oauth')->pluck('target_record_id')->all(), true);
         $result = [];
         foreach ($targets as $target) {
             $id = (string) $target->getKey();
@@ -35,6 +39,7 @@ final readonly class TargetHealthAdmin
                 'ssh_direct' => [TargetCheckEvidence::SSH_LOGIN => __('SSH host and login')],
                 'wp_ai_bridge' => [TargetCheckEvidence::WORDPRESS_METADATA => __('WordPress public metadata (not OAuth)')],
                 'generic_mcp' => [TargetCheckEvidence::GENERIC_MCP => __('MCP catalog discovery')],
+                'generic_rest' => [TargetCheckEvidence::REST_HTTPS => __('HTTPS HEAD (no credential)'), ...(isset($restPersonal[$id]) ? [] : [TargetCheckEvidence::REST_AUTH => __('Configured GET verification')])],
                 'arvancloud' => [TargetCheckEvidence::ARVAN_HTTPS => __('HTTPS HEAD (no key)'), TargetCheckEvidence::ARVAN_AUTH => __('Authenticated GET')],
                 default => [],
             };
@@ -43,7 +48,8 @@ final readonly class TargetHealthAdmin
             $routeUnavailable = isset($unavailable[$id]);
             foreach ($kinds as $kind => $name) {
                 $row = $slots?->get($kind);
-                $optional = $kind === TargetCheckEvidence::ARVAN_AUTH && ($probePaths[$id] ?? null) === null;
+                $optional = ($kind === TargetCheckEvidence::ARVAN_AUTH && ($probePaths[$id] ?? null) === null)
+                    || ($kind === TargetCheckEvidence::REST_AUTH && ($restProbePaths[$id] ?? null) === null);
                 $current = ! $routeUnavailable && ! $optional && $row !== null && $row->observed_at !== null && $row->transport_revision !== null
                     && (int) $row->transport_revision === (int) $target->transport_revision;
                 $failed = $current && $row->error_code !== null;

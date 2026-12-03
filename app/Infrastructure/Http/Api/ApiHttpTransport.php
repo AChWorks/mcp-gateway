@@ -17,16 +17,17 @@ final readonly class ApiHttpTransport
     public function __construct(private SafeHttpClient $http) {}
 
     /**
-     * @param  array<string, mixed>  $query
+     * @param  array<string, mixed>|ApiWireParameters  $query
      * @param  array<string, string>  $trustedHeaders  Connector-owned only.
      * @param  array<array-key, mixed>  $formFields  Form field names to scalar/list values.
      * @param  list<mixed>  $formFiles  Inline base64 file parts (not local server paths).
      */
     public function request(
-        string $registeredBase, string $method, string $relativePath, array $query = [],
+        string $registeredBase, string $method, string $relativePath, array|ApiWireParameters $query = [],
         ?string $jsonBody = null, array $trustedHeaders = [],
         ?string $bodyText = null, ?string $contentType = null,
         array $formFields = [], array $formFiles = [], ?string $accept = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
+        ?string $bodyBase64 = null, ?ApiWireParameters $serializedForm = null,
     ): SafeHttpResponse {
         if ($relativePath === '' || ! str_starts_with($relativePath, '/')
             || str_starts_with($relativePath, '//')
@@ -48,7 +49,7 @@ final readonly class ApiHttpTransport
         }
 
         $url = rtrim($registeredBase, '/').$relativePath;
-        if ($query !== []) {
+        if (is_array($query) && $query !== []) {
             foreach ($query as $key => $value) {
                 if ($key === '' || preg_match('/[\x00-\x1f\x7f]/', $key) === 1
                     || (! is_scalar($value) && ! is_array($value) && $value !== null)) {
@@ -58,12 +59,13 @@ final readonly class ApiHttpTransport
         }
         // Query is sent as structured HTTP options AFTER origin validation.
         // SafeHttpClient never accepts query-bearing destinations or redirects.
-        if (strlen(http_build_query($query, '', '&', PHP_QUERY_RFC3986)) > 32768) {
+        if (strlen(is_array($query) ? http_build_query($query, '', '&', PHP_QUERY_RFC3986) : $query->wire()) > 32768) {
             throw new OutboundRequestException('invalid_input', 'API query exceeds the single-request URL budget.', [], true);
         }
 
         $modes = (int) ($jsonBody !== null) + (int) ($bodyText !== null)
-            + (int) ($formFields !== [] || $formFiles !== []);
+            + (int) ($formFields !== [] || $formFiles !== [])
+            + (int) ($bodyBase64 !== null) + (int) ($serializedForm !== null);
         if ($jsonBody !== null && ! json_validate($jsonBody)) {
             throw new OutboundRequestException('invalid_input', 'Outbound JSON body is invalid.', [], true);
         }
@@ -87,7 +89,20 @@ final readonly class ApiHttpTransport
         $rawBody = $bodyText ?? $jsonBody;
         $rawType = null;
 
-        if ($formFields !== [] || $formFiles !== []) {
+        if ($bodyBase64 !== null) {
+            $bytes = base64_decode($bodyBase64, true);
+            if ($bytes === false || $contentType === null) {
+                throw new OutboundRequestException('invalid_input', 'Binary API body requires valid base64 and a content type.', [], true);
+            }
+            $rawBody = $bytes;
+            $rawType = $contentType;
+        } elseif ($serializedForm !== null) {
+            if ($contentType !== null && strtolower($contentType) !== 'application/x-www-form-urlencoded') {
+                throw new OutboundRequestException('invalid_input', 'Serialized form requires URL-encoded form media type.', [], true);
+            }
+            $rawBody = $serializedForm->wire();
+            $rawType = 'application/x-www-form-urlencoded';
+        } elseif ($formFields !== [] || $formFiles !== []) {
             if ($contentType !== null && ! in_array(strtolower($contentType), [
                 'multipart/form-data', 'application/x-www-form-urlencoded',
             ], true)) {

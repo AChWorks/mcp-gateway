@@ -10,6 +10,9 @@ use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetVault;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetVault;
+use App\Infrastructure\Connectors\GenericRest\RestCatalogSource;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
 use App\Infrastructure\Connectors\SshDirect\SshManagedReverseGateway;
@@ -17,11 +20,14 @@ use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
+use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\OutboundTargetPolicy;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
+use App\Infrastructure\OAuth\DownstreamOAuthGrant;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
 use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
+use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
 use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Infrastructure\OAuth\DownstreamOAuthProvider;
 use App\Infrastructure\OAuth\DownstreamOAuthRegistration;
@@ -229,6 +235,19 @@ function fixtureInterruptions(): array
             ['alter table target_credentials add column owner_slot', 1],
             ['alter table target_credentials add unique target_credential_owner_unique', 1],
         ],
+        '0001_01_01_000015_create_downstream_oauth_profiles' => [
+            ['create table downstream_oauth_profiles', 1],
+            ['alter table downstream_oauth_profiles add constraint downstream_oauth_profiles_target_record_id_foreign', 1],
+            ['alter table downstream_oauth_profiles add unique downstream_oauth_profiles_callback_key_unique', 1],
+        ],
+        '0001_01_01_000017_create_discovery_profiles' => [
+            ['create table discovery_profiles', 1],
+            ['alter table discovery_profiles add constraint discovery_profiles_owner_user_id_foreign', 1],
+        ],
+        '0001_01_01_000018_create_generic_rest_target_configs' => [
+            ['create table generic_rest_target_configs', 1],
+            ['alter table generic_rest_target_configs add constraint generic_rest_target_configs_target_record_id_foreign', 1],
+        ],
     ];
 }
 
@@ -253,6 +272,107 @@ function fixtureAssertOwnedDatabase(string $snapshot): void
             'Interrupted migration fixture must own the exact populated test database.');
     }
     requireFixture(count($data['targets']) > 0, 'Missing populated fixture identity.');
+}
+
+/** Populate native REST custody, without performing any provider operation. */
+function seedRestRecovery(): array
+{
+    $target = fixtureTarget('qa-pop-rest-static', 'generic_rest', 'disconnected');
+    $document = json_encode(['openapi' => '3.1.0', 'info' => ['title' => 'Restore fixture', 'version' => '1'],
+        'paths' => ['/items' => ['get' => ['parameters' => [['name' => 'tag', 'in' => 'query',
+            'schema' => ['$ref' => '../types.json#/Tag']]], 'responses' => ['200' => ['description' => 'OK']]]]]], JSON_THROW_ON_ERROR);
+    $config = GenericRestTargetConfig::query()->create([
+        'target_record_id' => $target->id, 'base_url' => 'https://rest.example.test/v1',
+        'auth_mode' => 'bearer', 'auth_options' => [], 'binding_id' => fixtureId(),
+        'spec_entrypoint' => 'api/openapi.json', 'spec_document' => $document,
+        'spec_bundle' => ['api/openapi.json' => $document, 'types.json' => '{"Tag":{"type":"string"}}'],
+        'reference_origins' => [], 'probe_path' => '/items',
+    ]);
+    $vault = app(GenericRestTargetVault::class);
+    $bindings = [['mode' => 'bearer', 'secret' => bin2hex(random_bytes(24))],
+        ['mode' => 'api_key', 'location' => 'cookie', 'name' => 'fixture', 'secret' => bin2hex(random_bytes(24))]];
+    $credential = fixtureCredential($target, GenericRestTargetConfig::PURPOSE, $vault->seal($target, $config, $bindings));
+    $evidence = ['static' => $target->id, 'static_credential' => $credential->id,
+        'static_config' => $config->catalogRevision(),
+        'static_secrets' => hash('sha256', json_encode($vault->open($target, $config, $credential)->secrets(), JSON_THROW_ON_ERROR))];
+
+    $service = fixtureTarget('qa-pop-rest-service', 'generic_rest', 'disconnected');
+    $config = GenericRestTargetConfig::query()->create([
+        'target_record_id' => $service->id, 'base_url' => 'https://rest.example.test/service',
+        'auth_mode' => 'client_credentials', 'auth_options' => [], 'binding_id' => fixtureId(),
+        'spec_url' => 'https://docs.example.test/openapi.json', 'reference_origins' => [],
+        'document_auth' => ['origin' => 'https://docs.example.test', 'bindings' => [
+            ['mode' => 'bearer', 'secret' => bin2hex(random_bytes(24))],
+        ]],
+    ]);
+    $issuer = 'https://provider.example.test/service';
+    $binding = hash('sha256', fixtureId());
+    $profile = DownstreamOAuthProfile::query()->create([
+        'target_record_id' => $service->id, 'revision' => hash('sha256', fixtureId()),
+        'callback_key' => DownstreamOAuthClientDocument::callbackKey($service->id, $issuer),
+        'binding_id' => $config->binding_id, 'route_hash' => DownstreamOAuthProfile::routeIdentity($service),
+        'encrypted_profile' => ['state' => 'ready', 'mode' => 'client_credentials',
+            'provider' => ['issuer' => $issuer, 'token_endpoint' => $issuer.'/token',
+                'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']],
+            'registration' => ['issuer' => $issuer, 'client_id' => 'restore-service',
+                'auth_method' => 'client_secret_basic', 'client_secret' => bin2hex(random_bytes(24)), 'assertion_audience' => 'endpoint'],
+            'scopes' => ['read'], 'resource_indicator' => null, 'grant_binding' => $binding],
+    ]);
+    $scope = DownstreamOAuthGrantScope::forTarget($service);
+    $tokens = DownstreamOAuthTokens::fromResponse([
+        'token_type' => 'Bearer', 'access_token' => bin2hex(random_bytes(24)), 'expires_in' => 3600, 'scope' => 'read',
+    ], CarbonImmutable::now(), ['read']);
+    $material = ['binding_hash' => $binding, 'tokens' => $tokens->material()];
+    $credential = DB::transaction(static function () use ($service, $scope, $material, $config, $tokens, $binding): TargetCredential {
+        Target::query()->whereKey($service->id)->lockForUpdate()->firstOrFail();
+
+        return DownstreamOAuthStore::createCredential($scope, DownstreamOAuthMachineGrant::PURPOSE,
+            app(DownstreamOAuthVault::class)->seal($scope, $material),
+            ['client_id' => 'restore-service', 'resource_url' => $config->base_url,
+                'binding_hash' => $binding, ...$tokens->expiryMetadata()]);
+    });
+
+    return [...$evidence, 'service' => $service->id, 'service_credential' => $credential->id,
+        'service_document' => hash('sha256', json_encode($config->document_auth, JSON_THROW_ON_ERROR)),
+        'service_profile' => hash('sha256', json_encode($profile->encrypted_profile, JSON_THROW_ON_ERROR)),
+        'service_grant' => hash('sha256', json_encode(app(DownstreamOAuthVault::class)->open($scope, $credential->encrypted_payload), JSON_THROW_ON_ERROR))];
+}
+
+function verifyRestRecovery(array $evidence): void
+{
+    $target = Target::query()->findOrFail($evidence['static']);
+    requireFixture($target->target_id === 'qa-pop-rest-static', 'Unexpected REST backup fixture identity.');
+    $config = GenericRestTargetConfig::forTarget($target);
+    $credential = GenericRestTargetConfig::credential($target);
+    requireFixture($config !== null && $credential !== null && $credential->id === $evidence['static_credential']
+        && $credential->owner_user_id === null && $config->catalogRevision() === $evidence['static_config'],
+        'Restored REST static credential or uploaded document identity changed.');
+    $secrets = app(GenericRestTargetVault::class)->open($target, $config, $credential)->secrets();
+    requireFixture(hash_equals($evidence['static_secrets'], hash('sha256', json_encode($secrets, JSON_THROW_ON_ERROR))),
+        'Restored REST static credentials cannot be opened by the native vault.');
+    $graph = app(RestCatalogSource::class)->open($config, null, static function (): void {}, $secrets);
+    $page = app(OpenApiOperationCatalog::class)->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph);
+    requireFixture($page['definition_projections'][0]['complete'] === true
+        && ($page['resolved_references']['https://gateway-upload.invalid/types.json#/Tag']['type'] ?? null) === 'string',
+        'Restored uploaded REST document/reference graph is unusable.');
+
+    $service = Target::query()->findOrFail($evidence['service']);
+    $config = GenericRestTargetConfig::forTarget($service);
+    $profile = DownstreamOAuthProfile::forTarget($service);
+    requireFixture($service->target_id === 'qa-pop-rest-service' && $config !== null && $profile !== null
+        && $profile->matches($service, $config->binding_id)
+        && hash_equals($evidence['service_document'], hash('sha256', json_encode($config->document_auth, JSON_THROW_ON_ERROR)))
+        && hash_equals($evidence['service_profile'], hash('sha256', json_encode($profile->encrypted_profile, JSON_THROW_ON_ERROR))),
+        'Restored REST service provider or separate document credential changed.');
+    $scope = DownstreamOAuthGrantScope::forTarget($service);
+    $credential = $scope->credentials(DownstreamOAuthMachineGrant::PURPOSE)->sole();
+    $material = app(DownstreamOAuthVault::class)->open($scope, $credential->encrypted_payload);
+    requireFixture($credential->id === $evidence['service_credential'] && $credential->owner_user_id === null
+        && hash_equals($evidence['service_grant'], hash('sha256', json_encode($material, JSON_THROW_ON_ERROR))),
+        'Restored service grant cannot be opened by native Target-owned vault.');
+    $grant = new DownstreamOAuthGrant($credential, DownstreamOAuthTokens::fromMaterial($material['tokens']), 1, false, false, []);
+    app(DownstreamOAuthMachineGrant::class)->assertGrant($service, $profile->encrypted_profile['grant_binding'], $grant, static function (): void {});
+    echo "PASS: native REST static, uploaded reference graph, document credential and Target-owned service grant verified without provider dispatch.\n";
 }
 
 // Candidate-only recovery evidence: real native encrypted profile/grant
@@ -342,6 +462,7 @@ if ($mode === 'personal-seed' || $mode === 'personal-verify') {
             'audience' => [$evidence['users']['revocation']['id']],
         ]);
         $evidence['discovery'] = [$view->id, $shared->id];
+        $evidence['rest'] = seedRestRecovery();
         requireFixture(file_put_contents($argv[3], json_encode($evidence, JSON_THROW_ON_ERROR), LOCK_EX) !== false, 'Cannot save recovery fixture evidence.');
         requireFixture(chmod($argv[3], 0600), 'Cannot protect recovery fixture evidence.');
         echo 'Seeded two native personal grants, approved provider, consumed callback and pending refresh/revocation claims.
@@ -349,6 +470,7 @@ if ($mode === 'personal-seed' || $mode === 'personal-verify') {
         exit(0);
     }
     $evidence = json_decode(file_get_contents($argv[3]), true, 512, JSON_THROW_ON_ERROR);
+    verifyRestRecovery($evidence['rest']);
     $target = Target::query()->findOrFail($evidence['target']);
     requireFixture($target->target_id === 'qa-pop-personal-oauth', 'Unexpected recovery fixture Target.');
     $profile = DownstreamOAuthProfile::forTarget($target);

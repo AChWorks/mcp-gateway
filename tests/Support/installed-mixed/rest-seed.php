@@ -1,0 +1,365 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Application\Targets\RestOAuthAccess;
+use App\Application\Targets\TargetTransportBinding;
+use App\Domain\Targets\Target;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
+use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
+use App\Models\User;
+use GuzzleHttp\Client as RestHttp;
+use Illuminate\Support\Facades\DB;
+use Mcp\Client as RestMcp;
+use Mcp\Client\Transport\HttpTransport as RestMcpTransport;
+
+require __DIR__.'/rest-peer.php';
+
+/** Native registered targets and an independently connected SDK in the owned fixture. */
+function qualifyInstalledRest(string $root, array $state, string $mode): array
+{
+    $check = static function (bool $ok, string $message): void {
+        if (! $ok) {
+            throw new RuntimeException($message);
+        }
+    };
+    $check(in_array($mode, ['direct', 'relay', 'offline', 'recovered', 'restore'], true), 'Unknown installed REST stage.');
+    $events = static fn (): array => installedRestEvents($root);
+    $count = static fn (string $event): int => count(array_keys($events(), $event, true));
+    $channels = static function () use ($root): int {
+        $path = $root.'/secrets/relay-client-debug.log';
+
+        return is_file($path) ? substr_count((string) file_get_contents($path), 'dynamic request: socks5 host 11.22.33.48 port 443') : 0;
+    };
+    $before = $events();
+    $channelStart = $channels();
+    $adapter = app(GenericRestTargetAdapter::class);
+    $transport = app(TargetTransportBinding::class);
+    $oauth = app(GenericRestOAuth::class);
+    $owner = User::query()->findOrFail($state['owner_id']);
+    $staticId = 'mixed-rest-static';
+    $serviceId = 'mixed-rest-service';
+    if ($mode === 'direct') {
+        $static = $adapter->register([
+            'target_id' => $staticId, 'display_name' => 'Installed REST static',
+            'rest_base_url' => 'https://11.22.33.48/rest/api', 'rest_auth_mode' => 'bearer',
+            'rest_auth_secret' => installedRestSecret($root, 'api'),
+            'rest_extra_auth' => [['mode' => 'api_key', 'location' => 'cookie', 'name' => 'fixture_auth', 'secret' => installedRestSecret($root, 'cookie')]],
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://11.22.33.48/rest/spec.json',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => installedRestSecret($root, 'document'),
+            'rest_probe_path' => '/health',
+        ], $owner);
+        $service = $adapter->register([
+            'target_id' => $serviceId, 'display_name' => 'Installed REST service',
+            'rest_base_url' => 'https://11.22.33.48/rest/service', 'rest_auth_mode' => 'client_credentials',
+            'rest_probe_path' => '/health',
+        ], $owner);
+        // The existing restricted operator can read this one static fixture,
+        // but cannot write or access the service fixture.
+        DB::table('user_target_access')->insert(['user_id' => $state['operator_id'], 'target_record_id' => $static->id, 'allowed' => true]);
+        DB::table('user_target_permission_denials')->insert(['user_id' => $state['operator_id'],
+            'target_record_id' => $static->id, 'permission' => 'rest.api.write']);
+    } else {
+        $static = Target::query()->where('target_id', $staticId)->sole();
+        $service = Target::query()->where('target_id', $serviceId)->sole();
+    }
+
+    $http = new RestHttp(['verify' => $root.'/secrets/tls.crt', 'proxy' => '', 'timeout' => 30, 'http_errors' => false]);
+    $connect = static function (string $token) use ($http): RestMcp {
+        $client = RestMcp::builder()->setClientInfo('installed-rest-sdk', '1.0.0')->setMaxRetries(0)
+            ->setInitTimeout(8)->setRequestTimeout(30)->build();
+        $client->connect(new RestMcpTransport(endpoint: 'https://11.22.33.45/mcp',
+            headers: ['Authorization' => 'Bearer '.$token], httpClient: $http));
+
+        return $client;
+    };
+    $client = $connect($state['owner_token']);
+    $call = static fn (string $tool, array $args): array => $client->callTool($tool, $args)->structuredContent ?? [];
+    $invoke = static fn (string $target, string $method, string $path, array $args = []): array => $call('rest-api-request',
+        ['target_id' => $target, 'method' => $method, 'path' => $path, ...$args]);
+    $health = static fn (string $target): array => $invoke($target, 'GET', '/health');
+    $assertHealth = static function (string $target, string $field) use ($health, $check): void {
+        $result = $health($target);
+        $check(($result['ok'] ?? false) && ($result['http_status'] ?? null) === 200
+            && ($result['data'][$field] ?? null) === true, 'Installed REST health request failed: '.($result['error']['code'] ?? 'unexpected projection'));
+    };
+
+    try {
+        $names = array_map(static fn ($tool) => $tool->name, $client->listTools()->tools);
+        $check(in_array('rest-api-request', $names, true), 'REST executor missing from live SDK catalog.');
+        if ($mode === 'offline') {
+            $errors = [];
+            foreach ([$staticId, $serviceId] as $id) {
+                $result = $health($id);
+                $code = $result['error']['code'] ?? null;
+                // An enabled, unchanged Relay with a stopped listener is a
+                // shared HTTP transport network failure, not an SSH route error.
+                $check(($result['ok'] ?? true) === false && $code === 'network_failure'
+                    && ($result['outcome'] ?? null) === 'failed' && $events() === $before,
+                    'Offline REST route returned unexpected result for '.$id.': '.($code ?? 'none'));
+                $errors[$id] = $code;
+            }
+            $page = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $staticId]);
+            $check(($page['ok'] ?? false) && ($page['coverage_complete'] ?? true) === false && ($page['items'] ?? null) === [],
+                'Offline REST catalog reported false coverage.');
+            $check($events() === $before, 'Offline REST route contacted peer or fell back to Direct.');
+
+            return ['offline_no_dispatch_or_fallback' => true, 'route_errors' => $errors];
+        }
+        if ($mode === 'recovered') {
+            $assertHealth($staticId, 'healthy');
+            $assertHealth($serviceId, 'service');
+            $check($channels() - $channelStart === 2 && count($events()) - count($before) === 2,
+                'Recovered REST route did not use the selected native SOCKS channel for each request.');
+
+            return ['recovered_cached_grant' => true, 'selected_relay_channels' => 2];
+        }
+        if ($mode === 'restore') {
+            $check($transport->change($static, $transport->revision($static), null)
+                && $transport->change($service, $transport->revision($service), null), 'REST explicit Direct restore failed.');
+            $checkpoint = $events();
+            $result = $health($serviceId);
+            $check(($result['ok'] ?? true) === false && ($result['error']['code'] ?? '') === 'oauth_provider_required'
+                && $events() === $checkpoint, 'Old service grant survived route restoration.');
+            $assertHealth($staticId, 'healthy');
+            $check($channels() === $channelStart, 'Explicit Direct unexpectedly used Relay.');
+
+            return ['explicit_direct' => true, 'old_service_profile_fenced' => true];
+        }
+        if ($mode === 'relay') {
+            $credential = GenericRestTargetConfig::credential($static)?->dispatchFingerprint();
+            $check($transport->change($static, $transport->revision($static), 'mixed-native-relay')
+                && $transport->change($service, $transport->revision($service), 'mixed-native-relay'), 'REST selected Relay binding failed.');
+            $static->refresh();
+            $service->refresh();
+            $check($static->transportKind() === 'relay' && $service->transportKind() === 'relay'
+                && GenericRestTargetConfig::credential($static)?->dispatchFingerprint() === $credential,
+                'REST route did not preserve static credential identity.');
+            $checkpoint = $events();
+            $stale = $health($serviceId);
+            $check(($stale['ok'] ?? true) === false && ($stale['error']['code'] ?? '') === 'oauth_provider_required'
+                && $events() === $checkpoint, 'Stale Direct OAuth service profile dispatched on Relay.');
+        }
+
+        $issuer = 'https://11.22.33.48/rest/issuer';
+        $authorize = static fn (): bool => true;
+        $metadata = $oauth->discover($service, $authorize, $issuer);
+        $oauth->configure($service, $authorize, $oauth->revision($service), $issuer, $metadata, 'fixture-rest',
+            'client_secret_basic', installedRestSecret($root, 'service'), ['read'], null);
+
+        $tokenCount = $count('token');
+        foreach ([$static, $service] as $target) {
+            $reach = $adapter->checkReachability($target);
+            $check(str_contains($reach->statusMessage, 'HTTP 401'), 'Unauthenticated HEAD did not omit all credentials.');
+            $adapter->test($target);
+        }
+        $assertHealth($staticId, 'healthy');
+        $assertHealth($serviceId, 'service');
+        $check($count('token') === $tokenCount + 1, 'Service token was not cached across real probe and SDK call.');
+        $grant = DownstreamOAuthGrantScope::forTarget($service)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->sole();
+        $check($grant->owner_user_id === null, 'Service token was stored as a personal grant.');
+
+        $spec = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $staticId]);
+        $check(($spec['ok'] ?? false) && ($spec['coverage_complete'] ?? false)
+            && count($spec['items'] ?? []) === 3, 'Real registered OpenAPI discovery failed.');
+        $item = $spec['items'][0];
+        $detail = $call('capability-detail', ['target_id' => $staticId, 'identity' => $item['identity']]);
+        $check(($detail['ok'] ?? false) && ($detail['definition_projection']['complete'] ?? false)
+            && ($detail['invocation']['tool'] ?? '') === 'rest-api-request'
+            && ($detail['operation']['path'] ?? '') === '/items/{id}'
+            && ($detail['resolved_references']['https://11.22.33.48/rest/types.json#/Tag']['type'] ?? '') === 'string',
+            'Actual OpenAPI external reference or executable definition is missing.');
+        $response = $invoke($staticId, 'GET', '/items/{id}', ['parameters' => [
+            'path' => ['id' => 'item-1'], 'query' => ['tag' => ['alpha', 'beta'], 'active' => true],
+        ]]);
+        $check(($response['ok'] ?? false) && ($response['data_format'] ?? '') === 'json'
+            && ($response['data']['query'] ?? '') === 'tag=alpha&tag=beta&active=true'
+            && ($response['data']['safe']['count'] ?? null) === 2
+            && array_key_exists('echo', $response['data']) && $response['data']['echo'] === null
+            && ($response['projection']['complete'] ?? true) === false
+            && ($response['projection']['body_redacted'] ?? false)
+            && ! str_contains(json_encode($response, JSON_THROW_ON_ERROR), installedRestSecret($root, 'api')),
+            'Actual SDK spec serialization or loss-aware JSON projection failed.');
+
+        $media = $call('capability-detail', ['target_id' => $staticId,
+            'identity' => ['kind' => 'http', 'method' => 'POST', 'path' => '/media']]);
+        $check(($media['definition_projection']['complete'] ?? false) && isset($media['invocation'])
+            && ($media['operation']['request_body']['content']['application/json']['schema']['type'] ?? '') === 'object'
+            && isset($media['resolved_references']['https://11.22.33.48/rest/types.json#/Media'])
+            && isset($media['resolved_references']['https://11.22.33.48/rest/types.json#/Payload']),
+            'Actual media type reference chain is incomplete.');
+        $partial = $call('capability-detail', ['target_id' => $staticId,
+            'identity' => ['kind' => 'http', 'method' => 'POST', 'path' => '/missing-media']]);
+        $check(($partial['ok'] ?? false) && ($partial['definition_projection']['complete'] ?? true) === false
+            && ! isset($partial['invocation']), 'Missing media type incorrectly advertised an executable definition.');
+        $content = $invoke($staticId, 'POST', '/media', ['parameters' => ['query' => ['filter' => ['value' => 'fixture']]],
+            'body_json' => '{"value":"fixture"}']);
+        $check(($content['ok'] ?? false) && ($content['http_status'] ?? null) === 200
+            && ($content['projection']['complete'] ?? false)
+            && ($content['data']['query_sha256'] ?? '') === hash('sha256', 'filter=%7B%22value%22%3A%22fixture%22%7D')
+            && ($content['data']['body_sha256'] ?? '') === hash('sha256', '{"value":"fixture"}'),
+            'Actual referenced media parameter/body wire differs (status/format: '.($content['http_status'] ?? 'none').'/'.($content['data_format'] ?? 'none').').');
+
+        // A provider may replace its registered document without any Gateway
+        // source/configuration change. Qualify the Swagger 2 default too.
+        $swaggerSwitch = $root.'/peer/rest-swagger-document';
+        touch($swaggerSwitch);
+        try {
+            $swagger = $invoke($staticId, 'GET', '/items/{id}', ['parameters' => [
+                'path' => ['id' => 'item-1'], 'query' => ['tag' => ['alpha', 'beta']],
+            ]]);
+            $check(($swagger['ok'] ?? false) && ($swagger['data']['query'] ?? '') === 'tag=alpha,beta',
+                'Actual Swagger array default was not csv.');
+        } finally {
+            unlink($swaggerSwitch);
+        }
+        $numbers = $invoke($staticId, 'GET', '/numbers');
+        $check(($numbers['ok'] ?? false) && ($numbers['data_format'] ?? '') === 'text'
+            && ($numbers['projection']['complete'] ?? false)
+            && ($numbers['data'] ?? '') === '{"id":9223372036854775808,"amount":9007199254740993.0,"safe":true}',
+            'Actual SDK lost exact numeric JSON text.');
+        $mutations = $count('api POST /numbers');
+        $numericMutation = $invoke($staticId, 'POST', '/numbers');
+        $check(($numericMutation['ok'] ?? false) && ($numericMutation['outcome'] ?? '') === 'completed'
+            && ($numericMutation['http_status'] ?? null) === 201 && ($numericMutation['data_format'] ?? '') === 'json'
+            && ($numericMutation['data']['amount'] ?? '') === '9007199254740993.0'
+            && ($numericMutation['data']['safe'] ?? false) && array_key_exists('echo', $numericMutation['data'])
+            && $numericMutation['data']['echo'] === null && ($numericMutation['projection']['complete'] ?? true) === false
+            && ($numericMutation['projection']['numeric_values_as_strings'] ?? false)
+            && ! str_contains(json_encode($numericMutation, JSON_THROW_ON_ERROR), installedRestSecret($root, 'api'))
+            && $count('api POST /numbers') === $mutations + 1, 'Actual numeric/redacted mutation lost outcome, digits or custody.');
+
+        $bytes = "\x00\xff".str_repeat('fixture-binary', 32);
+        $binary = $invoke($staticId, 'POST', '/binary', ['body_base64' => base64_encode($bytes), 'content_type' => 'application/octet-stream']);
+        $check(($binary['ok'] ?? false) && ($binary['data_format'] ?? '') === 'base64'
+            && ($binary['data'] ?? '') === base64_encode($bytes), 'Actual REST binary bytes changed.');
+        $form = $invoke($staticId, 'POST', '/form', ['form_pairs' => [
+            ['name' => 'tag', 'value' => 'a'], ['name' => 'tag', 'value' => 'b'], ['name' => 'enabled', 'value' => true],
+        ]]);
+        $check(($form['ok'] ?? false) && ($form['data']['wire'] ?? '') === 'tag=a&tag=b&enabled=true',
+            'Actual REST form ordering or repeated values changed.');
+
+        $rejections = $count('service POST /reject');
+        $denied = $invoke($serviceId, 'POST', '/reject');
+        $check(($denied['ok'] ?? true) === false && ($denied['outcome'] ?? '') === 'unknown'
+            && ($denied['retry_safe'] ?? true) === false
+            && $count('service POST /reject') === $rejections + 1 && $count('token') === $tokenCount + 1,
+            'Rejected mutation was replayed or misrepresented.');
+        $assertHealth($serviceId, 'service');
+        $check($count('token') === $tokenCount + 2, 'Explicit service recovery did not obtain a new token.');
+
+        if ($mode === 'direct') {
+            $operator = $connect($state['operator_token']);
+            try {
+                $operatorCall = static fn (string $target, string $method, string $path): array => $operator->callTool('rest-api-request',
+                    ['target_id' => $target, 'method' => $method, 'path' => $path])->structuredContent ?? [];
+                $ok = $operatorCall($staticId, 'GET', '/health');
+                $check(($ok['ok'] ?? false) && ($ok['data']['healthy'] ?? false), 'Scoped operator could not use permitted REST read.');
+                $checkpoint = $events();
+                $write = $operatorCall($staticId, 'POST', '/form');
+                $hidden = $operatorCall($serviceId, 'GET', '/health');
+                $check(($write['ok'] ?? true) === false && ($hidden['ok'] ?? true) === false && $events() === $checkpoint,
+                    'Scoped REST operator denial dispatched to peer.');
+            } finally {
+                $operator->disconnect();
+            }
+        }
+        $personal = $mode === 'direct' ? qualifyInstalledRestPersonal($root, $state, $owner, $client, $connect, $check) : null;
+        $wireRequests = count($events()) - count($before);
+        $observedChannels = $channels() - $channelStart;
+        $check($wireRequests > 0 && $observedChannels === ($mode === 'relay' ? $wireRequests : 0),
+            'Actual REST peer requests did not match selected native route evidence.');
+
+        return ['route' => $mode, 'catalog_reference' => true, 'ordered_query_and_form' => true,
+            'json_targeted_redaction' => true, 'swagger_default_csv' => true, 'media_type_reference_and_partial' => true,
+            'numeric_exact_text_and_redacted_mutation' => true, 'binary_bytes' => strlen($bytes), 'binary_sha256' => hash('sha256', $bytes),
+            'target_owned_oauth_cached_and_reacquired' => true, 'mutation_no_replay' => true,
+            'scoped_operator_checked' => $mode === 'direct', 'personal_oauth' => $personal, 'gateway_peer_https_requests' => $wireRequests,
+            'observed_peer_socks_channels' => $observedChannels];
+    } finally {
+        $client->disconnect();
+    }
+}
+
+/** Reuse the independent personal OAuth provider and existing second actor. */
+function qualifyInstalledRestPersonal(string $root, array $state, User $owner, RestMcp $ownerClient, Closure $connect, Closure $check): array
+{
+    $id = 'mixed-rest-personal';
+    $resource = 'https://11.22.33.48/personal/rest';
+    $issuer = 'https://11.22.33.48/issuer/rest';
+    $target = app(GenericRestTargetAdapter::class)->register(['target_id' => $id, 'display_name' => 'Installed REST personal',
+        'rest_base_url' => $resource, 'rest_auth_mode' => 'user_oauth', 'rest_probe_path' => '/health'], $owner);
+    $other = User::query()->findOrFail($state['personal_actor_id']);
+    DB::table('user_target_access')->insert(['user_id' => $other->id, 'target_record_id' => $target->id, 'allowed' => true]);
+    $oauth = app(GenericRestOAuth::class);
+    $guard = static fn (User $actor): Closure => app(RestOAuthAccess::class)->guard($actor, $target);
+    $secret = installedRestSecret($root, 'personal-client');
+    $registration = ['client_id' => 'fixture-rest-personal', 'secret' => $secret,
+        'redirect' => DownstreamOAuthClientDocument::redirectUri(DownstreamOAuthClientDocument::callbackKey($target->id, $issuer))];
+    file_put_contents($root.'/peer/rest-registration.json', json_encode($registration, JSON_THROW_ON_ERROR), LOCK_EX);
+    chmod($root.'/peer/rest-registration.json', 0600);
+    $metadata = $oauth->discover($target, $guard($owner), $issuer);
+    $oauth->configure($target, $guard($owner), $oauth->revision($target), $issuer, $metadata, $registration['client_id'],
+        'client_secret_post', $secret, ['read'], $resource);
+    $http = new RestHttp(['verify' => $root.'/secrets/tls.crt', 'proxy' => '', 'timeout' => 30, 'http_errors' => false, 'allow_redirects' => false]);
+    $events = static function () use ($root): array {
+        $path = $root.'/peer/personal-events';
+
+        return is_file($path) ? (file($path, FILE_IGNORE_NEW_LINES) ?: []) : [];
+    };
+    $count = static fn (string $event): int => count(array_keys($events(), 'rest '.$event, true));
+    $invoke = static fn (RestMcp $client): array => $client->callTool('rest-api-request',
+        ['target_id' => $id, 'method' => 'GET', 'path' => '/health'])->structuredContent ?? [];
+    $link = static function (User $actor, string $account) use ($target, $oauth, $guard, $http, $check): void {
+        $session = bin2hex(random_bytes(20));
+        $url = $oauth->link($target->fresh(), $actor, $guard($actor), $session);
+        $response = $http->get($url, ['headers' => ['Cookie' => 'fixture_account='.$account]]);
+        $check($response->getStatusCode() === 302, 'Independent REST OAuth consent failed.');
+        $callback = $response->getHeaderLine('Location');
+        $redirect = explode('?', $callback, 2)[0];
+        parse_str((string) parse_url($callback, PHP_URL_QUERY), $parameters);
+        $check(isset($parameters['state'], $parameters['code'], $parameters['iss']), 'REST provider callback incomplete.');
+        app(DownstreamOAuthLifecycle::class)->complete($oauth->binding($target->fresh(), $actor, $guard($actor), true),
+            $parameters['state'], $session, $redirect, $parameters['code'], $parameters['iss'], null);
+    };
+    $otherClient = $connect($state['personal_actor_token']);
+    try {
+        $link($owner, 'alpha');
+        $checkpoint = $events();
+        $unlinked = $invoke($otherClient);
+        $check(($unlinked['error']['code'] ?? '') === 'oauth_link_required' && $events() === $checkpoint,
+            'Unlinked REST account inherited another user grant.');
+        $link($other, 'beta');
+        $check(($invoke($ownerClient)['data']['account'] ?? '') === 'alpha'
+            && ($invoke($otherClient)['data']['account'] ?? '') === 'beta', 'Personal REST accounts were not isolated.');
+        $short = $root.'/peer/rest-short-alpha';
+        touch($short);
+        try {
+            $link($owner, 'alpha');
+        } finally {
+            unlink($short);
+        }
+        sleep(2);
+        $refresh = $count('refresh_token alpha');
+        $check(($invoke($ownerClient)['data']['account'] ?? '') === 'alpha' && $count('refresh_token alpha') === $refresh + 1,
+            'Expired personal REST grant was not rotated exactly once.');
+        $revocations = $count('revoke');
+        $check($oauth->disconnect($target->fresh(), $owner, $guard($owner)) === 'revoked'
+            && $count('revoke') === $revocations + 2, 'Personal REST provider revocation failed.');
+        $checkpoint = $events();
+        $unlinked = $invoke($ownerClient);
+        $check(($unlinked['error']['code'] ?? '') === 'oauth_link_required' && $events() === $checkpoint
+            && ($invoke($otherClient)['data']['account'] ?? '') === 'beta',
+            'Personal REST disconnect affected another user or allowed dispatch.');
+
+        return ['real_pkce_code_exchange' => true, 'two_actor_isolation' => true, 'actual_expiry_refresh' => true,
+            'provider_revocation' => true, 'unlinked_no_dispatch' => true];
+    } finally {
+        $otherClient->disconnect();
+    }
+}

@@ -494,7 +494,12 @@ final class SshJobLifecycleRecoveryTest extends TestCase
         $first = DB::table('ssh_command_jobs')->where('id', $id)->first();
         $originalExpiry = Carbon::parse($first->admission_expires_at);
         self::assertSame(60, (int) $first->reconcile_grace_seconds);
-        $start = Carbon::now();
+        // Anchor the simulated elapsed time to the durable creation stamp.
+        // A later wall-clock read can cross a second boundary and make the
+        // intended 29-second transition occur at or after the 30-second fence.
+        $start = Carbon::parse($first->created_at);
+        self::assertSame($start->copy()->addSeconds(30)->timestamp,
+            Carbon::parse($first->preparing_expires_at)->timestamp);
         $transition = new \ReflectionMethod(SshJobCoordinator::class, 'transition');
         $renew = new \ReflectionMethod(SshJobCoordinator::class, 'reserveDispatchLease');
 

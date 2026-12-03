@@ -49,8 +49,15 @@ final class TargetOAuthCallbackController extends Controller
                 is_string($error) ? $error : null,
             );
 
-            return redirect()->route($result->returnRoute, ['target' => $result->target->target_id])
-                ->with('status', $result->statusMessage);
+            $redirect = redirect()->route($result->returnRoute, ['target' => $result->target->target_id]);
+            if ($result->failureReason !== null) {
+                $reference = OperationDiagnostics::failure($handler->oauthCallbackDiagnosticOperation(), $result->failureReason);
+
+                return $redirect->withErrors(['target' => $result->statusMessage])
+                    ->with('diagnostic_code', $result->failureReason)->with('diagnostic_reference', $reference);
+            }
+
+            return $redirect->with('status', $result->statusMessage);
         } catch (TargetConnectorFailure $exception) {
             // Public callback diagnostics retain the safe classification only,
             // never Target identity, rejected addresses, URLs or authorization data.

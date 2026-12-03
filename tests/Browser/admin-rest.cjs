@@ -1,0 +1,126 @@
+'use strict';
+// Existing disposable loopback fixture; all provider traffic is mocked.
+const assert = require('node:assert/strict');
+const {chromium} = require('playwright');
+const base = process.env.GATEWAY_BROWSER_BASE_URL;
+if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
+
+async function layout(page, label) {
+    await page.waitForFunction(() => document.readyState === 'complete' &&
+        getComputedStyle(document.querySelector('main')).display !== 'none');
+    for (const width of [360, 390, 768, 1440]) {
+        await page.setViewportSize({width, height: 950});
+        for (const colorScheme of ['light', 'dark']) {
+            await page.emulateMedia({colorScheme});
+            const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+            assert.ok(overflow <= 2, JSON.stringify({label, width, colorScheme, overflow}));
+        }
+    }
+}
+
+async function confirm(page, selector) {
+    const password = page.locator(selector);
+    await password.fill('isolated-browser-password');
+    const approval = password.locator('xpath=ancestor::form[1]').locator('[data-admin-owner-approval-input]:visible');
+    if (await approval.count()) await approval.check();
+}
+
+(async () => {
+    const browser = await chromium.launch({headless: true});
+    try {
+        for (const variant of ['js', 'native']) {
+            const context = await browser.newContext({viewport: {width: 1440, height: 950}, javaScriptEnabled: variant === 'js'});
+            const page = await context.newPage();
+            const errors = [];
+            page.on('pageerror', error => errors.push(error.message));
+            let deny = true;
+            await context.route('https://provider.browser.test/rest/authorize**', async route => {
+                const url = new URL(route.request().url());
+                assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+                const callback = new URL(url.searchParams.get('redirect_uri'));
+                const query = new URLSearchParams({state: url.searchParams.get('state'), ...(deny ? {error: 'access_denied'} : {code: 'fixture-rest'})});
+                await route.fulfill({status: 302, headers: {location: base + callback.pathname + '?' + query}});
+            });
+            await page.goto(base + '/__browser__/personal-oauth/' + variant);
+            await page.goto(base + '/admin/targets/create?connector_type=generic_rest');
+            const id = 'browser-rest-' + variant;
+            const target = base + '/admin/targets/' + id;
+            const field = name => page.locator('#rest-create-' + name);
+            await page.locator('#target_id').fill(id);
+            await page.locator('#display_name').fill('Browser REST ' + variant);
+            await field('rest_base_url').fill('https://rest.browser.test/v1');
+            if (variant === 'js') {
+                assert.equal(await field('rest_auth_secret').isEnabled(), false);
+                await field('rest_auth_mode').focus();
+                await page.keyboard.press('ArrowDown');
+                assert.equal(await field('rest_auth_mode').inputValue(), 'bearer');
+            } else {
+                await field('rest_auth_mode').selectOption('bearer');
+            }
+            await field('rest_auth_secret').fill('browser-rest-static');
+            await page.getByText('Additional authentication bindings (optional)', {exact: true}).click();
+            await page.locator('#rest-create-extra-0-mode').selectOption('api_key');
+            await page.locator('#rest-create-extra-0-name').fill('X-Fixture');
+            await page.locator('#rest-create-extra-0-secret').fill('browser-rest-extra');
+            await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
+            await field('rest_spec_source').selectOption('upload');
+            await field('rest_spec_file').setInputFiles({
+                name: 'fixture.json', mimeType: 'application/json',
+                buffer: Buffer.from(JSON.stringify({openapi: '3.1.0', info: {title: 'REST fixture', version: '1'}, paths: {'/health': {get: {operationId: 'health', responses: {'200': {description: 'OK'}}}}}})),
+            });
+            await field('rest_probe_path').fill('/health');
+            await layout(page, variant + ' enrollment');
+            await confirm(page, '#rest-create-current_password');
+            await page.getByRole('button', {name: 'Register Target', exact: true}).click();
+            await page.waitForURL(url => url.pathname === new URL(target).pathname);
+            assert.ok(!(await page.content()).includes('browser-rest-static'));
+            assert.ok(!(await page.content()).includes('browser-rest-extra'));
+            await page.getByRole('button', {name: 'Check HTTPS endpoint (no credential)'}).click();
+            await page.getByRole('button', {name: 'Verify configured GET request'}).click();
+            await page.getByText('Configured read-only GET verification succeeded (HTTP 200).', {exact: true}).first().waitFor();
+            await page.getByRole('link', {name: 'Discover API operations'}).click();
+            await page.waitForURL(url => url.pathname === '/admin/discovery');
+            const health = page.getByRole('row').filter({hasText: id}).filter({hasText: '/health'});
+            await health.waitFor();
+            assert.equal(await health.count(), 1);
+            await health.getByRole('link', {name: 'Details'}).click();
+            await page.getByRole('heading', {name: 'GET /health', exact: true}).waitFor();
+            await page.goto(target + '/edit?section=api-connection');
+            await page.locator('#rest-edit-rest_auth_mode').selectOption('user_oauth');
+            if (variant === 'js') assert.equal(await page.locator('#rest-edit-rest_auth_secret').isEnabled(), false);
+            await confirm(page, '#rest-edit-current_password');
+            await page.getByRole('button', {name: 'Save API connection settings'}).click();
+            await page.waitForURL(url => url.pathname === new URL(target).pathname);
+            await page.getByRole('link', {name: 'OAuth provider settings'}).click();
+            await page.locator('#rest-discovery-issuer').fill('https://provider.browser.test/rest');
+            await page.getByRole('button', {name: 'Discover provider', exact: true}).click();
+            await page.getByRole('heading', {name: 'Review discovered provider'}).waitFor();
+            await layout(page, variant + ' provider review');
+            await page.locator('#rest-oauth-client_id').fill('fixture-rest-client');
+            await page.locator('#rest-oauth-client-auth').selectOption('none');
+            await page.locator('#rest-oauth-scopes').fill('read');
+            await confirm(page, '#rest-oauth-current_password');
+            await page.getByRole('button', {name: 'Save provider configuration'}).click();
+            await page.waitForURL(url => url.pathname === new URL(target).pathname);
+            await page.getByRole('link', {name: 'Your connection'}).click();
+            await page.getByRole('button', {name: 'Link account', exact: true}).click();
+            await page.waitForURL(url => url.pathname === new URL(target + '/oauth-account').pathname);
+            await page.getByText('Account authorization did not complete. Check your current connection status.').first().waitFor();
+            deny = false;
+            await page.getByRole('button', {name: 'Link account', exact: true}).click();
+            await page.waitForURL(url => url.pathname === new URL(target + '/oauth-account').pathname);
+            await page.getByText('Connected', {exact: true}).first().waitFor();
+            await layout(page, variant + ' personal account');
+            assert.ok(!(await page.content()).includes('browser-rest-personal'));
+            await page.getByRole('button', {name: 'Test my connection'}).click();
+            await page.getByText('Your configured GET verification succeeded.', {exact: true}).first().waitFor();
+            await page.getByText('Disconnect', {exact: true}).first().click();
+            await page.getByLabel('Disconnect my personal account').check();
+            await page.getByRole('button', {name: 'Disconnect', exact: true}).click();
+            await page.getByText('Not linked', {exact: true}).first().waitFor();
+            assert.deepEqual(errors, []);
+            await context.close();
+            console.log('PASS: REST ' + variant + ': enrollment, uploaded catalog, auth mode, provider review, denial/retry, personal disconnect, responsive themes');
+        }
+    } finally { await browser.close(); }
+})().catch(error => { console.error(error.stack || String(error)); process.exitCode = 1; });

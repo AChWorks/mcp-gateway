@@ -19,7 +19,7 @@
                 @csrf
                 <button type="submit" class="button {{ $oauthStatus['state'] === 'connected' ? 'button-secondary' : 'button-primary' }}">{{ $oauthStatus['linked'] ? ($oauthStatus['state'] === 'additional_scope' && !($oauthStatus['scope_details_unknown'] ?? false) ? __('Grant additional permission') : __('Reconnect')) : __('Link account') }}</button>
             </form>
-            @if($oauthStatus['linked'])
+            @if($oauthStatus['linked'] && ($oauthTestAvailable ?? true))
                 <form method="post" action="{{ route('admin.targets.oauth-account.test', ['target' => $target->target_id]) }}">
                     @csrf
                     <button type="submit" class="button button-secondary" @disabled($target->operations_paused)>{{ __('Test my connection') }}</button>

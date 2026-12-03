@@ -177,9 +177,15 @@ $discoveryProfileColumns = $pdo->query("SHOW COLUMNS FROM discovery_profiles")->
 if ($discoveryProfileColumns !== ["id", "owner_user_id", "name", "revision", "selection", "audience", "created_at", "updated_at"]) {
     throw new RuntimeException("Invalid installed Discovery profile schema.");
 }
-if ((int) $count !== 50 || (int) $owner !== 1 || $historic !== []) {
+$genericRestColumns = $pdo->query("SHOW COLUMNS FROM generic_rest_target_configs")->fetchAll(PDO::FETCH_COLUMN);
+if ($genericRestColumns !== ["target_record_id", "base_url", "auth_mode", "auth_options", "binding_id",
+    "spec_url", "spec_document", "spec_entrypoint", "spec_bundle", "document_auth", "reference_origins",
+    "probe_path", "created_at", "updated_at"]) {
+    throw new RuntimeException("Invalid installed Generic REST Target configuration schema.");
+}
+if ((int) $count !== 51 || (int) $owner !== 1 || $historic !== []) {
     throw new RuntimeException(sprintf("Invalid installed schema/users: tables=%d owners=%d", $count, $owner));
 }
-printf("PASS: packaged v3 fresh installation, 50 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
+printf("PASS: packaged v3 fresh installation, 51 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
     count($migrations));
 '

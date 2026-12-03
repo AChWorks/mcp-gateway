@@ -8,6 +8,7 @@ use App\Application\Targets\TargetConnectorAdapter;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
 use App\Application\Targets\TargetEndpointPreflight;
+use App\Application\Targets\TargetEndpointReachability;
 use App\Application\Targets\TargetEnrollmentPreflight;
 use App\Application\Targets\TargetOperationGate;
 use App\Application\Targets\TargetPreflightResult;
@@ -35,7 +36,7 @@ use RuntimeException;
  * One registered Arvan HTTP API root per Target. Distinct products/regions may
  * register separate Targets, never a request-supplied host or credential.
  */
-final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, TargetEnrollmentPreflight, TargetPublicMetadataContributor
+final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, TargetEndpointReachability, TargetEnrollmentPreflight, TargetPublicMetadataContributor
 {
     public function __construct(
         private OutboundTargetPolicy $policy,

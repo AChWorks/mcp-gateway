@@ -19,6 +19,18 @@ return new class extends Migration
                 $table->timestamps();
             });
         }
+        // MariaDB commits CREATE TABLE before the separate constraint DDL.
+        // Resume any missing constraint after a stopped migration.
+        if (! Schema::hasForeignKey('downstream_oauth_profiles', ['target_record_id'])) {
+            Schema::table('downstream_oauth_profiles', static function (Blueprint $table): void {
+                $table->foreign('target_record_id')->references('id')->on('targets')->cascadeOnDelete();
+            });
+        }
+        if (! Schema::hasIndex('downstream_oauth_profiles', ['callback_key'], 'unique')) {
+            Schema::table('downstream_oauth_profiles', static function (Blueprint $table): void {
+                $table->unique('callback_key');
+            });
+        }
     }
 
     public function down(): void

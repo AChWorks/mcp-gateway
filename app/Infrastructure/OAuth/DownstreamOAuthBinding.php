@@ -28,9 +28,17 @@ final readonly class DownstreamOAuthBinding
         public ?LocalSocks5Route $relay,
         public OutboundHttpBudget $budget,
         private Closure $guard,
+        public bool $sendResource = true,
+        public ?string $resourceIndicator = null,
     ) {
         $this->scope = DownstreamOAuthGrantScope::forUser($target, $actor);
         $registration->assertCompatible($provider);
+    }
+
+    /** @return array<string,string> */
+    public function resourceParameters(): array
+    {
+        return $this->sendResource ? ['resource' => $this->resourceIndicator ?? $this->resource] : [];
     }
 
     public function assertCurrent(): void

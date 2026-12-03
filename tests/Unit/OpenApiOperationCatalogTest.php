@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use InvalidArgumentException;
 use Tests\TestCase;
@@ -328,6 +329,68 @@ JSON;
         self::assertSame([true, true, false], array_column($page['definition_projections'], 'complete'));
         self::assertSame($spec['definitions']['Item'], $page['operations'][1]['request_body']['content']['application/json']['schema']);
         self::assertSame($reader->page($spec, exactMethod: 'POST', exactPath: '/alias')['operations'][0], $page['operations'][1]);
+    }
+
+    public function test_operation_parameter_overrides_path_parameter_and_wire_metadata_is_opt_in(): void
+    {
+        $spec = [
+            'openapi' => '3.1.2',
+            'paths' => ['/items' => [
+                'parameters' => [['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true, 'schema' => ['type' => 'array']]],
+                'get' => ['parameters' => [['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => false, 'schema' => ['type' => 'array']]]],
+            ]],
+        ];
+        $catalog = new OpenApiOperationCatalog;
+        $native = $catalog->page($spec, withProjection: true);
+        self::assertSame([['name' => 'tag', 'in' => 'query', 'required' => false, 'schema' => ['type' => 'array']]], $native['operations'][0]['parameters']);
+        $rich = $catalog->page($spec, withProjection: true, includeWireMetadata: true);
+        self::assertCount(1, $rich['operations'][0]['parameters']);
+        self::assertFalse($rich['operations'][0]['parameters'][0]['explode']);
+        self::assertSame('form', $rich['operations'][0]['parameters'][0]['style']);
+        self::assertSame('3.1.2', $rich['operations'][0]['specification_version']);
+        self::assertTrue($rich['definition_projections'][0]['complete']);
+        $spec['paths']['/items']['get']['parameters'][] = $spec['paths']['/items']['get']['parameters'][0];
+        self::assertSame(['duplicate_parameter'], $catalog->page($spec, withProjection: true)['definition_projections'][0]['issues']);
+    }
+
+    public function test_external_schema_rebasing_respects_instance_names_and_partial_dialects(): void
+    {
+        $reader = new OpenApiOperationCatalog;
+        $root = ['openapi' => '3.2.0', 'paths' => [
+            '/items' => ['post' => ['requestBody' => ['content' => ['application/json' => [
+                'schema' => ['$ref' => 'models/item.json'],
+            ]]]]],
+        ]];
+        $names = ['default', 'example', 'examples', 'x-custom', '$id', '$ref', 'properties'];
+        $property = ['$ref' => '../types.json#/Text'];
+        $model = ['type' => 'object', 'properties' => array_fill_keys($names, $property),
+            'default' => ['$ref' => 'instance-data'], 'examples' => [['$ref' => 'instance-example']]];
+        $documents = [
+            'https://spec.example.test/models/item.json' => $model,
+            'https://spec.example.test/types.json' => ['Text' => ['type' => 'string']],
+        ];
+        $graph = new OpenApiDocumentReferences('https://spec.example.test/api.json', $root,
+            fn (string $uri): mixed => $documents[$uri] ?? null);
+        $page = $reader->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        $schema = $page['operations'][0]['request_body']['content']['application/json']['schema'];
+        foreach ($names as $name) {
+            self::assertSame(['$ref' => 'https://spec.example.test/types.json#/Text'], $schema['properties'][$name]);
+        }
+        self::assertSame($model['default'], $schema['default']);
+        self::assertSame($model['examples'], $schema['examples']);
+        self::assertSame(['type' => 'string'], $page['resolved_references']['https://spec.example.test/types.json#/Text']);
+        $root['jsonSchemaDialect'] = 'https://schemas.example.test/custom';
+        $graph = new OpenApiDocumentReferences('https://spec.example.test/api.json', $root,
+            fn (string $uri): mixed => $documents[$uri] ?? null);
+        $page = $reader->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertFalse($page['catalog_projection']['complete']);
+        self::assertSame(['unsupported_schema_dialect'], $page['definition_projections'][0]['issues']);
+        unset($root['jsonSchemaDialect']);
+        $documents['https://spec.example.test/models/item.json']['$schema'] = 'https://schemas.example.test/custom';
+        $graph = new OpenApiDocumentReferences('https://spec.example.test/api.json', $root,
+            fn (string $uri): mixed => $documents[$uri] ?? null);
+        self::assertFalse($reader->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph)['definition_projections'][0]['complete']);
     }
 
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void

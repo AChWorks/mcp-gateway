@@ -10,5 +10,6 @@ final readonly class TargetOAuthCallbackResult
         public Target $target,
         public string $statusMessage,
         public string $returnRoute = 'admin.targets.show',
+        public ?string $failureReason = null,
     ) {}
 }

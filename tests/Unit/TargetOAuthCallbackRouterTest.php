@@ -9,6 +9,7 @@ use App\Application\Targets\TargetOAuthCallbackHandler;
 use App\Application\Targets\TargetOAuthCallbackRouter;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetAdapter;
 use Mockery;
 use Tests\TestCase;
@@ -27,9 +28,11 @@ final class TargetOAuthCallbackRouterTest extends TestCase
         $this->app->instance(ArvanApiTargetAdapter::class, $other);
         // Generic MCP is now callback-capable. Keep the router unit test
         // isolated from persistence, and verify the additional handler is checked.
-        $generic = Mockery::mock(TargetConnectorAdapter::class, TargetOAuthCallbackHandler::class);
-        $generic->shouldReceive('ownsOAuthState')->once()->with($hash)->andReturnFalse();
-        $this->app->instance(GenericMcpTargetAdapter::class, $generic);
+        foreach ([GenericMcpTargetAdapter::class, GenericRestTargetAdapter::class] as $class) {
+            $generic = Mockery::mock(TargetConnectorAdapter::class, TargetOAuthCallbackHandler::class);
+            $generic->shouldReceive('ownsOAuthState')->once()->with($hash)->andReturnFalse();
+            $this->app->instance($class, $generic);
+        }
 
         self::assertSame($other, (new TargetOAuthCallbackRouter(app(TargetConnectorRegistry::class)))->resolve($state));
     }

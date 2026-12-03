@@ -18,7 +18,7 @@ final class GatewayV3FreshSchemaTest extends TestCase
     public function test_clean_v3_schema_has_all_supported_connectors_and_no_historical_site_tables(): void
     {
         foreach (['targets', 'target_credentials', 'target_groups', 'ssh_direct_target_configs',
-            'wp_ai_bridge_target_configs', 'arvan_api_target_configs', 'generic_mcp_target_configs', 'connection_relays',
+            'wp_ai_bridge_target_configs', 'arvan_api_target_configs', 'generic_mcp_target_configs', 'generic_rest_target_configs', 'connection_relays',
             'ssh_command_jobs', 'oauth_authorizations', 'oauth_refresh_tokens',
             'oauth_dcr_clients', 'activity_events', 'operational_settings', 'target_batches', 'target_batch_items', 'target_check_evidence', 'downstream_oauth_profiles', 'discovery_profiles'] as $table) {
             self::assertTrue(Schema::hasTable($table), $table.' missing');
@@ -54,7 +54,13 @@ final class GatewayV3FreshSchemaTest extends TestCase
             static fn (array $key): bool => $key['columns'] === ['owner_user_id'] && $key['foreign_table'] === 'users'
                 && $key['on_delete'] === 'cascade',
         ));
-        self::assertSame(49, count(Schema::getTables()) - 1);
+        self::assertTrue(Schema::hasColumns('generic_rest_target_configs', ['target_record_id', 'binding_id', 'base_url', 'auth_mode',
+            'auth_options', 'spec_url', 'spec_document', 'spec_entrypoint', 'spec_bundle', 'document_auth', 'reference_origins', 'probe_path']));
+        self::assertTrue(collect(Schema::getForeignKeys('generic_rest_target_configs'))->contains(
+            static fn (array $key): bool => $key['columns'] === ['target_record_id'] && $key['foreign_table'] === 'targets'
+                && $key['on_delete'] === 'cascade',
+        ));
+        self::assertSame(50, count(Schema::getTables()) - 1);
     }
 
     public function test_generic_mcp_permission_upgrade_preserves_existing_denials_and_does_not_grant_new_capabilities(): void

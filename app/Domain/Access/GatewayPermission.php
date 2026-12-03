@@ -29,6 +29,11 @@ enum GatewayPermission: string
     case ArvanApiWrite = 'arvan.api.write';
     case ArvanApiDestructive = 'arvan.api.destructive';
     case ArvanApiUnclassified = 'arvan.api.unclassified';
+    case RestApiInspect = 'rest.api.inspect';
+    case RestApiRead = 'rest.api.read';
+    case RestApiWrite = 'rest.api.write';
+    case RestApiDestructive = 'rest.api.destructive';
+    case RestApiUnclassified = 'rest.api.unclassified';
     case SshCommandRun = 'ssh.command.run';
     case SshFileRead = 'ssh.file.read';
     case SshFileWrite = 'ssh.file.write';
@@ -65,6 +70,11 @@ enum GatewayPermission: string
             self::ArvanApiWrite => 'Run mutating ArvanCloud API requests',
             self::ArvanApiDestructive => 'Run destructive ArvanCloud API requests',
             self::ArvanApiUnclassified => 'Run unclassified ArvanCloud API requests',
+            self::RestApiInspect => 'Inspect REST API catalog',
+            self::RestApiRead => 'Run read-only REST API requests',
+            self::RestApiWrite => 'Run mutating REST API requests',
+            self::RestApiDestructive => 'Run destructive REST API requests',
+            self::RestApiUnclassified => 'Run unclassified REST API requests',
             self::SshCommandRun => 'Run SSH remote commands',
             self::SshFileRead => 'Read SSH remote files',
             self::SshFileWrite => 'Write SSH remote files',
@@ -103,6 +113,11 @@ enum GatewayPermission: string
             self::ArvanApiWrite => 'Send mutating HTTP POST/PUT/PATCH requests to a bound ArvanCloud API Target; downstream key scopes still apply.',
             self::ArvanApiDestructive => 'Send DELETE requests to a bound ArvanCloud API Target; remote changes may not be reversible.',
             self::ArvanApiUnclassified => 'Send non-standard, unclassified HTTP methods to an ArvanCloud API Target; separate high-trust permission required.',
+            self::RestApiInspect => 'Discover OpenAPI operations for in-scope Generic REST Targets; catalog metadata is not a grant.',
+            self::RestApiRead => 'Send GET/HEAD/OPTIONS requests to a bound Generic REST Target. The provider determines actual business effects.',
+            self::RestApiWrite => 'Send POST/PUT/PATCH requests to a bound Generic REST Target; provider-side permissions still apply.',
+            self::RestApiDestructive => 'Send DELETE requests to a bound Generic REST Target; remote changes may not be reversible.',
+            self::RestApiUnclassified => 'Send unclassified HTTP methods to a bound Generic REST Target.',
             self::SshCommandRun => 'Run arbitrary remote OS-account commands, including permitted sudo/root. Commands can read and write files even when SSH SFTP read/write switches are disabled; Gateway is not a shell sandbox.',
             self::SshFileRead => 'Read files over SFTP on this Target when available. Disabling SFTP read does not restrict unrestricted SSH commands.',
             self::SshFileWrite => 'Write files over SFTP on this Target when available. Disabling SFTP write does not restrict unrestricted SSH commands.',
@@ -124,6 +139,7 @@ enum GatewayPermission: string
             str_starts_with($this->value, 'ssh.') => 'ssh',
             str_starts_with($this->value, 'mcp.tools.') => 'generic_mcp',
             str_starts_with($this->value, 'arvan.') => 'arvancloud',
+            str_starts_with($this->value, 'rest.api.') => 'generic_rest',
             str_starts_with($this->value, 'targets.') => 'targets',
             default => 'gateway',
         };
@@ -141,7 +157,7 @@ enum GatewayPermission: string
      * the exact connector type. New permissions MUST explicitly choose one:
      * forgetting applicability cannot silently become cross-connector access.
      *
-     * @return 'any'|'wp_ai_bridge'|'arvancloud'|'ssh_direct'|'generic_mcp'|null
+     * @return 'any'|'wp_ai_bridge'|'arvancloud'|'ssh_direct'|'generic_mcp'|'generic_rest'|null
      */
     public function targetApplicability(): ?string
     {
@@ -179,6 +195,12 @@ enum GatewayPermission: string
             self::ArvanApiWrite,
             self::ArvanApiDestructive,
             self::ArvanApiUnclassified => 'arvancloud',
+
+            self::RestApiInspect,
+            self::RestApiRead,
+            self::RestApiWrite,
+            self::RestApiDestructive,
+            self::RestApiUnclassified => 'generic_rest',
 
             self::SshCommandRun,
             self::SshFileRead,

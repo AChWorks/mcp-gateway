@@ -373,6 +373,21 @@ final class AdminUiPresentationTest extends TestCase
         $this->post('/admin/targets', ['connector_type' => 'arvancloud'])->assertForbidden();
     }
 
+    public function test_rest_enrollment_reuses_native_shared_form_and_write_only_fields(): void
+    {
+        $html = $this->actingAs($this->owner())->get('/admin/targets/create?connector_type=generic_rest')
+            ->assertOk()->assertSee('Generic REST API')->getContent();
+        $dom = new \DOMDocument;
+        $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($dom);
+        self::assertSame('multipart/form-data', $xpath->evaluate('string(//form[@id="target-create-form"]/@enctype)'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//fieldset[@data-connector-panel="generic_rest"][not(@disabled)])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//form[@id="target-create-form"]//input[@name="current_password"][not(@disabled)][not(ancestor::fieldset[@disabled])])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_auth_secret"][@type="password"][not(@value)])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_spec_file"][@type="file"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//button[@data-target-preflight][not(@disabled)])'));
+    }
+
     public function test_endpoint_preflight_is_in_shared_enrollment_actions_for_both_connectors(): void
     {
         $this->actingAs($this->owner());

@@ -1,6 +1,6 @@
 # MCP Gateway
 
-**MCP Gateway** is a self-hosted access and operations gateway. It connects authorized MCP clients (including ChatGPT) and human operators to registered **WordPress**, **SSH**, **ArvanCloud API**, and **Generic MCP** Targets. One web Admin manages users, Target Groups, client authorization, permissions, operational settings and Activity.
+**MCP Gateway** is a self-hosted access and operations gateway. It connects authorized MCP clients (including ChatGPT) and human operators to registered **WordPress**, **SSH**, **ArvanCloud API**, **Generic REST API**, and **Generic MCP** Targets. One web Admin manages users, Target Groups, client authorization, permissions, operational settings and Activity.
 
 Each Target uses its own downstream identity and permissions. A visible Tool or registered Target is **not** proof of authorization or remote connectivity.
 
@@ -16,6 +16,7 @@ Each Target uses its own downstream identity and permissions. A visible Tool or 
 | **Direct / Reverse SSH** | Verified SSH commands, bounded SFTP, retained Jobs and optional binary transfer; includes diagnostics and durable Batch | [SSH](#ssh) · [SSH/Jobs](docs/DIRECT-SSH-CONNECTOR.md) |
 | **Generic MCP** | Live discovery, schema inspection and tool execution on a registered public HTTPS or private SSH MCP service | [Generic MCP](#generic-mcp) · [Connector contract](docs/GENERIC-MCP-CONNECTOR.md) |
 | **ArvanCloud API** | Registered, fixed-origin REST calls with an encrypted Machine User key; optional OpenAPI catalog | [ArvanCloud](#arvancloud-api) · [Connector contract](docs/ARVANCLOUD-API-CONNECTOR.md) |
+| **Generic REST API** | Registered HTTPS APIs, static credentials or personal/service OAuth, optional OpenAPI discovery | [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) |
 
 The ArvanCloud REST connector does not implement S3 signing or general large-object streaming. WordPress Abilities are discovered dynamically, not registered as a new public Gateway Tool for every Ability name.
 
@@ -98,6 +99,7 @@ Gateway source registers **36 standard MCP Tools**, grouped below by purpose. Qu
 | WordPress Batch (2) | `wordpress-bridge-batch-preview`, `wordpress-bridge-batch-read` | Fixed read-only information Batch |
 | Generic MCP (3) | `mcp-tools-list`, `mcp-tool-detail`, `mcp-tool-call` | Live catalog, exact schema and invocation on a registered MCP Target |
 | ArvanCloud (2) | `arvan-api-catalog`, `arvan-api-request` | Optional OpenAPI catalog and authenticated fixed-origin REST |
+| Generic REST (1) | `rest-api-request` | Registered REST requests; optional shared capability discovery and detail |
 | SSH commands (2) | `ssh-command-run`, `ssh-script-run` | Native remote command or explicit verified staged synchronous script |
 | SFTP and file changes (6) | `ssh-file-stat`, `ssh-file-list`, `ssh-file-read`, `ssh-file-write`, `ssh-file-patch`, `ssh-change-verify` | Bounded, verifiable remote file operations |
 | SSH Jobs (5) | `ssh-job-start`, `ssh-jobs-list`, `ssh-job-status`, `ssh-job-output`, `ssh-job-cancel` | Durable remote job lifecycle |

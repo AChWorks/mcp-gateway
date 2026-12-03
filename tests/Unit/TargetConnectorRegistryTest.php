@@ -15,7 +15,7 @@ final class TargetConnectorRegistryTest extends TestCase
     {
         $registry = app(TargetConnectorRegistry::class);
 
-        self::assertSame(['wp_ai_bridge', 'ssh_direct', 'arvancloud', 'generic_mcp'], $registry->types());
+        self::assertSame(['wp_ai_bridge', 'ssh_direct', 'arvancloud', 'generic_mcp', 'generic_rest'], $registry->types());
         foreach ($registry->types() as $type) {
             self::assertTrue(TargetConnectorRegistry::supports($type));
             self::assertSame($type, $registry->forType($type)->type());

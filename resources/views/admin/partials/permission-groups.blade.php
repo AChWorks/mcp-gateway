@@ -37,6 +37,12 @@
             'status' => __('Available'),
             'future' => false,
         ],
+        'generic_rest' => [
+            'title' => __('Generic REST API'),
+            'help' => __('Checked boxes DENY the corresponding HTTP capability for registered REST Targets. Role, Target scope and provider authorization still apply.'),
+            'status' => __('Available'),
+            'future' => false,
+        ],
         'arvancloud' => [
             'title' => __('ArvanCloud API'),
             'help' => __('These permissions govern the registered ArvanCloud API Target only. Checked boxes DENY catalog inspection or the corresponding API request class; the user Role, Target scope, group rules and Machine User key still constrain access.'),
@@ -59,6 +65,7 @@
         'ssh_direct' => 'ssh',
         'arvancloud' => 'arvancloud',
         'generic_mcp' => 'generic_mcp',
+        'generic_rest' => 'generic_rest',
     ];
     $connectorGroup = $connectorPermissionGroups[$connectorType ?? ''] ?? null;
     $visiblePermissions = collect($permissions);

@@ -6,7 +6,6 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\OutboundTargetPolicy;
-use App\Infrastructure\Http\SafeHttpResponse;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Support\Facades\DB;
@@ -37,7 +36,7 @@ final readonly class DownstreamOAuthLifecycle
         $scopes = $scopes === null ? null : OAuthScopeSet::fromList($scopes);
         $parameters = [
             'response_type' => 'code', 'client_id' => $binding->registration->clientId,
-            'redirect_uri' => $binding->registration->redirectUri, 'resource' => $binding->resource,
+            'redirect_uri' => $binding->registration->redirectUri, ...$binding->resourceParameters(),
             'state' => $pkce->state, 'code_challenge' => $pkce->challenge, 'code_challenge_method' => 'S256',
             ...($scopes === null || $scopes === [] ? [] : ['scope' => implode(' ', $scopes)]),
         ];
@@ -88,7 +87,7 @@ final readonly class DownstreamOAuthLifecycle
     }
 
     public function complete(DownstreamOAuthBinding $binding, string $state, string $session, string $callbackUri,
-        ?string $code, ?string $issuer, ?string $error): void
+        ?string $code, ?string $issuer, ?string $error, ?Closure $afterClaim = null): void
     {
         [$flow, $context] = DB::transaction(function () use ($binding, $state, $session, $callbackUri, $issuer): array {
             $this->lock($binding);
@@ -113,6 +112,9 @@ final readonly class DownstreamOAuthLifecycle
 
             return [$flow, $context];
         });
+        // Only after the durable claim has verified the initiating actor,
+        // session, issuer and callback can a failure return to their account.
+        $afterClaim?->__invoke();
         if ($error !== null || $code === null || $code === '') {
             $this->forgetFlow($binding, $flow);
             self::fail('oauth_authorization_not_completed', 'The provider did not complete account authorization.');
@@ -121,7 +123,7 @@ final readonly class DownstreamOAuthLifecycle
             $response = $this->exchange->postForm($binding->provider->token, [
                 'grant_type' => 'authorization_code', 'code' => $code,
                 'redirect_uri' => $binding->registration->redirectUri, 'code_verifier' => $context['verifier'],
-                'resource' => $binding->resource,
+                ...$binding->resourceParameters(),
             ], fn () => $binding->registration->authentication($binding->provider, $binding->provider->token, $this->signer),
                 $binding->relay, function () use ($binding, $flow, $context): void {
                     $binding->assertCurrent();
@@ -131,14 +133,14 @@ final readonly class DownstreamOAuthLifecycle
                         self::fail('invalid_state', 'OAuth authorization was superseded before exchange.');
                     }
                 }, 'OAuth client authentication is unavailable.', 'OAuth token destination is unavailable.', $binding->budget);
-            $tokens = $this->tokenResponse($response, $context['scopes'] ?? null);
+            $tokens = DownstreamOAuthTokenResponse::parse($response, $context['scopes'] ?? null);
         } catch (OutboundRequestException $exception) {
             if ($exception->preDispatch) {
                 DB::transaction(function () use ($binding, $flow): void {
                     $this->lock($binding);
                     DownstreamOAuthStore::reopenUnsentFlow($binding->scope, $flow);
                 });
-            } elseif (self::definitiveTokenError($exception->reason)) {
+            } elseif (DownstreamOAuthTokenResponse::definitiveTokenError($exception->reason)) {
                 $this->forgetFlow($binding, $flow);
             }
             throw $exception;
@@ -222,7 +224,7 @@ final readonly class DownstreamOAuthLifecycle
 
         try {
             $response = $this->exchange->postForm($binding->provider->token, [
-                'grant_type' => 'refresh_token', 'refresh_token' => $grant->tokens->refreshToken(), 'resource' => $binding->resource,
+                'grant_type' => 'refresh_token', 'refresh_token' => $grant->tokens->refreshToken(), ...$binding->resourceParameters(),
             ], fn () => $binding->registration->authentication($binding->provider, $binding->provider->token, $this->signer),
                 $binding->relay, function () use ($binding, $refresh, $grant): void {
                     $binding->assertCurrent();
@@ -231,9 +233,9 @@ final readonly class DownstreamOAuthLifecycle
                         self::fail('oauth_grant_changed', 'The refresh claim was superseded.');
                     }
                 }, 'OAuth client authentication is unavailable.', 'OAuth token destination is unavailable.', $binding->budget);
-            $tokens = $this->tokenResponse($response, null, $grant->tokens);
+            $tokens = DownstreamOAuthTokenResponse::parse($response, null, $grant->tokens);
         } catch (OutboundRequestException $exception) {
-            if ($exception->preDispatch || self::definitiveTokenError($exception->reason)) {
+            if ($exception->preDispatch || DownstreamOAuthTokenResponse::definitiveTokenError($exception->reason)) {
                 DB::transaction(function () use ($binding, $refresh, $grant, $exception): void {
                     $this->lock($binding);
                     $current = $this->current($binding);
@@ -404,32 +406,6 @@ final readonly class DownstreamOAuthLifecycle
     }
 
     /** @param list<string>|null $requestedScopes */
-    private function tokenResponse(SafeHttpResponse $response, ?array $requestedScopes, ?DownstreamOAuthTokens $previous = null): DownstreamOAuthTokens
-    {
-        $body = $response->json();
-        if ($response->status !== 200) {
-            $reason = $body['error'] ?? null;
-            if (in_array($response->status, [400, 401], true) && is_string($reason) && self::definitiveTokenError('oauth_'.$reason)) {
-                self::fail('oauth_'.$reason, 'The provider rejected the OAuth token exchange.', false);
-            }
-            self::fail('oauth_token_exchange_unconfirmed', 'The OAuth token exchange was not confirmed.', false);
-        }
-
-        try {
-            return DownstreamOAuthTokens::fromResponse($body, CarbonImmutable::now(), $requestedScopes, $previous);
-        } catch (OutboundRequestException $exception) {
-            // A malformed token response is NOT a pre-dispatch failure:
-            // the provider may already have consumed the code/refresh token.
-            throw new OutboundRequestException($exception->reason, 'The provider token response could not be accepted.');
-        }
-    }
-
-    private static function definitiveTokenError(string $reason): bool
-    {
-        return in_array($reason, ['oauth_invalid_grant', 'oauth_invalid_client', 'oauth_invalid_request',
-            'oauth_unauthorized_client', 'oauth_unsupported_grant_type', 'oauth_invalid_scope'], true);
-    }
-
     /** @param list<string> $requiredScopes
      * @param  list<string>  $requestedScopes
      */

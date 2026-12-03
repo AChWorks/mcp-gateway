@@ -4,6 +4,7 @@ namespace App\Infrastructure\Http;
 
 use App\Application\Operations\OperationalSettings;
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Support\OperationTiming;
 use Closure;
 use GuzzleHttp\Exception\ConnectException as GuzzleConnectException;
@@ -70,12 +71,15 @@ final class SafeHttpClient
      * On-demand API schema fetch has its own configurable JSON/YAML budget,
      * independent of the small WordPress operation response default.
      */
-    public function getApiDocument(string $url, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    /** @param array<string,string> $headers */
+    public function getApiDocument(string $url, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
+        array $headers = [], ?ApiWireParameters $query = null, ?OutboundHttpBudget $requestBudget = null): SafeHttpResponse
     {
         $budget = (int) config('bridge.http.api_document_max_bytes', 2097152);
 
-        return $this->send('GET', $url, [], [], 'none',
-            min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, $budget)), relay: $relay, beforeDispatch: $beforeDispatch);
+        return $this->send('GET', $url, $headers, [], 'none',
+            min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, $budget)), relay: $relay,
+            beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget);
     }
 
     /** Only the allowlisted ChatGPT file origin may include signed queries. */
@@ -124,12 +128,12 @@ final class SafeHttpClient
      * destination here comes from an MCP caller without connector validation.
      *
      * @param  array<string,string>  $headers
-     * @param  array<string,mixed>  $query
+     * @param  array<string,mixed>|ApiWireParameters  $query
      * @param  array<string,scalar|list<scalar>>|null  $formFields
      * @param  list<array{name:string,contents:string,filename?:string,headers?:array<string,string>}>|null  $multipartParts
      */
     public function requestApi(
-        string $method, string $url, array $headers = [], array $query = [],
+        string $method, string $url, array $headers = [], array|ApiWireParameters $query = [],
         ?string $rawBody = null, ?string $contentType = null,
         ?array $formFields = null, ?array $multipartParts = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
     ): SafeHttpResponse {
@@ -161,9 +165,9 @@ final class SafeHttpClient
      * @param  array<string, string>  $headers
      * @param  array<string, mixed>|string  $payload
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
-     * @param  array<string,mixed>  $query
+     * @param  array<string,mixed>|ApiWireParameters  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null): SafeHttpResponse
     {
         // Existing connector calls retain their operational settings exactly.
         // A new connector supplies its own budget instead of inheriting WP policy.
@@ -244,9 +248,13 @@ final class SafeHttpClient
                 $curlOptions[CURLOPT_RESOLVE] = [$target->host.':'.$target->port.':'.$resolveAddress];
             }
 
+            // Only the internally encoded ordered parameter object can bypass
+            // PHP/Guzzle's nested-map serialization. Destination validation
+            // above still sees the registered query-free URL.
+            $wireQuery = $query instanceof ApiWireParameters ? $query->wire() : $query;
             $request = Http::withOptions([
                 'allow_redirects' => false,
-                ...($query === [] ? [] : ['query' => $query]),
+                ...($wireQuery === [] || $wireQuery === '' ? [] : ['query' => $wireQuery]),
                 'verify' => true,
                 // Never transparently decompress an opaque signed-file byte stream.
                 ...($fileSink === null ? [] : ['decode_content' => false]),
@@ -262,8 +270,12 @@ final class SafeHttpClient
             ])
                 ->connectTimeout(min($connectTimeout, $remainingSeconds))
                 ->timeout($remainingSeconds)
-                ->accept($chatgptFile ? '*/*' : 'application/json')
-                ->withHeaders($chatgptFile ? ['Accept-Encoding' => 'identity', ...$headers] : $headers);
+                ->withHeaders([
+                    ...(array_filter(array_keys($headers), static fn (string $name): bool => strcasecmp($name, 'Accept') === 0) === []
+                        ? ['Accept' => $chatgptFile ? '*/*' : 'application/json'] : []),
+                    ...($chatgptFile ? ['Accept-Encoding' => 'identity'] : []),
+                    ...$headers,
+                ]);
 
             // DNS and request preparation may have outlived the original
             // authority. Check the exact operation at the final local send

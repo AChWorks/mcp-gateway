@@ -111,6 +111,7 @@ PY
   }
   "${seed[@]}" generic-mcp bind >"$MIXED_EVIDENCE/generic-mcp-bind.json"
   generic_client relay
+  "${seed[@]}" rest relay >"$MIXED_EVIDENCE/rest-relay.json"
   echo 'Stage: real Generic MCP personal OAuth through the selected native Relay'
   "${seed[@]}" personal-oauth relay >"$MIXED_EVIDENCE/personal-oauth-relay.json"
   echo 'Stage: actual installed Relay WordPress/SSH capacity'
@@ -119,15 +120,18 @@ PY
   stop_relay
   "${sdk[@]}" relay offline >"$secret/relay-offline.json"
   generic_client offline
+  "${seed[@]}" rest offline >"$MIXED_EVIDENCE/rest-offline.json"
   "${seed[@]}" personal-oauth offline >"$MIXED_EVIDENCE/personal-oauth-offline.json"
   echo 'Stage: restart the exact native Relay and verify recovery'
   start_relay
   "${seed[@]}" relay verify >"$secret/relay-reverified.json"
   "${sdk[@]}" relay recovered >"$secret/relay-recovered.json"
   generic_client recovered
+  "${seed[@]}" rest recovered >"$MIXED_EVIDENCE/rest-recovered.json"
   "${seed[@]}" personal-oauth recovered >"$MIXED_EVIDENCE/personal-oauth-recovered.json"
   "${seed[@]}" personal-oauth restore >"$MIXED_EVIDENCE/personal-oauth-restore.json"
   "${seed[@]}" generic-mcp restore >"$MIXED_EVIDENCE/generic-mcp-restore.json"
+  "${seed[@]}" rest restore >"$MIXED_EVIDENCE/rest-restore.json"
   if (( MIXED_SSH_LONG_SECONDS == 0 )); then
     source "$ROOT/gateway/tests/Support/installed-mixed/concurrent-stage.sh"
     run_installed_concurrent

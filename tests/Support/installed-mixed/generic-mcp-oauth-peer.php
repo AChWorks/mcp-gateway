@@ -23,13 +23,15 @@ final class InstalledPersonalOAuthPeer
         'cimdalt' => 'none',
         'dcr' => 'client_secret_basic',
         'manual' => 'client_secret_post',
+        'rest' => 'client_secret_post',
         'jwt' => 'private_key_jwt',
     ];
 
     public static function handle(string $root, ServerRequest $request): ?string
     {
         $path = $request->getUri()->getPath();
-        if (! preg_match('~^(?:/\.well-known/oauth-protected-resource)?/personal/([a-z]+)$~D', $path, $match)
+        if (! preg_match('~^/personal/(rest)/health$~D', $path, $match)
+            && ! preg_match('~^(?:/\.well-known/oauth-protected-resource)?/personal/([a-z]+)$~D', $path, $match)
             && ! preg_match('~^/\.well-known/oauth-authorization-server/issuer/([a-z]+)$~D', $path, $match)
             && ! preg_match('~^/oauth-fixture/([a-z]+)/(authorize|token|register|revoke)$~D', $path, $match)) {
             return null;
@@ -93,7 +95,7 @@ final class InstalledPersonalOAuthPeer
             fclose($file);
         };
 
-        if ($path === '/personal/'.$profile) {
+        if ($path === '/personal/'.$profile || ($profile === 'rest' && $path === '/personal/rest/health')) {
             $authorization = $request->getHeaderLine('Authorization');
             $token = str_starts_with($authorization, 'Bearer ') ? substr($authorization, 7) : '';
             $grant = $state['tokens'][$token] ?? null;
@@ -102,6 +104,11 @@ final class InstalledPersonalOAuthPeer
                 $event('invalid_token');
                 header('WWW-Authenticate: Bearer error="invalid_token"');
                 self::json([], 401);
+            }
+            if ($profile === 'rest') {
+                self::require($path === '/personal/rest/health' && $request->getMethod() === 'GET', 'rest_resource');
+                $event('rest '.$grant['account']);
+                self::json(['account' => $grant['account']]);
             }
             $event('mcp '.$grant['account']);
             $wire = json_decode((string) $request->getBody());
@@ -152,9 +159,9 @@ final class InstalledPersonalOAuthPeer
                     && ($document['redirect_uris'] ?? null) === [$redirect]
                     && ($document['token_endpoint_auth_method'] ?? null) === $method, 'metadata_document');
                 $state['clients'][$clientId] = ['redirect' => $redirect, 'issuer' => $issuer, 'jwks_uri' => $document['jwks_uri'] ?? null];
-            } elseif ($profile === 'manual') {
+            } elseif (in_array($profile, ['manual', 'rest'], true)) {
                 // Pre-enrolled fixture registration supplied by the runner.
-                $registration = json_decode((string) file_get_contents($root.'/peer/manual-registration.json'), true, 512, JSON_THROW_ON_ERROR);
+                $registration = json_decode((string) file_get_contents($root.'/peer/'.$profile.'-registration.json'), true, 512, JSON_THROW_ON_ERROR);
                 self::require($clientId === $registration['client_id'] && $redirect === $registration['redirect'], 'pre_registration');
                 $state['clients'][$clientId] = ['redirect' => $redirect, 'secret' => $registration['secret']];
             }

@@ -5,15 +5,17 @@ namespace App\Http\Controllers\Admin;
 use App\Application\Access\OperationAdmission;
 use App\Application\Targets\ExternalAuthorizationDestination;
 use App\Application\Targets\GenericMcpOAuthAccess;
+use App\Application\Targets\RestOAuthAccess;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorRegistry;
 use App\Application\Targets\TargetConnectorResult;
+use App\Application\Targets\TargetEndpointReachability;
 use App\Application\Targets\TargetOperationGate;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
-use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
@@ -24,6 +26,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -87,23 +90,24 @@ final class TargetConnectionController extends Controller
                 ->withErrors(['target' => __('Resume Target operations before starting a new connection test.')]);
         }
 
-        // The normal Target test contract is unchanged for WordPress/SSH.
-        // Only ArvanCloud offers a second, explicitly requested HEAD check
-        // against its immutable stored origin; the request cannot select a URL.
-        $mode = $target->connector_type === 'arvancloud'
-            ? ($request->validate(['arvan_check' => ['sometimes', 'in:endpoint,authenticated']])['arvan_check'] ?? 'authenticated')
-            : 'authenticated';
-
-        $operation = $target->connector_type === 'arvancloud' && $mode === 'endpoint'
-            ? 'target-endpoint-reachability' : 'target-metadata-test';
-
+        $operation = 'target-metadata-test';
         try {
             $adapter = $connectors->forTarget($target);
+            // Preserve the existing Arvan form field; other connectors with the
+            // reachability capability use their own reviewed check selector.
+            $mode = 'authenticated';
+            if ($adapter instanceof TargetEndpointReachability) {
+                $field = $target->connector_type === 'arvancloud' ? 'arvan_check' : 'rest_check';
+                $mode = $request->validate([$field => ['sometimes', 'in:endpoint,authenticated']])[$field] ?? 'authenticated';
+            }
+            $operation = $mode === 'endpoint' ? 'target-endpoint-reachability' : 'target-metadata-test';
             $authorize = $this->controlGuard($target, 'test');
-            $check = $mode === 'endpoint' && $adapter instanceof ArvanApiTargetAdapter
+            $check = $mode === 'endpoint' && $adapter instanceof TargetEndpointReachability
                 ? $adapter->checkReachability($target, $authorize) : $adapter->test($target, $authorize);
 
             return $this->result($target, $check, 'test');
+        } catch (ValidationException $exception) {
+            throw $exception;
         } catch (TargetConnectorFailure $exception) {
             return $this->feedback->failed($target, $exception->getMessage(), $operation, $exception->reason ?? 'connector_failure', $exception->diagnostics);
         } catch (Throwable $exception) {
@@ -115,6 +119,10 @@ final class TargetConnectionController extends Controller
     {
         $actor = $request->user();
         abort_unless($actor instanceof User, 403);
+        if ($target->connector_type === 'generic_rest') {
+            $oauth = app(GenericRestOAuth::class);
+            $access = app(RestOAuthAccess::class);
+        }
         $guard = $access->guard($actor, $target);
         abort_unless($guard(), 403);
         try {
@@ -125,7 +133,7 @@ final class TargetConnectionController extends Controller
 
             return $this->result($target, new TargetConnectorResult(redirectUrl: $destination, authorizedOrigin: $origin), 'personal-link');
         } catch (OutboundRequestException|UnsafeOutboundTarget|TargetConnectorFailure $exception) {
-            $reference = OperationDiagnostics::failure('generic-mcp-account-link', $exception->reason ?? 'oauth_link_failed', $target);
+            $reference = OperationDiagnostics::failure($target->connector_type === 'generic_rest' ? 'rest-account-link' : 'generic-mcp-account-link', $exception->reason ?? 'oauth_link_failed', $target);
 
             return redirect()->route('admin.targets.oauth-account', ['target' => $target->target_id])
                 ->withErrors(['target' => __('Account linking could not start. Check the current provider configuration and diagnostic reference.')])
@@ -170,7 +178,7 @@ final class TargetConnectionController extends Controller
         if ($personal) {
             $actor = $request->user();
             abort_unless($actor instanceof User, 403);
-            $guard = app(GenericMcpOAuthAccess::class)->guard($actor, $target);
+            $guard = ($target->connector_type === 'generic_rest' ? app(RestOAuthAccess::class) : app(GenericMcpOAuthAccess::class))->guard($actor, $target);
             abort_unless($guard(), 403);
         } else {
             foreach (self::requiredPermissions($entry['operation']) as $permission) {
@@ -181,7 +189,7 @@ final class TargetConnectionController extends Controller
         try {
             $destination = ExternalAuthorizationDestination::validate($entry['destination'], $entry['authorized_origin']);
             if ($personal) {
-                $binding = app(GenericMcpOAuth::class)->binding($target, $actor, $guard, true);
+                $binding = ($target->connector_type === 'generic_rest' ? app(GenericRestOAuth::class) : app(GenericMcpOAuth::class))->binding($target, $actor, $guard, true);
                 parse_str((string) parse_url($destination, PHP_URL_QUERY), $parameters);
                 if (! is_string($parameters['state'] ?? null)) {
                     throw new InvalidArgumentException('Missing OAuth state.');

@@ -5,12 +5,16 @@ namespace App\Http\Controllers\Admin;
 use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Access\OperationAdmission;
 use App\Application\Targets\GenericMcpOAuthAccess;
+use App\Application\Targets\RestApiOperations;
+use App\Application\Targets\RestOAuthAccess;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpClient;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
@@ -39,7 +43,8 @@ final class GenericMcpOAuthController extends Controller
         [$actor, $guard] = $this->ownAccount($request, $target);
 
         return view('admin.targets.oauth-account', [
-            'target' => $target, 'oauthStatus' => $this->oauth->status($target, $actor, $guard),
+            'target' => $target, 'oauthStatus' => $this->accountOAuth($target)->status($target, $actor, $guard),
+            'oauthTestAvailable' => $target->connector_type !== 'generic_rest' || GenericRestTargetConfig::forTarget($target)?->probe_path !== null,
         ]);
     }
 
@@ -47,13 +52,25 @@ final class GenericMcpOAuthController extends Controller
     {
         [$actor, $guard] = $this->personal($request, $target);
         try {
+            if ($target->connector_type === 'generic_rest') {
+                $config = GenericRestTargetConfig::forTarget($target);
+                if ($config === null || $config->probe_path === null) {
+                    throw new OutboundRequestException('probe_unconfigured', 'Configure an optional known read-only GET path.', [], true);
+                }
+                $result = app(RestApiOperations::class)->execute($actor, $target->target_id, 'GET', $config->probe_path);
+                if (! ($result['ok'] ?? false)) {
+                    throw new OutboundRequestException($result['error']['code'] ?? 'upstream_http_error', 'Personal REST verification failed.');
+                }
+
+                return $this->accountRedirect($target)->with('status', __('Your configured GET verification succeeded.'));
+            }
             $config = $this->oauth->configuration($target);
             $client->using($target, $config, null, $guard,
                 fn (OutboundMcpConnection $connection, Closure $dispatch) => $client->page($connection, $dispatch), actor: $actor);
 
             return $this->accountRedirect($target)->with('status', __('Your account connection was verified using the live catalog. No tool was executed.'));
         } catch (OutboundMcpFailure|OutboundRequestException|UnsafeOutboundTarget $exception) {
-            return $this->failure($target, 'generic-mcp-account-test', $exception->reason, false);
+            return $this->failure($target, $target->connector_type === 'generic_rest' ? 'rest-account-test' : 'generic-mcp-account-test', $exception->reason, false);
         }
     }
 
@@ -62,11 +79,11 @@ final class GenericMcpOAuthController extends Controller
         [$actor, $guard, $localGuard] = $this->ownAccount($request, $target);
         $request->validate(['confirm_disconnect' => ['required', 'in:yes']]);
         try {
-            $active = $guard() && GenericMcpTargetConfig::forTarget($target)?->auth_mode === 'user_oauth';
+            $active = $guard() && $this->personalMode($target);
             if ($active) {
-                $result = $this->oauth->disconnect($target, $actor, $guard);
+                $result = $this->accountOAuth($target)->disconnect($target, $actor, $guard);
             } else {
-                $this->oauth->disconnectLocal($target, $actor, $localGuard);
+                $this->accountOAuth($target)->disconnectLocal($target, $actor, $localGuard);
                 $result = 'local_only';
             }
 
@@ -74,7 +91,7 @@ final class GenericMcpOAuthController extends Controller
                 ? __('Your account was disconnected and the provider confirmed token revocation.')
                 : __('Your account was disconnected locally. Remote token revocation is not confirmed; revoke access at the provider if necessary.'));
         } catch (OutboundRequestException|UnsafeOutboundTarget $exception) {
-            return $this->failure($target, 'generic-mcp-account-disconnect', $exception->reason, false);
+            return $this->failure($target, $target->connector_type === 'generic_rest' ? 'rest-account-disconnect' : 'generic-mcp-account-disconnect', $exception->reason, false);
         }
     }
 
@@ -153,12 +170,12 @@ final class GenericMcpOAuthController extends Controller
     private function ownAccount(Request $request, Target $target): array
     {
         $actor = $request->user();
-        abort_unless($actor instanceof User && $target->connector_type === 'generic_mcp', 403);
-        $guard = $this->access->guard($actor, $target);
+        abort_unless($actor instanceof User && in_array($target->connector_type, ['generic_mcp', 'generic_rest'], true), 403);
+        $guard = $this->accountAccess($target)->guard($actor, $target);
         $context = $this->admission->capture($actor);
         $localGuard = fn (): bool => $this->admission->currentActor($context, $actor) !== null;
-        abort_unless($localGuard() && (($guard() && GenericMcpTargetConfig::forTarget($target)?->auth_mode === 'user_oauth')
-            || $this->oauth->hasPersonalState($target, $actor)), 403);
+        abort_unless($localGuard() && (($guard() && $this->personalMode($target))
+            || $this->accountOAuth($target)->hasPersonalState($target, $actor)), 403);
 
         return [$actor, $guard, $localGuard];
     }
@@ -168,11 +185,28 @@ final class GenericMcpOAuthController extends Controller
     {
         $actor = $request->user();
         abort_unless($actor instanceof User, 403);
-        $guard = $this->access->guard($actor, $target);
+        $guard = $this->accountAccess($target)->guard($actor, $target);
         abort_unless($guard(), 403);
-        abort_unless(GenericMcpTargetConfig::forTarget($target)?->auth_mode === 'user_oauth', 404);
+        abort_unless($this->personalMode($target), 404);
 
         return [$actor, $guard];
+    }
+
+    private function accountOAuth(Target $target): GenericMcpOAuth|GenericRestOAuth
+    {
+        return $target->connector_type === 'generic_rest' ? app(GenericRestOAuth::class) : $this->oauth;
+    }
+
+    private function accountAccess(Target $target): GenericMcpOAuthAccess|RestOAuthAccess
+    {
+        return $target->connector_type === 'generic_rest' ? app(RestOAuthAccess::class) : $this->access;
+    }
+
+    private function personalMode(Target $target): bool
+    {
+        return $target->connector_type === 'generic_rest'
+            ? GenericRestTargetConfig::forTarget($target)?->auth_mode === 'user_oauth'
+            : GenericMcpTargetConfig::forTarget($target)?->auth_mode === 'user_oauth';
     }
 
     /** @return Closure():bool */

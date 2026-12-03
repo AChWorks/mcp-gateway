@@ -42,6 +42,7 @@ jobs:
           contains(inputs.cases, 'managed-reverse') ||
           contains(inputs.cases, 'admin-target-ux') ||
           contains(inputs.cases, 'admin-personal-oauth') ||
+          contains(inputs.cases, 'admin-rest') ||
           contains(inputs.cases, 'admin-discovery') ||
           contains(inputs.cases, 'admin-group-workflows') ||
           contains(inputs.cases, 'admin-user-state')

@@ -20,6 +20,10 @@ if (PHP_SAPI !== 'cli-server' || ! str_starts_with(basename($root), 'mcp-gateway
 require $root.'/gateway/vendor/autoload.php';
 $request = ServerRequest::fromGlobals();
 $path = $request->getUri()->getPath();
+require __DIR__.'/rest-peer.php';
+if (str_starts_with($path, '/rest/') || $path === '/.well-known/oauth-authorization-server/rest/issuer') {
+    installedRestPeer($root, $request);
+}
 require __DIR__.'/generic-mcp-oauth-peer.php';
 $personal = InstalledPersonalOAuthPeer::handle($root, $request);
 if ($personal === null && ! in_array($path, ['/modern', '/legacy'], true)) {

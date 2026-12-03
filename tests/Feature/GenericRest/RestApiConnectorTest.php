@@ -1,0 +1,697 @@
+<?php
+
+namespace Tests\Feature\GenericRest;
+
+use App\Application\Access\VerifiedExecutionContext;
+use App\Application\Discovery\CapabilityDiscovery;
+use App\Application\Targets\RestApiOperations;
+use App\Application\Targets\TargetConnectorFailure;
+use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetGroup;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+final class RestApiConnectorTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return str_ends_with($host, '.example.test') ? ['1.1.1.1'] : [];
+            }
+        });
+        Http::preventStrayRequests();
+    }
+
+    public function test_direct_request_without_catalog_preserves_wire_parameters_and_secret_binding(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'api_key', 'rest_auth_secret' => 'fixture-secret',
+            'rest_key_location' => 'header', 'rest_key_name' => 'X-API-Key']);
+        Http::fake(function (Request $request) {
+            self::assertSame('https://api.example.test/v1/items?tag=a&tag=b&active=true', $request->url());
+            self::assertTrue($request->hasHeader('X-API-Key', 'fixture-secret'));
+            self::assertTrue($request->hasHeader('X-Request-Id', 'fixture-123'));
+
+            return Http::response("\x00\xff", 200, ['Content-Type' => 'application/octet-stream']);
+        });
+        $operations = app(RestApiOperations::class);
+        self::assertSame('catalog_unavailable', $operations->catalog($owner, $target->target_id)['error']['code']);
+        $result = $operations->execute($owner, $target->target_id, 'GET', '/items', [
+            'query_pairs' => [['name' => 'tag', 'value' => 'a'], ['name' => 'tag', 'value' => 'b'], ['name' => 'active', 'value' => true]],
+            'headers' => ['X-Request-Id' => 'fixture-123'],
+        ]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('base64', $result['data_format']);
+        self::assertSame("\x00\xff", base64_decode($result['data'], true));
+        self::assertTrue($result['projection']['complete']);
+        self::assertStringNotContainsString('fixture-secret', GenericRestTargetConfig::credential($target)->encrypted_payload);
+        foreach ([
+            ['GET', 'https://evil.example.test/items', []],
+            ['GET', '/items', ['headers' => ['x-api-key' => 'replacement']]],
+            ['GET', '/items', ['headers' => ['Host' => 'evil.example.test']]],
+            ['GET', '/../items', []],
+        ] as [$method, $path, $args]) {
+            self::assertFalse($operations->execute($owner, $target->target_id, $method, $path, $args)['ok']);
+        }
+        Http::assertSentCount(1);
+    }
+
+    public function test_method_roles_group_denials_and_pause_are_checked_before_wire_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $operator = $this->owner();
+        $operator->forceFill(['role' => 'operator', 'target_scope_mode' => 'selected'])->save();
+        $viewer = $this->owner();
+        $viewer->forceFill(['role' => 'viewer'])->save();
+        $admin = $this->owner();
+        $admin->forceFill(['role' => 'administrator'])->save();
+        $group = TargetGroup::query()->create(['name' => 'REST fixture scope']);
+        DB::table('target_group_users')->insert(['target_group_id' => $group->id, 'user_id' => $operator->id]);
+        DB::table('target_group_targets')->insert(['target_group_id' => $group->id, 'target_record_id' => $target->id]);
+        Http::fake(fn (Request $request) => Http::response(['method' => $request->method()]));
+        $ops = app(RestApiOperations::class);
+        $methods = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'PROPFIND'];
+        $sent = 0;
+        foreach ([[$viewer, 3], [$operator, 6], [$admin, 8], [$owner, 8]] as [$actor, $allowed]) {
+            foreach ($methods as $index => $method) {
+                $result = $ops->execute($actor, $target->target_id, $method, '/fixture');
+                self::assertSame($index < $allowed, $result['ok'], $actor->role->value.' '.$method.' '.json_encode($result));
+            }
+            $sent += $allowed;
+            Http::assertSentCount($sent);
+        }
+        DB::table('target_group_permission_denials')->insert(['target_group_id' => $group->id, 'permission' => 'rest.api.write']);
+        self::assertFalse($ops->execute($operator, $target->target_id, 'POST', '/fixture')['ok']);
+        DB::table('user_target_permission_denials')->insert(['user_id' => $operator->id, 'target_record_id' => $target->id, 'permission' => 'rest.api.read']);
+        self::assertFalse($ops->execute($operator, $target->target_id, 'GET', '/fixture')['ok']);
+        DB::table('user_permission_denials')->insert(['user_id' => $admin->id, 'permission' => 'rest.api.destructive']);
+        self::assertFalse($ops->execute($admin, $target->target_id, 'DELETE', '/fixture')['ok']);
+        $target->forceFill(['operations_paused' => true])->save();
+        self::assertSame('target_paused', $ops->execute($owner, $target->target_id, 'GET', '/fixture')['error']['code']);
+        self::assertSame('target_paused', $ops->catalog($owner, $target->target_id)['error']['code']);
+        Http::assertSentCount($sent);
+    }
+
+    public function test_body_media_and_combined_auth_preserve_wire_bytes_and_never_override_registered_slots(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'basic', 'rest_auth_username' => 'fixture-user', 'rest_auth_secret' => 'fixture-password',
+            'rest_extra_auth' => [
+                ['mode' => 'api_key', 'location' => 'cookie', 'name' => 'key', 'secret' => 'fixture-cookie'],
+                ['mode' => 'api_key', 'location' => 'query', 'name' => 'auth', 'secret' => 'fixture-query'],
+            ],
+        ]);
+        $wire = [];
+        Http::fake(function (Request $request) use (&$wire) {
+            self::assertSame('https://api.example.test/v1/fixture?auth=fixture-query', $request->url());
+            self::assertTrue($request->hasHeader('Authorization', 'Basic '.base64_encode('fixture-user:fixture-password')));
+            self::assertTrue($request->hasHeader('Cookie', 'key=fixture-cookie'));
+            $wire[] = [$request->header('Content-Type')[0], $request->body()];
+
+            return Http::response(['safe' => 'ok', 'echo' => 'fixture-cookie'], 200, ['Content-Type' => 'application/json']);
+        });
+        $ops = app(RestApiOperations::class);
+        $requests = [
+            ['body_json' => 'null', 'content_type' => 'application/vnd.example+json'],
+            ['body_text' => '<fixture/>', 'content_type' => 'application/xml'],
+            ['form_pairs' => [['name' => 'tag', 'value' => 'a'], ['name' => 'tag', 'value' => 'b'], ['name' => 'enabled', 'value' => true]]],
+            ['body_base64' => base64_encode("\x00\xff"), 'content_type' => 'application/octet-stream'],
+            ['form_fields' => ['tag' => ['a', 'b']], 'form_files' => [['name' => 'blob', 'filename' => 'fixture.bin', 'content_base64' => base64_encode("\x00\xff")]]],
+        ];
+        foreach ($requests as $args) {
+            $result = $ops->execute($owner, $target->target_id, 'POST', '/fixture', $args);
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertSame('ok', $result['data']->safe);
+            self::assertNull($result['data']->echo);
+            self::assertTrue($result['projection']['body_redacted']);
+        }
+        self::assertSame(['application/vnd.example+json', 'null'], $wire[0]);
+        self::assertSame(['application/xml', '<fixture/>'], $wire[1]);
+        self::assertSame(['application/x-www-form-urlencoded', 'tag=a&tag=b&enabled=true'], $wire[2]);
+        self::assertSame(['application/octet-stream', "\x00\xff"], $wire[3]);
+        self::assertStringStartsWith('multipart/form-data; boundary=', $wire[4][0]);
+        self::assertSame(2, substr_count($wire[4][1], 'name="tag"'));
+        self::assertStringContainsString('filename="fixture.bin"', $wire[4][1]);
+        self::assertStringContainsString("\x00\xff", $wire[4][1]);
+        foreach ([
+            ['query' => ['auth' => 'wrong']],
+            ['cookies' => [['name' => 'key', 'value' => 'wrong']]],
+            ['headers' => ['Authorization' => 'wrong']],
+            ['body_json' => '{}', 'body_base64' => 'AA=='],
+        ] as $args) {
+            self::assertFalse($ops->execute($owner, $target->target_id, 'POST', '/fixture', $args)['ok']);
+        }
+        Http::assertSentCount(5);
+    }
+
+    public function test_registered_catalog_is_optional_and_discovery_uses_shared_http_projection(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $document = ['openapi' => '3.1.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => ['/items/{id}' => ['get' => ['operationId' => 'getItem',
+                'parameters' => [['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']],
+                    ['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true, 'schema' => ['type' => 'array', 'items' => ['type' => 'string']]]],
+                'responses' => ['200' => ['description' => 'OK']]]]]];
+        Http::fake([
+            'https://spec.example.test/api.json' => fn () => Http::response($document),
+            'https://api.example.test/v1/items/alpha?tag=a&tag=b' => fn () => Http::response(['ok' => true]),
+        ]);
+        $operations = app(RestApiOperations::class);
+        $catalog = $operations->catalog($owner, $target->target_id);
+        self::assertTrue($catalog['ok'], json_encode($catalog));
+        self::assertSame('form', $catalog['operations'][0]['parameters'][1]['style']);
+        $summary = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($summary['ok'], json_encode($summary));
+        self::assertNotEmpty($summary['items'], json_encode($summary));
+        self::assertSame('http', $summary['items'][0]['identity']['kind']);
+        $result = $operations->execute($owner, $target->target_id, 'GET', '/items/{id}', [
+            'parameters' => ['path' => ['id' => 'alpha'], 'query' => ['tag' => ['a', 'b']]],
+        ]);
+        self::assertTrue($result['ok'], json_encode($result));
+        Http::assertSent(fn (Request $r) => $r->url() === 'https://api.example.test/v1/items/alpha?tag=a&tag=b');
+    }
+
+    public function test_swagger_and_openapi_query_defaults_preserve_exact_wire_bytes(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $parameters = [];
+        foreach (['implicit' => null, 'csv' => 'csv', 'multi' => 'multi', 'ssv' => 'ssv', 'tsv' => 'tsv', 'pipes' => 'pipes'] as $name => $format) {
+            $parameters[] = ['name' => $name, 'in' => 'query', 'type' => 'array', 'items' => ['type' => 'string'],
+                ...($format === null ? [] : ['collectionFormat' => $format])];
+        }
+        $document = ['swagger' => '2.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => ['/items' => ['get' => ['parameters' => $parameters, 'responses' => ['200' => ['description' => 'OK']]]]]];
+        $urls = [];
+        Http::fake(function (Request $request) use (&$document, &$urls) {
+            if ($request->url() === 'https://spec.example.test/api.json') {
+                return Http::response($document);
+            }
+            $urls[] = $request->url();
+
+            return Http::response(['ok' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        $values = array_fill_keys(array_column($parameters, 'name'), ['alpha', 'beta']);
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => ['query' => $values]]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?implicit=alpha,beta&csv=alpha,beta&multi=alpha&multi=beta&ssv=alpha%20beta&tsv=alpha%09beta&pipes=alpha%7Cbeta', $urls[0]);
+
+        $document = ['openapi' => '3.1.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => ['/items' => ['get' => ['parameters' => [['name' => 'tag', 'in' => 'query', 'schema' => ['type' => 'array', 'items' => ['type' => 'string']]]],
+                'responses' => ['200' => ['description' => 'OK']]]]]];
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => ['query' => ['tag' => ['alpha', 'beta']]]]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?tag=alpha&tag=beta', $urls[1]);
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['query_pairs' => [
+            ['name' => 'tag', 'value' => 'a,b'], ['name' => 'flag', 'value' => true], ['name' => 'tag', 'value' => 'beta'],
+        ]]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?tag=a%2Cb&flag=true&tag=beta', $urls[2]);
+        self::assertCount(3, $urls);
+    }
+
+    public function test_media_type_references_prove_exact_definitions_or_report_partial_without_blocking_direct(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-api-secret',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => 'fixture-doc-secret',
+            'rest_reference_origins' => 'https://schema.example.test',
+        ]);
+        $parameter = static fn (array $media): array => ['name' => 'filter', 'in' => 'query', 'content' => ['application/json' => $media]];
+        $body = static fn (array $media): array => ['content' => ['application/json' => $media]];
+        $local = ['$ref' => '#/components/mediaTypes/Payload'];
+        $missing = ['$ref' => '#/components/mediaTypes/Missing'];
+        $inline = ['schema' => ['type' => 'string']];
+        $document = ['openapi' => '3.2.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => [
+                '/local' => ['post' => ['parameters' => [$parameter($local)], 'requestBody' => $body($local)]],
+                '/external' => ['post' => ['parameters' => [$parameter(['$ref' => 'https://schema.example.test/media.json#/Payload'])], 'requestBody' => $body($inline)]],
+                '/missing-param' => ['post' => ['parameters' => [$parameter($missing)], 'requestBody' => $body($inline)]],
+                '/missing-body' => ['post' => ['parameters' => [$parameter($inline)], 'requestBody' => $body($missing)]],
+                '/cycle' => ['post' => ['requestBody' => $body(['$ref' => '#/components/mediaTypes/Cycle'])]],
+                '/bad-schema' => ['post' => ['requestBody' => $body(['$ref' => '#/components/mediaTypes/BadSchema'])]],
+                '/bad-item-schema' => ['post' => ['requestBody' => ['content' => ['application/jsonl' => [
+                    '$ref' => '#/components/mediaTypes/BadItemSchema',
+                ]]]]],
+
+                '/inline' => ['post' => ['parameters' => [$parameter($inline)], 'requestBody' => $body($inline)]],
+                '/blocked' => ['post' => ['requestBody' => $body(['$ref' => 'https://blocked.example.test/media.json'])]],
+            ],
+            'components' => ['mediaTypes' => [
+                'Payload' => ['schema' => ['$ref' => '#/components/schemas/Payload'], 'example' => ['value' => 'fixture']],
+                'Cycle' => ['$ref' => '#/components/mediaTypes/Cycle'],
+                'BadSchema' => ['schema' => ['$ref' => '#/components/schemas/Missing']],
+                'BadItemSchema' => ['itemSchema' => ['$ref' => '#/components/schemas/Missing']],
+            ], 'schemas' => ['Payload' => ['type' => 'object', 'properties' => ['value' => ['type' => 'string']]]]]];
+        $dispatches = [];
+        Http::fake(function (Request $request) use ($document, &$dispatches) {
+            $url = $request->url();
+            if ($url === 'https://spec.example.test/openapi.json') {
+                self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-doc-secret'));
+
+                return Http::response($document);
+            }
+            if (str_starts_with($url, 'https://schema.example.test/')) {
+                self::assertFalse($request->hasHeader('Authorization'));
+
+                return match ($url) {
+                    'https://schema.example.test/media.json' => Http::response(['Payload' => ['schema' => ['$ref' => 'types.json#/Payload']]]),
+                    'https://schema.example.test/types.json' => Http::response(['Payload' => ['type' => 'object']]),
+                    default => Http::response([], 404),
+                };
+            }
+            self::assertTrue(str_starts_with($url, 'https://api.example.test/v1/'));
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-api-secret'));
+            $dispatches[] = $url;
+
+            return Http::response(['ok' => true]);
+        });
+        $discovery = app(CapabilityDiscovery::class);
+        $detail = static fn (string $path): array => $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'POST', 'path' => $path]);
+        $localDetail = $detail('/local');
+        self::assertTrue($localDetail['definition_projection']['complete'], json_encode($localDetail));
+        self::assertArrayHasKey('invocation', $localDetail);
+        self::assertSame(['value' => 'fixture'], $localDetail['operation']['parameters'][0]['content']['application/json']['example']);
+        self::assertSame('object', $localDetail['operation']['request_body']['content']['application/json']['schema']['type']);
+        self::assertArrayHasKey('https://spec.example.test/openapi.json#/components/mediaTypes/Payload', $localDetail['resolved_references']);
+        self::assertArrayHasKey('https://spec.example.test/openapi.json#/components/schemas/Payload', $localDetail['resolved_references']);
+
+        $external = $detail('/external');
+        self::assertTrue($external['definition_projection']['complete'], json_encode($external));
+        self::assertArrayHasKey('https://schema.example.test/media.json#/Payload', $external['resolved_references']);
+        self::assertArrayHasKey('https://schema.example.test/types.json#/Payload', $external['resolved_references']);
+        $inlineDetail = $detail('/inline');
+        self::assertTrue($inlineDetail['definition_projection']['complete']);
+        self::assertSame($inline, $inlineDetail['operation']['parameters'][0]['content']['application/json']);
+        foreach (['/missing-param', '/missing-body', '/cycle', '/bad-schema', '/bad-item-schema', '/blocked'] as $path) {
+            $partial = $detail($path);
+            self::assertTrue($partial['ok'], json_encode($partial));
+            self::assertFalse($partial['definition_projection']['complete'], $path);
+            self::assertNotEmpty($partial['definition_projection']['issues']);
+            self::assertArrayNotHasKey('invocation', $partial);
+        }
+        $ops = app(RestApiOperations::class);
+        $rejected = $ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['parameters' => ['query' => ['filter' => 'a']]]);
+        self::assertSame('operation_definition_unavailable', $rejected['error']['code']);
+        self::assertSame([], $dispatches);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['body_json' => '{}'])['ok']);
+        self::assertSame(['https://api.example.test/v1/missing-body'], $dispatches);
+        $wire = $ops->execute($owner, $target->target_id, 'POST', '/local', [
+            'parameters' => ['query' => ['filter' => ['value' => 'fixture']]],
+            'body_json' => '{"value":"fixture"}',
+        ]);
+        self::assertTrue($wire['ok'], json_encode($wire));
+        self::assertSame('https://api.example.test/v1/local?filter=%7B%22value%22%3A%22fixture%22%7D', $dispatches[1]);
+        Http::assertSent(fn (Request $r) => $r->url() === $dispatches[1]
+            && $r->method() === 'POST' && $r->body() === '{"value":"fixture"}'
+            && $r->hasHeader('Content-Type', 'application/json'));
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'blocked.example.test'));
+    }
+
+    public function test_successful_mutation_retains_known_outcome_with_incomplete_numeric_projection(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-token']);
+        Http::fake(fn (Request $request) => Http::response(
+            '{"amount":9007199254740993.0,"safe":true,"echo":"fixture-token"}', 201, ['Content-Type' => 'application/json']));
+        $result = app(RestApiOperations::class)->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('completed', $result['outcome']);
+        self::assertSame(201, $result['http_status']);
+        self::assertSame('9007199254740993.0', $result['data']->amount);
+        self::assertTrue($result['data']->safe);
+        self::assertNull($result['data']->echo);
+        self::assertFalse($result['projection']['complete']);
+        self::assertTrue($result['projection']['numeric_values_as_strings']);
+        self::assertFalse($result['retry_safe'] ?? false);
+        Http::assertSentCount(1);
+    }
+
+    public function test_credential_rotation_requires_fresh_material_and_disconnect_does_not_send(): void
+    {
+        [$target] = $this->fixture(['rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-token']);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $input = $this->input(['rest_base_url' => 'https://other.example.test/api',
+            'rest_auth_mode' => 'bearer', 'configuration_revision' => $adapter->configurationRevision($target)]);
+        try {
+            $adapter->updateConfiguration($target, $input);
+            self::fail('Endpoint change without replacement credential was accepted.');
+        } catch (TargetConnectorFailure $e) {
+            self::assertSame('credential_unavailable', $e->reason);
+        }
+        self::assertSame('https://api.example.test/v1', GenericRestTargetConfig::forTarget($target)->base_url);
+        $adapter->disconnect($target);
+        self::assertNull(GenericRestTargetConfig::credential($target));
+        Http::assertNothingSent();
+    }
+
+    public function test_admin_native_enrollment_settings_and_separate_checks(): void
+    {
+        $owner = $this->owner();
+        $this->actingAs($owner);
+        $input = $this->input(['connector_type' => 'generic_rest', 'rest_auth_mode' => 'api_key',
+            'rest_key_location' => 'header', 'rest_key_name' => 'X-API-Key',
+            'rest_auth_secret' => 'never-reflect-this-primary', 'rest_probe_path' => '/health',
+            'rest_extra_auth' => [['mode' => 'api_key', 'location' => 'query', 'name' => 'account', 'secret' => 'never-reflect-this-extra']],
+            'current_password' => 'CorrectHorse!234']);
+        $this->get('/admin/targets/create?connector_type=generic_rest')->assertOk()->assertSee('Generic REST API');
+        $this->post('/admin/targets', $input)->assertAdminRedirect('/admin/targets/rest-fixture');
+        $target = Target::query()->sole();
+        $credential = GenericRestTargetConfig::credential($target);
+        self::assertNotNull($credential);
+        self::assertStringNotContainsString('never-reflect-this', $credential->encrypted_payload);
+        $this->get('/admin/targets/rest-fixture')->assertOk()->assertSee('Check HTTPS endpoint (no credential)')
+            ->assertSee('Verify configured GET request')->assertDontSee('never-reflect-this');
+        $this->get('/admin/targets/rest-fixture/edit?section=api-connection')->assertOk()
+            ->assertSee('Additional authentication bindings')->assertDontSee('never-reflect-this');
+        Http::fake(function (Request $request) {
+            if ($request->method() === 'HEAD') {
+                self::assertFalse($request->hasHeader('X-API-Key'));
+                self::assertSame('https://api.example.test/v1', $request->url());
+
+                return Http::response('', 401);
+            }
+            self::assertSame('https://api.example.test/v1/health?account=never-reflect-this-extra', $request->url());
+            self::assertTrue($request->hasHeader('X-API-Key', 'never-reflect-this-primary'));
+
+            return Http::response(['status' => 'ok']);
+        });
+        $this->post('/admin/targets/rest-fixture/test', ['rest_check' => 'endpoint'])->assertAdminRedirect('/admin/targets/rest-fixture');
+        self::assertSame('disconnected', $target->fresh()->getRawOriginal('connection_state'));
+        $this->post('/admin/targets/rest-fixture/test', ['rest_check' => 'authenticated'])->assertAdminRedirect('/admin/targets/rest-fixture');
+        self::assertSame('connected', $target->fresh()->getRawOriginal('connection_state'));
+        $adapter = app(GenericRestTargetAdapter::class);
+        $edit = [...$input, 'rest_auth_secret' => '', 'rest_extra_auth' => [['mode' => null, 'location' => 'header', 'secret' => null]],
+            'configuration_revision' => $adapter->configurationRevision($target)];
+        $this->put('/admin/targets/rest-fixture/configuration', $edit)->assertAdminRedirect('/admin/targets/rest-fixture');
+        self::assertSame($credential->dispatchFingerprint(), GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        $this->from('/admin/targets/rest-fixture/edit')->put('/admin/targets/rest-fixture/configuration', [
+            ...$edit, 'configuration_revision' => $adapter->configurationRevision($target), 'rest_base_url' => 'https://new.example.test/v2',
+            'rest_extra_auth' => [['mode' => 'api_key', 'location' => 'header', 'name' => 'X-Extra', 'secret' => 'never-reflect-failure']],
+        ])->assertSessionHasErrors('rest_auth_secret');
+        self::assertStringNotContainsString('never-reflect-failure', json_encode(session()->getOldInput()));
+        Http::assertSentCount(2);
+        // Native forms also submit inactive static inputs. Switching to
+        // OAuth must neither reuse those credentials nor demand replacement.
+        $this->put('/admin/targets/rest-fixture/configuration', [
+            ...$edit, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_auth_mode' => 'user_oauth', 'rest_extra_auth' => [
+                ['mode' => 'api_key', 'location' => 'header', 'name' => 'X-Inactive', 'secret' => null],
+            ],
+        ])->assertAdminRedirect('/admin/targets/rest-fixture');
+        self::assertSame('user_oauth', GenericRestTargetConfig::forTarget($target)->auth_mode);
+        self::assertNull(GenericRestTargetConfig::credential($target));
+        Http::assertSentCount(2);
+    }
+
+    public function test_external_document_references_and_authentication_are_independent_of_api_authority(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'api-only-secret',
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/v1/openapi.json',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => 'doc-only-secret',
+            'rest_reference_origins' => 'https://schema.example.test',
+        ]);
+        Http::fake(function (Request $request) {
+            $url = $request->url();
+            if (str_starts_with($url, 'https://spec.example.test/')) {
+                self::assertTrue($request->hasHeader('Authorization', 'Bearer doc-only-secret'));
+            } elseif (str_starts_with($url, 'https://schema.example.test/')) {
+                self::assertFalse($request->hasHeader('Authorization'));
+            } else {
+                self::fail('Unexpected outbound document request: '.$url);
+            }
+
+            return match ($url) {
+                'https://spec.example.test/v1/openapi.json' => Http::response([
+                    'openapi' => '3.2.0', 'info' => ['title' => 'References', 'version' => '1'],
+                    'paths' => [
+                        '/items' => ['$ref' => 'paths/items.json'],
+                        '/blocked' => ['$ref' => 'https://blocked.example.test/path.json'],
+                        '/custom' => ['additionalOperations' => ['PROPFIND' => ['responses' => ['200' => ['description' => 'OK']]]]],
+                    ],
+                ]),
+                'https://spec.example.test/v1/paths/items.json' => Http::response([
+                    'get' => ['parameters' => [['$ref' => '../params.json#/tag']], 'responses' => ['200' => ['description' => 'OK']]],
+                ]),
+                'https://spec.example.test/v1/params.json' => Http::response([
+                    'tag' => ['name' => 'tag', 'in' => 'query', 'schema' => ['$ref' => 'https://schema.example.test/types.json#/Tag']],
+                ]),
+                'https://schema.example.test/types.json' => Http::response(['Tag' => ['type' => 'string']]),
+                default => Http::response([], 404),
+            };
+        });
+        $operations = app(RestApiOperations::class);
+        $detail = $operations->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/items');
+        self::assertTrue($detail['ok'], json_encode($detail));
+        self::assertTrue($detail['definition_projections'][0]['complete'], json_encode($detail));
+        self::assertArrayHasKey('https://schema.example.test/types.json#/Tag', $detail['resolved_references']);
+        self::assertStringNotContainsString('doc-only-secret', json_encode($detail));
+        $custom = $operations->catalog($owner, $target->target_id, exactMethod: 'PROPFIND', exactPath: '/custom');
+        self::assertSame(1, $custom['total'], json_encode($custom));
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'blocked.example.test'));
+    }
+
+    public function test_uploaded_bundle_resolves_relative_documents_without_network(): void
+    {
+        if (! class_exists(\ZipArchive::class)) {
+            self::markTestSkipped('ZIP extension not installed.');
+        }
+        $path = tempnam(sys_get_temp_dir(), 'rest-spec-test');
+        try {
+            $zip = new \ZipArchive;
+            self::assertTrue($zip->open($path, \ZipArchive::OVERWRITE));
+            $zip->addFromString('api/openapi.json', json_encode([
+                'openapi' => '3.1.0', 'info' => ['title' => 'Bundle', 'version' => '1'],
+                'paths' => ['/items' => ['$ref' => '../paths/items.json']],
+            ], JSON_THROW_ON_ERROR));
+            $zip->addFromString('paths/items.json', json_encode([
+                'get' => ['parameters' => [['name' => 'tag', 'in' => 'query', 'schema' => ['type' => 'string']]],
+                    'responses' => ['200' => ['description' => 'OK']]],
+            ], JSON_THROW_ON_ERROR));
+            $zip->close();
+            $file = new UploadedFile($path, 'bundle.zip', 'application/zip', null, true);
+            [$target, $owner] = $this->fixture(['rest_spec_source' => 'upload', 'rest_spec_file' => $file]);
+            $result = app(RestApiOperations::class)->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/items');
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertTrue($result['definition_projections'][0]['complete'], json_encode($result));
+            self::assertSame('tag', $result['operations'][0]['parameters'][0]['name']);
+            Http::assertNothingSent();
+        } finally {
+            @unlink($path);
+        }
+    }
+
+    public function test_service_client_credentials_are_target_owned_cached_and_reacquired_without_api_replay(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials', 'rest_probe_path' => '/health']);
+        $oauth = app(GenericRestOAuth::class);
+        $metadata = ['issuer' => 'https://auth.example.test', 'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']];
+        $oauth->configure($target, fn () => true, $oauth->revision($target), $metadata['issuer'], $metadata, 'client:rest',
+            'client_secret_basic', 'client+private', ['read'], null);
+        $tokenRequests = 0;
+        $domainRequests = 0;
+        $invalid = false;
+        Http::fake(function (Request $request) use (&$tokenRequests, &$domainRequests, &$invalid) {
+            if ($request->url() === 'https://auth.example.test/token') {
+                $tokenRequests++;
+                self::assertSame('client_credentials', $request['grant_type']);
+                self::assertSame('read', $request['scope']);
+                self::assertTrue($request->hasHeader('Authorization', 'Basic '.base64_encode('client%3Arest:client%2Bprivate')));
+                self::assertArrayNotHasKey('resource', $request->data());
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'service-token-'.$tokenRequests, 'expires_in' => 3600]);
+            }
+            self::assertContains($request->url(), ['https://api.example.test/v1/items', 'https://api.example.test/v1/health']);
+            if ($request->url() === 'https://api.example.test/v1/health') {
+                self::assertSame('GET', $request->method());
+            }
+            $domainRequests++;
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer service-token-'.$tokenRequests));
+            if ($invalid) {
+                return Http::response(['error' => 'expired'], 401, ['WWW-Authenticate' => 'Bearer error="invalid_token"']);
+            }
+
+            return Http::response(['count' => $domainRequests]);
+        });
+        $ops = app(RestApiOperations::class);
+        for ($i = 0; $i < 2; $i++) {
+            $result = $ops->execute($owner, $target->target_id, 'GET', '/items');
+            self::assertTrue($result['ok'], json_encode($result));
+        }
+        self::assertSame(1, $tokenRequests);
+        $grant = DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->sole();
+        self::assertNull($grant->owner_user_id);
+        self::assertStringNotContainsString('service-token', $grant->encrypted_payload);
+        $invalid = true;
+        $failed = $ops->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertFalse($failed['ok']);
+        self::assertSame('unknown', $failed['outcome']);
+        self::assertFalse($failed['retry_safe']);
+        self::assertSame(3, $domainRequests);
+        self::assertSame(1, $tokenRequests);
+        $invalid = false;
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
+        self::assertSame(2, $tokenRequests);
+        self::assertSame(4, $domainRequests);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $invalid = true;
+        try {
+            $adapter->test($target, fn () => true);
+            self::fail('The rejected probe must remain a failure.');
+        } catch (TargetConnectorFailure $failure) {
+            self::assertSame('upstream_http_error', $failure->reason);
+        }
+        self::assertSame(5, $domainRequests);
+        self::assertSame(2, $tokenRequests);
+        self::assertFalse(DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->exists());
+        $invalid = false;
+        $adapter->test($target, fn () => true);
+        self::assertSame(6, $domainRequests);
+        self::assertSame(3, $tokenRequests);
+        DownstreamOAuthProfile::invalidateConfiguredRoute($target);
+        $this->actingAs($owner)->get('/admin/targets/'.$target->target_id)->assertOk()
+            ->assertSee('Delete stored REST credentials')->assertDontSee('client+private');
+        app(GenericRestTargetAdapter::class)->disconnect($target, fn () => true);
+        $this->assertDatabaseHas('activity_events', ['target_id' => $target->target_id,
+            'operation' => 'rest-provider-configure', 'outcome' => 'success']);
+        $this->assertDatabaseHas('activity_events', ['target_id' => $target->target_id,
+            'operation' => 'rest-target-disconnect', 'outcome' => 'success']);
+        self::assertFalse(DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->exists());
+        self::assertNull(DownstreamOAuthProfile::forTarget($target));
+        self::assertFalse($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
+        self::assertSame(6, $domainRequests);
+    }
+
+    public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(): void
+    {
+        config()->set('bridge.client.redirect_uri', 'https://gateway.example.test/oauth/targets/callback');
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'user_oauth', 'rest_probe_path' => '/health']);
+        $other = $this->owner();
+        $oauth = app(GenericRestOAuth::class);
+        $issuer = 'https://auth.example.test/issuer';
+        $metadata = ['issuer' => $issuer, 'authorization_endpoint' => 'https://auth.example.test/authorize',
+            'token_endpoint' => 'https://auth.example.test/token', 'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'response_types_supported' => ['code'], 'code_challenge_methods_supported' => ['S256'], 'token_endpoint_auth_methods_supported' => ['none']];
+        $key = DownstreamOAuthClientDocument::callbackKey((string) $target->getKey(), $issuer);
+        $params = [];
+        $calls = [];
+        Http::fake(function (Request $request) use ($metadata, &$params, &$calls) {
+            if ($request->url() === 'https://auth.example.test/.well-known/oauth-authorization-server/issuer') {
+                self::assertFalse($request->hasHeader('Authorization'));
+
+                return Http::response($metadata);
+            }
+            if ($request->url() === 'https://auth.example.test/token') {
+                self::assertArrayNotHasKey('resource', $request->data());
+                if ($request['grant_type'] === 'refresh_token') {
+                    self::assertSame('refresh-alpha', $request['refresh_token']);
+
+                    return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-alpha-refreshed', 'expires_in' => 3600]);
+                }
+                $code = $request['code'];
+                self::assertSame($params[$code]['code_challenge'], rtrim(strtr(base64_encode(hash('sha256', $request['code_verifier'], true)), '+/', '-_'), '='));
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-'.$code, 'refresh_token' => 'refresh-'.$code, 'expires_in' => $code === 'alpha' ? 0 : 3600]);
+            }
+            self::assertSame('https://api.example.test/v1/health', $request->url());
+            $calls[] = $request->header('Authorization')[0];
+
+            return Http::response(['ok' => true]);
+        });
+        $base = '/admin/targets/'.$target->target_id;
+        $page = $this->actingAs($owner)->get($base)->assertOk()->assertSee('OAuth provider settings')->assertSee('Your connection');
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+        $reviewUrl = $this->post($base.'/rest-oauth-provider/discover', ['issuer' => $issuer])->assertRedirect()->headers->get('Location');
+        parse_str((string) parse_url($reviewUrl, PHP_URL_QUERY), $review);
+        $this->get($reviewUrl)->assertOk()->assertSee('Review discovered provider');
+        $this->post($base.'/rest-oauth-provider/approve', ['revision' => $oauth->revision($target), 'review' => $review['review'],
+            'issuer' => $issuer, 'client_id' => 'personal-client', 'client_auth_method' => 'none',
+            'scopes' => 'read', 'assertion_audience' => 'endpoint', 'current_password' => 'CorrectHorse!234'])->assertAdminRedirect($base);
+        self::assertSame('ready', DownstreamOAuthProfile::forTarget($target)?->encrypted_profile['state']);
+        // An authentic provider denial returns to this account. An
+        // unrelated state still follows the generic callback failure path.
+        $handoff = $this->post($base.'/oauth-account/link')->assertRedirect()->headers->get('Location');
+        $html = $this->get($handoff)->assertOk()->getContent();
+        $dom = new \DOMDocument;
+        $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $href = (new \DOMXPath($dom))->evaluate('string(//a[contains(@href,"auth.example.test/authorize")]/@href)');
+        parse_str((string) parse_url($href, PHP_URL_QUERY), $denialParams);
+        $this->get('/oauth/targets/callback/'.$key.'?'.http_build_query([
+            'state' => $denialParams['state'], 'error' => 'access_denied',
+        ]))->assertAdminRedirect($base.'/oauth-account')->assertSessionHasErrors('target');
+        $this->get('/oauth/targets/callback/'.$key.'?'.http_build_query([
+            'state' => Str::random(64), 'error' => 'access_denied',
+        ]))->assertAdminRedirect('/admin/targets');
+        self::assertSame(0, $target->credentials()->count());
+        Http::assertNotSent(fn (Request $r) => $r->url() === 'https://auth.example.test/token');
+        foreach ([[$owner, 'alpha'], [$other, 'beta']] as [$actor, $code]) {
+            $this->actingAs($actor)->withCookie(config('session.cookie'), Str::random(40));
+            $handoff = $this->post($base.'/oauth-account/link')->assertRedirect()->headers->get('Location');
+            $html = $this->get($handoff)->assertOk()->getContent();
+            $dom = new \DOMDocument;
+            $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+            $href = (new \DOMXPath($dom))->evaluate('string(//a[contains(@href,"auth.example.test/authorize")]/@href)');
+            parse_str((string) parse_url($href, PHP_URL_QUERY), $params[$code]);
+            self::assertArrayNotHasKey('resource', $params[$code]);
+            $callback = '/oauth/targets/callback/'.$key.'?'.http_build_query(['state' => $params[$code]['state'], 'code' => $code]);
+            $this->get($callback)->assertRedirect();
+            $this->get($base.'/oauth-account')->assertOk()->assertDontSee('personal-'.$code);
+            $this->post($base.'/oauth-account/test')->assertRedirect();
+            request()->attributes->remove(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
+            $result = app(RestApiOperations::class)->execute($actor, $target->target_id, 'GET', '/health');
+            self::assertTrue($result['ok'], json_encode($result));
+        }
+        self::assertContains('Bearer personal-alpha-refreshed', $calls);
+        self::assertContains('Bearer personal-beta', $calls);
+        self::assertSame(2, $target->credentials()->count());
+        self::assertNull(GenericRestTargetConfig::credential($target));
+        $this->actingAs($owner)->post($base.'/oauth-account/disconnect', ['confirm_disconnect' => 'yes'])->assertRedirect();
+        self::assertFalse(DownstreamOAuthGrantScope::forUser($target, $owner)->credentials($oauth::PURPOSE)->exists());
+        self::assertTrue(DownstreamOAuthGrantScope::forUser($target, $other)->credentials($oauth::PURPOSE)->exists());
+    }
+
+    private function owner(): User
+    {
+        return User::query()->create(['name' => 'Owner', 'email' => Str::random(12).'@example.test',
+            'password' => bcrypt('CorrectHorse!234'), 'role' => 'owner', 'target_scope_mode' => 'all',
+            'access_enabled' => true, 'ai_access_enabled' => true]);
+    }
+
+    /** @return array{Target,User} */
+    private function fixture(array $overrides = []): array
+    {
+        $owner = $this->owner();
+        $target = app(GenericRestTargetAdapter::class)->register($this->input($overrides), $owner);
+
+        return [$target, $owner];
+    }
+
+    private function input(array $overrides = []): array
+    {
+        return array_replace(['target_id' => 'rest-fixture', 'display_name' => 'REST fixture',
+            'rest_base_url' => 'https://api.example.test/v1', 'rest_auth_mode' => 'none', 'rest_spec_source' => 'none'], $overrides);
+    }
+}
