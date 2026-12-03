@@ -508,7 +508,7 @@ final class OpenApiOperationCatalog
         }
         if (array_key_exists('$ref', $schema)) {
             $ref = $schema['$ref'];
-            if (! $documentBase || ! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref, $references, 'schema')) && ! is_bool($value))) {
+            if (! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref, $references, 'schema')) && ! is_bool($value))) {
                 return false;
             }
             if (! isset($seen[$ref])) {

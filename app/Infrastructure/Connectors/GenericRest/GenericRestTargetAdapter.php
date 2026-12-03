@@ -315,6 +315,15 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 $status = $response->status;
                 if ($status < 200 || $status >= 300) {
                     $failure = 'upstream_http_error';
+                    if ($oauth !== null) {
+                        // Observe an invalidated grant without replaying the probe.
+                        // A subsequent explicit check can acquire a fresh token.
+                        try {
+                            ($oauth->observe)($response);
+                        } catch (\Throwable) {
+                            $failure = 'oauth_observation_unavailable';
+                        }
+                    }
                 }
             } else {
                 $status = $this->http->requestApi('HEAD', $config->base_url, relay: $route, beforeDispatch: $guard)->status;

@@ -99,7 +99,7 @@ final class ApiResponseProjection
     {
         if ($value instanceof stdClass) {
             $safe = new stdClass;
-            foreach ($value as $name => $child) {
+            foreach (get_object_vars($value) as $name => $child) {
                 if (! ApiCredentialEcho::project((string) $name, $secrets)['complete']) {
                     $complete = false;
 

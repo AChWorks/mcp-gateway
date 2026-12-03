@@ -77,6 +77,7 @@ async function confirm(page, selector) {
             assert.ok(!(await page.content()).includes('browser-rest-extra'));
             await page.getByRole('button', {name: 'Check HTTPS endpoint (no credential)'}).click();
             await page.getByRole('button', {name: 'Verify configured GET request'}).click();
+            await page.getByText('Configured read-only GET verification succeeded (HTTP 200).', {exact: true}).first().waitFor();
             await page.getByRole('link', {name: 'Discover API operations'}).click();
             await page.waitForURL(url => url.pathname === '/admin/discovery');
             const health = page.getByRole('row').filter({hasText: id}).filter({hasText: '/health'});
@@ -112,6 +113,7 @@ async function confirm(page, selector) {
             await layout(page, variant + ' personal account');
             assert.ok(!(await page.content()).includes('browser-rest-personal'));
             await page.getByRole('button', {name: 'Test my connection'}).click();
+            await page.getByText('Your configured GET verification succeeded.', {exact: true}).first().waitFor();
             await page.getByText('Disconnect', {exact: true}).first().click();
             await page.getByLabel('Disconnect my personal account').check();
             await page.getByRole('button', {name: 'Disconnect', exact: true}).click();

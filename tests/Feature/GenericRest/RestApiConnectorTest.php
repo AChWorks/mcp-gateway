@@ -367,7 +367,10 @@ final class RestApiConnectorTest extends TestCase
 
                 return Http::response(['token_type' => 'Bearer', 'access_token' => 'service-token-'.$tokenRequests, 'expires_in' => 3600]);
             }
-            self::assertSame('https://api.example.test/v1/items', $request->url());
+            self::assertContains($request->url(), ['https://api.example.test/v1/items', 'https://api.example.test/v1/health']);
+            if ($request->url() === 'https://api.example.test/v1/health') {
+                self::assertSame('GET', $request->method());
+            }
             $domainRequests++;
             self::assertTrue($request->hasHeader('Authorization', 'Bearer service-token-'.$tokenRequests));
             if ($invalid) {
@@ -396,6 +399,21 @@ final class RestApiConnectorTest extends TestCase
         self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
         self::assertSame(2, $tokenRequests);
         self::assertSame(4, $domainRequests);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $invalid = true;
+        try {
+            $adapter->test($target, fn () => true);
+            self::fail('The rejected probe must remain a failure.');
+        } catch (TargetConnectorFailure $failure) {
+            self::assertSame('upstream_http_error', $failure->reason);
+        }
+        self::assertSame(5, $domainRequests);
+        self::assertSame(2, $tokenRequests);
+        self::assertFalse(DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->exists());
+        $invalid = false;
+        $adapter->test($target, fn () => true);
+        self::assertSame(6, $domainRequests);
+        self::assertSame(3, $tokenRequests);
         DownstreamOAuthProfile::invalidateConfiguredRoute($target);
         $this->actingAs($owner)->get('/admin/targets/'.$target->target_id)->assertOk()
             ->assertSee('Delete stored REST credentials')->assertDontSee('client+private');
@@ -407,7 +425,7 @@ final class RestApiConnectorTest extends TestCase
         self::assertFalse(DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->exists());
         self::assertNull(DownstreamOAuthProfile::forTarget($target));
         self::assertFalse($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
-        self::assertSame(4, $domainRequests);
+        self::assertSame(6, $domainRequests);
     }
 
     public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(): void

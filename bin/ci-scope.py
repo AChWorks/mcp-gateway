@@ -1010,8 +1010,9 @@ class Plan:
                      "tests/Feature/Targets/SshTargetRegistrationTest.php",
                      "tests/Feature/Targets/WpAiBridgeTargetRegistrationTest.php",
                      "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php",
+                     "tests/Feature/GenericRest/RestApiConnectorTest.php",
                      "tests/Feature/Security/AuthorizationRouteBoundaryTest.php")
-            self.browser("admin-experience", "admin-target-ux", "managed-reverse")
+            self.browser("admin-experience", "admin-target-ux", "managed-reverse", "admin-rest")
         elif matches(path, "app/Http/Controllers/Admin/UserController.php",
                      "app/Http/Controllers/Admin/UserTargetAccessController.php",
                      "app/Http/Controllers/Admin/UserWordpressPublishGrantController.php"):
