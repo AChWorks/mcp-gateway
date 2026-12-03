@@ -7,12 +7,13 @@ This is the implementer/operator contract for connecting a new Target to MCP Gat
 | Scenario | Required path |
 | --- | --- |
 | New WordPress plugin/theme Ability | Existing WordPress discovery and execution family, governed by caller and remote WordPress permissions; NO new Gateway connector or per-Ability-name allowlist |
+| Compatible registered HTTPS REST API | Existing Generic REST request and optional OpenAPI capability discovery; see [Generic REST connector](GENERIC-REST-CONNECTOR.md) |
 | New Target protocol or service | Add a reviewed built-in connector and register its stable connector type; NOT an arbitrary URL or dynamic PHP class |
 | A different AI/MCP client accessing Gateway | Existing client-neutral MCP endpoint, authenticated client profile, authorized Target selection and permissions; NOT a separate client-specific Gateway |
 | Existing SSH password/key server | The ssh_direct connector with verified pinned server host key; NO OAuth token-rotation scheduler |
 | A new downstream MCP-over-HTTPS service | Connector-owned credential/lifecycle and shared HTTP MCP transport where appropriate; WordPress-specific OAuth is not a universal requirement |
 
-Current source connector types are declared in app/Application/Targets/TargetConnectorRegistry.php. Only `wp_ai_bridge`, `ssh_direct`, `arvancloud` and `generic_mcp` are supported built-in connector types; unsupported stored types are rejected for registration, inventory filters and execution. An architecture entry does not mean a released or deployed capability.
+Current source connector types are declared in app/Application/Targets/TargetConnectorRegistry.php. Only `wp_ai_bridge`, `ssh_direct`, `arvancloud`, `generic_mcp` and `generic_rest` are supported built-in connector types; unsupported stored types are rejected for registration, inventory filters and execution. An architecture entry does not mean a released or deployed capability.
 
 ## 2. External integrators: choose a contract before choosing a Gateway adapter
 
@@ -26,7 +27,7 @@ For a non-MCP product, first determine whether its native authenticated API or a
 
 ### ArvanCloud REST/OpenAPI reference implementation
 
-The [ArvanCloud API connector](ARVANCLOUD-API-CONNECTOR.md) implements a separate HTTP API family, not a downstream MCP Target. Its registered HTTPS root, encrypted API credential and Owner-controlled lifecycle are provider-specific; `ApiHttpTransport` and `OpenApiOperationCatalog` are small shared primitives suitable for **future REST connectors** with their own authenticated identity and grants. Endpoint discovery is on-demand from untrusted OpenAPI schemas; compatible new relative paths and HTTP methods require no gateway tool code change. Arbitrary hosts, redirects, authentication headers and code loading are not offered to AI.
+The [ArvanCloud API connector](ARVANCLOUD-API-CONNECTOR.md) implements a separate HTTP API family, not a downstream MCP Target. Its registered HTTPS root, encrypted API credential and Owner-controlled lifecycle are provider-specific; `ApiHttpTransport` and `OpenApiOperationCatalog` are small shared primitives suitable for [Generic REST connector](GENERIC-REST-CONNECTOR.md) with their own authenticated identity and grants. Endpoint discovery is on-demand from untrusted OpenAPI schemas; compatible new relative paths and HTTP methods require no gateway tool code change. Arbitrary hosts, redirects, authentication headers and code loading are not offered to AI.
 
 ### What the provider must specify
 
