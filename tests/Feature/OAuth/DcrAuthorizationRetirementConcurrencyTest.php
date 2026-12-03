@@ -8,6 +8,7 @@ use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\DcrClientRegistration;
 use App\Infrastructure\OAuth\OAuthAuthorizationStore;
 use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -32,6 +33,10 @@ final class DcrAuthorizationRetirementConcurrencyTest extends TestCase
             $this->markTestSkipped('MariaDB/MySQL is required to validate OAuth authorization row locking.');
         }
 
+        // Independent workers commit real rows outside a RefreshDatabase
+        // transaction. A later transactional test must not reuse the prior
+        // migrated-state flag, especially if this fixture fails mid-race.
+        RefreshDatabaseState::$migrated = false;
         Artisan::call('migrate:fresh', ['--force' => true]);
         config()->set('oauth.dcr.registration_enabled', true);
     }
@@ -293,7 +298,7 @@ final class DcrAuthorizationRetirementConcurrencyTest extends TestCase
                 proc_terminate($worker);
                 proc_close($worker);
             }
-            foreach ([$ready, $barrier, $entered] as $path) {
+            foreach ([$ready, $barrier, $entered, $entered.'.tmp'] as $path) {
                 if (is_file($path)) {
                     unlink($path);
                 }

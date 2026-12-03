@@ -48,7 +48,11 @@ try {
                     return;
                 }
                 $observed = true;
-                if (file_put_contents($enteredPath, (string) $connection->transactionLevel(), LOCK_EX) === false) {
+                // Publish the complete marker atomically. The parent waits on
+                // its existence and must never observe an empty, in-flight write.
+                $pendingPath = $enteredPath.'.tmp';
+                if (file_put_contents($pendingPath, (string) $connection->transactionLevel(), LOCK_EX) === false
+                    || ! rename($pendingPath, $enteredPath)) {
                     throw new RuntimeException('Could not report durable approval transaction boundary.');
                 }
                 $deadline = microtime(true) + 10;
