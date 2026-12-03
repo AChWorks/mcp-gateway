@@ -235,6 +235,10 @@ if ($mode === 'init') {
         throw new RuntimeException('Unsupported disposable parity setting operation.');
     }
     echo json_encode($result, JSON_THROW_ON_ERROR)."\n";
+} elseif ($mode === 'personal-oauth') {
+    require __DIR__.'/generic-mcp-oauth-seed.php';
+    $qualification = new InstalledPersonalOAuthQualification(installedMixedFixtureRoot($stateFile), $read());
+    echo json_encode($qualification->run($argv[2] ?? '', $save, $token), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
 } elseif ($mode === 'generic-mcp') {
     require __DIR__.'/generic-mcp-seed.php';
     echo json_encode(qualifyGenericMcpSeed(installedMixedFixtureRoot($stateFile), $argv[2] ?? ''), JSON_THROW_ON_ERROR)."\n";
