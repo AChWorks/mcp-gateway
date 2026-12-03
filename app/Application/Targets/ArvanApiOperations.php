@@ -50,6 +50,7 @@ final readonly class ArvanApiOperations
     /** @return array<string, mixed> */
     public function catalog(
         User $user, string $targetId, int $offset = 0, int $limit = 20, ?string $search = null,
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null,
     ): array {
         $operation = 'arvan-api-catalog';
         $context = $this->admission->capture($user);
@@ -77,14 +78,14 @@ final readonly class ArvanApiOperations
             // Public documentation retrieval never receives the API key.
             $relay = $this->relays->httpRouteForTarget($target);
             $response = $this->http->getApiDocument($config->spec_url, relay: $relay,
-                beforeDispatch: $this->guard($context, $user, $target, GatewayPermission::ArvanApiInspect, $config, $relay));
+                beforeDispatch: $this->guard($context, $user, $target, GatewayPermission::ArvanApiInspect, $config, $relay, discoveryGuard: $discoveryGuard));
             if ($response->status < 200 || $response->status >= 300) {
                 return $this->failed($operation, $target, 'catalog_unavailable', [
                     'http_status' => $response->status, 'failure_origin' => 'downstream_http',
                     'failure_stage' => 'remote_http',
                 ]);
             }
-            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search);
+            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath);
         } catch (OutboundRequestException|InvalidArgumentException $exception) {
             $code = $exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed'], true)
                 ? $exception->reason : 'catalog_unavailable';
@@ -426,9 +427,12 @@ final readonly class ArvanApiOperations
     /** @return Closure():void */
     private function guard(VerifiedExecutionContext $context, User $user, Target $target,
         GatewayPermission $permission, ArvanApiTargetConfig $config, ?LocalSocks5Route $relay,
-        ?TargetCredential $credential = null): Closure
+        ?TargetCredential $credential = null, ?Closure $discoveryGuard = null): Closure
     {
-        return function () use ($context, $user, $target, $permission, $config, $relay, $credential): void {
+        return function () use ($context, $user, $target, $permission, $config, $relay, $credential, $discoveryGuard): void {
+            if ($discoveryGuard !== null && ! $discoveryGuard()) {
+                throw new OutboundRequestException('forbidden', 'Discovery scope changed before dispatch.', [], true);
+            }
             $fresh = Target::query()->find($target->getKey());
             $currentConfig = $this->config($target);
             if (! $fresh instanceof Target || $fresh->connector_type !== 'arvancloud'

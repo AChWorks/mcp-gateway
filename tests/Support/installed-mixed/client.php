@@ -126,6 +126,14 @@ try {
     $check(($targets['ok'] ?? false) &&
         in_array($state['wp_target'], $ids, true) &&
         in_array($state['ssh_target'], $ids, true), 'Real shared Gateway did not expose both Targets.');
+    $local = $call($client, 'capabilities-discover', ['view' => 'targets', 'limit' => 1], 'discovery_targets');
+    $check(($local['ok'] ?? false) && ($local['catalog_io'] ?? null) === 'none'
+        && count($local['targets'] ?? []) === 1 && is_string($local['next_cursor'] ?? null), 'Progressive local inventory missing continuation.');
+    $ownerCursor = $local['next_cursor'];
+    $native = $call($client, 'capability-detail', ['target_id' => $state['ssh_target'],
+        'identity' => ['kind' => 'ssh', 'name' => 'ssh-command-run']], 'discovery_ssh_detail');
+    $check(($native['ok'] ?? false) && ($native['tool']['name'] ?? null) === 'ssh-command-run'
+        && ($native['execution_permission'] ?? null) === 'not_evaluated', 'Exact native SSH definition failed.');
     $existing = 'wp-ai-bridge/bridge-info';
     $catalog = $call($client, 'wordpress-abilities-read', [
         'target_id' => $state['wp_target'], 'ability' => $existing], 'wp_catalog');
@@ -135,6 +143,10 @@ try {
             'catalog_items' => array_column($catalog['catalog']['items'] ?? [], 'name'),
             'catalog_keys' => array_keys($catalog['catalog'] ?? []),
         ], JSON_THROW_ON_ERROR));
+    $projected = $call($client, 'capability-detail', ['target_id' => $state['wp_target'],
+        'identity' => ['kind' => 'wordpress', 'name' => $existing]], 'discovery_wp_detail');
+    $check(($projected['ok'] ?? false) && $projected['ability'] === $catalog['catalog']['items'][0]
+        && ($projected['invocation']['tool'] ?? null) === 'wordpress-ability-execute', 'Discovery did not preserve exact WordPress Ability.');
     $run = $call($client, 'wordpress-ability-execute', [
         'target_id' => $state['wp_target'], 'ability' => $existing, 'input' => (object) []], 'wp_execute');
     $check($run['ok'] ?? false, 'Real installed WordPress existing Ability failed.');
@@ -149,6 +161,24 @@ try {
         'target_id' => $state['wp_target'], 'ability' => $novel], 'wp_dynamic_catalog');
     $check(($new['catalog']['items'][0]['name'] ?? null) === $novel,
         'New WordPress Ability not dynamically discoverable without Gateway edits.');
+    $cursor = null;
+    $found = false;
+    do {
+        $args = ['view' => 'operations', 'target_id' => $state['wp_target'], 'query' => $novel, 'limit' => 20];
+        if ($cursor !== null) {
+            $args['cursor'] = $cursor;
+        }
+        $page = $call($client, 'capabilities-discover', $args, 'discovery_wp_live_page');
+        $check($page['ok'] ?? false, 'Live WordPress discovery failed: '.json_encode($page['coverage'] ?? $page['error'] ?? null));
+        foreach ($page['items'] as $item) {
+            if ($item['name'] === $novel) {
+                $found = true;
+                $check(! array_key_exists('input_schema', $item), 'Discovery summary unexpectedly includes full schema.');
+            }
+        }
+        $cursor = $page['next_cursor'];
+    } while ($cursor !== null && ! $found);
+    $check($found, 'New native WordPress Ability not found in progressive catalog.');
     $out = $call($client, 'wordpress-ability-execute', [
         'target_id' => $state['wp_target'], 'ability' => $novel, 'input' => (object) []], 'wp_dynamic_execute');
     $check(($out['result']['origin'] ?? null) === 'installed-wordpress',
@@ -341,6 +371,14 @@ try {
         $check(($view['ok'] ?? false) &&
             array_column($view['targets'] ?? [], 'target_id') === [$state['wp_target']],
             'Operator visibility escaped permitted WordPress Target.');
+        $projectedOperator = $call($operator, 'capabilities-discover', ['view' => 'targets'], 'discovery_operator_scope');
+        $check(($projectedOperator['ok'] ?? false) && array_column($projectedOperator['targets'] ?? [], 'target_id') === [$state['wp_target']],
+            'Progressive inventory escaped current operator visibility.');
+        $replay = $call($operator, 'capabilities-discover', ['view' => 'targets', 'limit' => 1, 'cursor' => $ownerCursor], 'discovery_cursor_isolation');
+        $check(($replay['error'] ?? null) === 'cursor_restart_required', 'Owner cursor replayed by operator.');
+        $hiddenDefinition = $call($operator, 'capability-detail', ['target_id' => $state['ssh_target'],
+            'identity' => ['kind' => 'ssh', 'name' => 'ssh-command-run']], 'discovery_denied_detail');
+        $check(($hiddenDefinition['error'] ?? null) === 'target_not_found', 'Hidden Target detail leaked.');
         $hidden = $call($operator, 'ssh-command-run', [
             'target_id' => $state['ssh_target'], 'command' => 'printf should-not-run'], 'operator_denied_ssh');
         $check(! ($hidden['ok'] ?? false) && ($hidden['error']['code'] ?? null) === 'target_not_found',

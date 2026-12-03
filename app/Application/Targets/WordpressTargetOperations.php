@@ -41,6 +41,7 @@ final readonly class WordpressTargetOperations
         int $per_page = 10,
         ?string $namespace = null,
         ?string $search = null,
+        ?Closure $discoveryGuard = null,
     ): array {
         $operation = 'wordpress-abilities-read';
         $context = $this->admission->capture($user);
@@ -67,7 +68,8 @@ final readonly class WordpressTargetOperations
 
         try {
             $catalog = $this->bridge->readAbilities($target, CorrelationId::current(),
-                fn (): bool => $this->admission->allows($context, $user, $target, GatewayPermission::WordpressAbilitiesInspect),
+                fn (): bool => $this->admission->allows($context, $user, $target, GatewayPermission::WordpressAbilitiesInspect)
+                    && ($discoveryGuard === null || $discoveryGuard()),
                 $ability, $page, $per_page, $namespace, $search, $timing);
         } catch (WpAiBridgeTargetConnectionException|WpAiBridgeMcpException $exception) {
             return $this->failed($operation, $target, $exception->reason, 'WordPress catalog request could not complete safely.', [

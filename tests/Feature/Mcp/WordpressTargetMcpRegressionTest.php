@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Application\Access\AccessControl;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\TargetMcpToolHandlers;
 use App\Application\Mcp\WordpressTargetMcpToolHandlers;
@@ -138,6 +139,22 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         self::assertSame(['alpha.example.test', 'beta.example.test'], array_column($this->toolCalls, 'host'));
         self::assertSame(['wp-ai-bridge/abilities-read', 'wp-ai-bridge/abilities-read'], array_column($this->toolCalls, 'ability'));
         self::assertSame(['Bearer alpha-access', 'Bearer beta-access'], array_column($this->toolCalls, 'authorization'));
+    }
+
+    public function test_discovery_reads_native_wordpress_catalog_and_exact_definition_without_execution(): void
+    {
+        $alpha = $this->createSite('alpha');
+        $this->pair($alpha);
+        $discovery = app(CapabilityDiscovery::class);
+        $page = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertSame('alpha/demo', $page['items'][0]['name']);
+        self::assertArrayNotHasKey('input_schema', $page['items'][0]);
+        $detail = $discovery->detail($this->principal, 'alpha', $page['items'][0]['identity']);
+        self::assertTrue($detail['ok'], json_encode($detail));
+        self::assertSame('object', $detail['ability']['input_schema']['type']);
+        self::assertSame('wordpress-ability-execute', $detail['invocation']['tool']);
+        self::assertSame(['wp-ai-bridge/abilities-read', 'wp-ai-bridge/abilities-read'], array_column($this->toolCalls, 'ability'));
     }
 
     public function test_admin_and_mcp_share_readonly_bridge_execution(): void

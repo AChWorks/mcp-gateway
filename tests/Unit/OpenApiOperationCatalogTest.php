@@ -199,6 +199,28 @@ JSON;
         self::assertSame(3, $boundary['next_offset']);
     }
 
+    public function test_summary_and_exact_detail_at_catalog_scale(): void
+    {
+        $catalog = new OpenApiOperationCatalog;
+        foreach ([100, 1000, 5000] as $size) {
+            $paths = [];
+            for ($i = 0; $i < $size; $i++) {
+                $paths['/items/'.$i] = ['get' => ['operationId' => 'item.'.$i, 'parameters' => [['name' => 'filter', 'in' => 'query', 'schema' => ['type' => 'string']]]]];
+            }
+            $spec = ['openapi' => '3.1.0', 'paths' => $paths];
+            $last = $catalog->page($spec, $size - 10, 10, summaryOnly: true);
+            self::assertSame($size, $last['total']);
+            self::assertNull($last['next_offset']);
+            self::assertCount(10, $last['operations']);
+            self::assertArrayNotHasKey('parameters', $last['operations'][0]);
+            $summary = $last['operations'][9];
+            $exact = $catalog->page($spec, exactMethod: $summary['method'], exactPath: $summary['path']);
+            self::assertSame(1, $exact['total']);
+            self::assertSame($summary, array_intersect_key($exact['operations'][0], $summary));
+            self::assertSame('filter', $exact['operations'][0]['parameters'][0]['name']);
+        }
+    }
+
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void
     {
         $catalog = new OpenApiOperationCatalog;

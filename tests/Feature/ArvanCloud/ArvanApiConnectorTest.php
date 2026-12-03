@@ -4,6 +4,7 @@ namespace Tests\Feature\ArvanCloud;
 
 use App\Application\Access\OperationAdmission;
 use App\Application\Admin\TargetDashboardOverview;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Targets\ArvanApiOperations;
 use App\Application\Targets\ConnectionRelayAdministration;
@@ -753,6 +754,34 @@ YAML, 200);
         self::assertSame('arvan-123', $updated['upstream_request_id']);
         self::assertSame('{"enabled":true}', $calls[2]->body());
         self::assertSame('PATCH', $calls[2]->method());
+    }
+
+    public function test_discovery_projects_openapi_and_resolves_exact_method_and_path(): void
+    {
+        [$target, $owner] = $this->fixture();
+        Http::fake(function (Request $request) {
+            self::assertStringContainsString('spec.example.test', $request->url());
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response([
+                'openapi' => '3.0.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+                'paths' => ['/domains/{id}' => [
+                    'get' => ['operationId' => 'read', 'tags' => ['Domains'], 'summary' => 'Read'],
+                    'patch' => ['operationId' => 'update', 'tags' => ['Domains'], 'summary' => 'Update'],
+                ]],
+            ], 200);
+        });
+        $discovery = app(CapabilityDiscovery::class);
+        $page = $discovery->discover($owner, 'operations', targetId: $target->target_id, category: 'Domains', limit: 1);
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertCount(1, $page['items']);
+        $next = $discovery->discover($owner, 'operations', targetId: $target->target_id, category: 'Domains', cursor: $page['next_cursor'], limit: 1);
+        self::assertTrue($next['coverage_complete']);
+        self::assertSame('PATCH', $next['items'][0]['identity']['method']);
+        $detail = $discovery->detail($owner, $target->target_id, $next['items'][0]['identity']);
+        self::assertTrue($detail['ok'], json_encode($detail));
+        self::assertSame('update', $detail['operation']['operation_id']);
+        self::assertSame('/domains/{id}', $detail['invocation']['arguments']['path']);
     }
 
     public function test_existing_json_and_new_patch_form_and_multipart_bodies_preserve_origin_auth_and_reconciliation(): void

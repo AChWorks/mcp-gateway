@@ -3,6 +3,7 @@
 // Run against the extracted, disposable installed-package database only.
 // Seed through the installed release's native vaults, not candidate mocks.
 use App\Application\Batch\TargetBatchBinding;
+use App\Domain\Targets\DiscoveryProfile;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
@@ -329,6 +330,18 @@ if ($mode === 'personal-seed' || $mode === 'personal-verify') {
             });
             $evidence['users'][$pending] = ['id' => $actor->id, ...$receipt];
         }
+        $view = DiscoveryProfile::query()->create([
+            'name' => 'Recovery discovery view', 'revision' => fixtureId(),
+            'owner_user_id' => $evidence['users']['refresh']['id'],
+            'selection' => ['mode' => 'selected', 'targets' => [$target->id], 'groups' => [], 'connectors' => ['generic_mcp'], 'query' => 'read'],
+            'audience' => null,
+        ]);
+        $shared = DiscoveryProfile::query()->create([
+            'name' => 'Recovery shared view', 'revision' => fixtureId(), 'owner_user_id' => null,
+            'selection' => ['mode' => 'all', 'connectors' => ['generic_mcp']],
+            'audience' => [$evidence['users']['revocation']['id']],
+        ]);
+        $evidence['discovery'] = [$view->id, $shared->id];
         requireFixture(file_put_contents($argv[3], json_encode($evidence, JSON_THROW_ON_ERROR), LOCK_EX) !== false, 'Cannot save recovery fixture evidence.');
         requireFixture(chmod($argv[3], 0600), 'Cannot protect recovery fixture evidence.');
         echo 'Seeded two native personal grants, approved provider, consumed callback and pending refresh/revocation claims.
@@ -341,6 +354,13 @@ if ($mode === 'personal-seed' || $mode === 'personal-verify') {
     $profile = DownstreamOAuthProfile::forTarget($target);
     requireFixture($profile !== null && hash_equals($evidence['profile_sha256'], hash('sha256', json_encode($profile->encrypted_profile, JSON_THROW_ON_ERROR))),
         'Restored provider profile or registration material changed.');
+    [$viewId, $sharedId] = $evidence['discovery'];
+    $view = DiscoveryProfile::query()->findOrFail($viewId);
+    $shared = DiscoveryProfile::query()->findOrFail($sharedId);
+    requireFixture($view->owner_user_id === $evidence['users']['refresh']['id']
+        && $view->selection['targets'] === [$target->id] && $view->selection['query'] === 'read'
+        && $shared->owner_user_id === null && $shared->audience === [$evidence['users']['revocation']['id']],
+        'Restored Discovery profile identity, selection or audience changed.');
     $oauth = app(GenericMcpOAuth::class);
     $lifecycle = app(DownstreamOAuthLifecycle::class);
     foreach ($evidence['users'] as $pending => $receipt) {

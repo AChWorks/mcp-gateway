@@ -14,6 +14,7 @@ final class AdminNavigation
         ['id' => 'workspace', 'label' => 'Workspace', 'items' => [
             ['destination' => 'admin.dashboard', 'activePattern' => 'admin.dashboard', 'label' => 'Dashboard', 'icon' => 'dashboard', 'permission' => GatewayPermission::DashboardView],
             ['destination' => 'admin.targets.index', 'activePattern' => 'admin.targets.*', 'label' => 'Targets', 'icon' => 'targets', 'permission' => GatewayPermission::TargetsView],
+            ['destination' => 'admin.discovery.index', 'activePattern' => 'admin.discovery.*', 'label' => 'Discovery', 'icon' => 'search', 'permission' => GatewayPermission::TargetsView],
             ['destination' => 'admin.activity', 'activePattern' => 'admin.activity', 'label' => 'Activity', 'icon' => 'activity', 'permission' => GatewayPermission::ActivityView],
         ]],
         ['id' => 'access', 'label' => 'Access', 'items' => [

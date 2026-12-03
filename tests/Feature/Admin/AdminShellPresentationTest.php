@@ -27,7 +27,9 @@ final class AdminShellPresentationTest extends TestCase
         self::assertSame('nav-system-title', $xpath->evaluate('string(//nav[@class="admin-nav"]/section[4]/@aria-labelledby)'));
         self::assertSame(2, (int) $xpath->evaluate('count(//section[@aria-labelledby="nav-system-title"]//a)'));
         self::assertSame(2, (int) $xpath->evaluate('count(//section[@aria-labelledby="nav-connectivity-title"]//a)'));
-        self::assertSame(10, (int) $xpath->evaluate('count(//nav[@class="admin-nav"]//a)'));
+        self::assertSame(11, (int) $xpath->evaluate('count(//nav[@class="admin-nav"]//a)'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//section[@aria-labelledby="nav-workspace-title"]//a[@href="'.route('admin.targets.index').'"]/following-sibling::a[1][@href="'.route('admin.discovery.index').'"])'));
+
         self::assertSame(1, (int) $xpath->evaluate('count(//nav//a[@href="'.route('admin.connection-relays.index').'"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//nav//a[@href="'.route('admin.reverse-ssh.index').'"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//nav[@class="admin-nav"]//a[@aria-current="page"])'));
@@ -64,7 +66,7 @@ final class AdminShellPresentationTest extends TestCase
         self::assertSame(0, (int) $xpath->evaluate('count(//section[@aria-labelledby="nav-connectivity-title"])'));
         self::assertSame(0, (int) $xpath->evaluate('count(//nav//a[@href="'.route('admin.operations.index').'"])'));
         self::assertSame(0, (int) $xpath->evaluate('count(//nav//a[@href="'.route('admin.oauth-clients.index').'"])'));
-        self::assertSame(4, (int) $xpath->evaluate('count(//nav[@class="admin-nav"]//a)'));
+        self::assertSame(5, (int) $xpath->evaluate('count(//nav[@class="admin-nav"]//a)'));
 
         foreach ([GatewayPermission::DashboardView, GatewayPermission::TargetsView, GatewayPermission::ActivityView] as $permission) {
             DB::table('user_permission_denials')->insert([

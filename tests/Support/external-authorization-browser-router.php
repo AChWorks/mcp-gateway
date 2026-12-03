@@ -277,6 +277,21 @@ Route::middleware('web')->get('/__browser__/personal-oauth/{variant}', static fu
     return redirect()->route('admin.targets.create', ['connector_type' => 'generic_mcp']);
 });
 
+Route::middleware('web')->get('/__browser__/discovery/{variant}', static function (string $variant) {
+    abort_unless(in_array($variant, ['js', 'native'], true), 404);
+    $owner = User::query()->firstOrCreate(['email' => 'browser-discovery-'.$variant.'@example.test'], [
+        'name' => 'Discovery browser fixture', 'password' => 'isolated-browser-password',
+        'role' => 'owner', 'target_scope_mode' => 'all', 'access_enabled' => true,
+    ]);
+    Target::query()->firstOrCreate(['target_id' => 'browser-discovery-'.$variant], [
+        'display_name' => 'Discovery fixture '.$variant,
+        'connector_type' => 'ssh_direct', 'connection_state' => 'disconnected',
+    ]);
+    Auth::login($owner);
+
+    return redirect()->route('admin.discovery.index', ['target_id' => 'browser-discovery-'.$variant]);
+});
+
 if (getenv('GATEWAY_ADMIN_EXPERIENCE_FIXTURE') === '1') {
     require __DIR__.'/admin-experience-browser-fixtures.php';
     require __DIR__.'/admin-group-browser-fixtures.php';

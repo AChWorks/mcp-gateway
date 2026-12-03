@@ -1078,6 +1078,8 @@ final class ChatGptOAuthFlowTest extends TestCase
             'target-batch-status',
             'target-batches-list',
             'target-batch-cancel',
+            'capabilities-discover',
+            'capability-detail',
         ], array_column((array) $modernTools->json('result.tools'), 'name'));
 
         $modernCall = $this->withHeaders([
@@ -1288,6 +1290,8 @@ final class ChatGptOAuthFlowTest extends TestCase
             'target-batch-status',
             'target-batches-list',
             'target-batch-cancel',
+            'capabilities-discover',
+            'capability-detail',
         ], $toolNames);
 
         $refreshResponse = $this->post('/oauth/token', [

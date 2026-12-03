@@ -37,7 +37,8 @@ final class OpenApiOperationCatalog
      * @param  array<string, mixed>  $spec
      * @return array{operations:list<array<string, mixed>>,next_offset:?int,total:int}
      */
-    public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null): array
+    public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null): array
     {
         if ($offset < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Invalid API catalog pagination.');
@@ -54,6 +55,10 @@ final class OpenApiOperationCatalog
                     || in_array($method, ['parameters', 'servers', 'summary', 'description'], true)) {
                     continue;
                 }
+                if (($exactMethod !== null && strtoupper($method) !== $exactMethod)
+                    || ($exactPath !== null && $path !== $exactPath)) {
+                    continue;
+                }
                 $summary = (string) ($operation['summary'] ?? '');
                 $operationId = (string) ($operation['operationId'] ?? '');
                 $tags = array_values(array_filter((array) ($operation['tags'] ?? []), 'is_string'));
@@ -65,6 +70,16 @@ final class OpenApiOperationCatalog
                 // only for the requested page, not every matching operation.
                 $position = $total++;
                 if ($position < $offset || count($items) >= $limit) {
+                    continue;
+                }
+                $identity = [
+                    'method' => strtoupper($method), 'path' => $path,
+                    'operation_id' => $operationId !== '' ? $operationId : null,
+                    'summary' => $summary, 'tags' => $tags,
+                ];
+                if ($summaryOnly) {
+                    $items[] = $identity;
+
                     continue;
                 }
                 $parameterEntries = array_merge(
@@ -96,11 +111,7 @@ final class OpenApiOperationCatalog
                     }
                 }
                 $items[] = [
-                    'method' => strtoupper($method),
-                    'path' => $path,
-                    'operation_id' => $operationId !== '' ? $operationId : null,
-                    'summary' => $summary,
-                    'tags' => $tags,
+                    ...$identity,
                     'parameters' => $parameters,
                     'request_body' => $body !== [] ? [
                         'required' => $body['required'] ?? false,

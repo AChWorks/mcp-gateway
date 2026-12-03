@@ -51,6 +51,10 @@ try {
         $target = 'mixed-generic-'.$profile;
         $before = $events();
         if ($mode === 'offline') {
+            $unavailable = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $target]);
+            $check(($unavailable['ok'] ?? false) && ($unavailable['coverage_complete'] ?? true) === false
+                && ($unavailable['items'] ?? null) === [] && $events() === $before,
+                'Offline discovery misreported coverage or dispatched via fallback.');
             $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.echo', 'arguments_json' => '{"subject":"offline"}']);
             $check(($result['ok'] ?? null) === false && ($result['outcome'] ?? null) === 'not_executed', 'Offline Relay result did not prove no effect.');
             $check($events() === $before, 'Offline Relay reached the downstream server via fallback.');
@@ -65,11 +69,22 @@ try {
         $detail = $call('mcp-tool-detail', ['target_id' => $target, 'name' => 'fixture.echo']);
         $check(($detail['ok'] ?? false) && ($detail['tool']['inputSchema']['properties']['subject']['type'] ?? '') === 'string', 'Exact tool schema missing.');
         $count = $callCount();
+        $summaryStart = hrtime(true);
+        $summary = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $target, 'query' => 'fixture.echo', 'limit' => 20]);
+        $check(($summary['ok'] ?? false) && array_column($summary['items'] ?? [], 'name') === ['fixture.echo']
+            && ! array_key_exists('inputSchema', $summary['items'][0]), 'Progressive live MCP catalog failed.');
+        $projected = $call('capability-detail', ['target_id' => $target, 'identity' => $summary['items'][0]['identity']]);
+        $check(($projected['ok'] ?? false) && $projected['tool'] === $detail['tool']
+            && ($projected['invocation']['tool'] ?? null) === 'mcp-tool-call' && $callCount() === $count,
+            'Progressive detail changed schema or executed a downstream tool.');
+        $projectionEvidence = ['summary_json_bytes' => strlen(json_encode($summary, JSON_THROW_ON_ERROR)),
+            'native_catalog_json_bytes' => strlen(json_encode($list, JSON_THROW_ON_ERROR)),
+            'summary_detail_ms' => round((hrtime(true) - $summaryStart) / 1e6, 2), 'exact_native_definition' => true];
         $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.echo', 'arguments_json' => '{"subject":"hello"}']);
         $check(($result['ok'] ?? false) && ($result['result']['structuredContent']['subject'] ?? null) === 'hello'
             && ($result['result']['structuredContent']['profile'] ?? null) === $profile, 'Registered peer invocation failed.');
         $check($callCount() === $count + 1, 'The peer call was not executed exactly once.');
-        $report[$profile] = ['protocol' => $version, 'calls' => 1, 'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2)];
+        $report[$profile] = ['protocol' => $version, 'calls' => 1, 'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2), 'discovery' => $projectionEvidence];
     }
     if ($mode !== 'offline') {
         file_put_contents($peer.'/dynamic', 'enabled', LOCK_EX);

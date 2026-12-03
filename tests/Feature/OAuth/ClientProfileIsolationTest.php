@@ -7,6 +7,7 @@ use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Access\GatewayRole;
 use App\Domain\Access\TargetScopeMode;
+use App\Domain\Targets\DiscoveryProfile;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\OAuth\ChatGptClientMetadata;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
@@ -116,7 +117,7 @@ final class ClientProfileIsolationTest extends TestCase
             ->postJson('/mcp', $mcp)->assertOk();
 
         foreach ([$fixtureTools, $chatTools] as $toolResult) {
-            self::assertSame(['targets-list', 'target-context', 'operation-diagnostics-read', 'wordpress-abilities-read', 'wordpress-content-publish-create', 'wordpress-ability-execute', 'arvan-api-catalog', 'arvan-api-request', 'mcp-tools-list', 'mcp-tool-detail', 'mcp-tool-call', 'ssh-command-run', 'ssh-script-run', 'ssh-job-start', 'ssh-jobs-list', 'ssh-job-status', 'ssh-job-output', 'ssh-job-cancel', 'ssh-file-stat', 'ssh-file-list', 'ssh-file-read', 'ssh-file-write', 'ssh-system-inspect', 'ssh-network-diagnose', 'ssh-logs-query', 'ssh-file-patch', 'ssh-change-verify', 'ssh-batch-preview', 'ssh-batch-run', 'wordpress-bridge-batch-preview', 'wordpress-bridge-batch-read', 'target-batch-status', 'target-batches-list', 'target-batch-cancel'],
+            self::assertSame(['targets-list', 'target-context', 'operation-diagnostics-read', 'wordpress-abilities-read', 'wordpress-content-publish-create', 'wordpress-ability-execute', 'arvan-api-catalog', 'arvan-api-request', 'mcp-tools-list', 'mcp-tool-detail', 'mcp-tool-call', 'ssh-command-run', 'ssh-script-run', 'ssh-job-start', 'ssh-jobs-list', 'ssh-job-status', 'ssh-job-output', 'ssh-job-cancel', 'ssh-file-stat', 'ssh-file-list', 'ssh-file-read', 'ssh-file-write', 'ssh-system-inspect', 'ssh-network-diagnose', 'ssh-logs-query', 'ssh-file-patch', 'ssh-change-verify', 'ssh-batch-preview', 'ssh-batch-run', 'wordpress-bridge-batch-preview', 'wordpress-bridge-batch-read', 'target-batch-status', 'target-batches-list', 'target-batch-cancel', 'capabilities-discover', 'capability-detail'],
                 array_column((array) $toolResult->json('result.tools'), 'name'));
             foreach ((array) $toolResult->json('result.tools') as $tool) {
                 $isExecute = in_array($tool['name'], ['wordpress-content-publish-create', 'wordpress-ability-execute', 'arvan-api-request', 'mcp-tool-call', 'ssh-command-run', 'ssh-script-run', 'ssh-job-start', 'ssh-job-cancel', 'ssh-file-write', 'ssh-file-patch', 'ssh-batch-run', 'target-batch-cancel'], true);
@@ -128,10 +129,32 @@ final class ClientProfileIsolationTest extends TestCase
                     'ssh-jobs-list', 'ssh-batch-preview', 'wordpress-bridge-batch-preview',
                     'target-batch-status', 'target-batches-list', 'target-batch-cancel',
                 ];
-                self::assertSame(($isWordPress || str_starts_with($tool['name'], 'ssh-') || str_starts_with($tool['name'], 'arvan-') || str_starts_with($tool['name'], 'mcp-tool'))
+                self::assertSame(($isWordPress || str_starts_with($tool['name'], 'ssh-') || str_starts_with($tool['name'], 'arvan-') || str_starts_with($tool['name'], 'mcp-tool') || in_array($tool['name'], ['capabilities-discover', 'capability-detail'], true))
                     && ! in_array($tool['name'], $internalOnly, true), $tool['annotations']['openWorldHint'] ?? null);
             }
         }
+        // A saved presentation view is scoped to this user; the continuation
+        // must also be scoped to the authenticated AI client and consent.
+        foreach (['first', 'second'] as $label) {
+            DiscoveryProfile::query()->create([
+                'name' => $label, 'owner_user_id' => $user->id,
+                'revision' => (string) Str::ulid(), 'selection' => ['mode' => 'all'], 'audience' => null,
+            ]);
+        }
+        $discover = function (string $token, array $args) use ($headers, $mcp): array {
+            return $this->withHeaders([...$headers, 'Authorization' => 'Bearer '.$token,
+                'Mcp-Method' => 'tools/call', 'Mcp-Name' => 'capabilities-discover'])
+                ->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call', 'params' => [
+                    'name' => 'capabilities-discover', 'arguments' => $args, '_meta' => $mcp['params']['_meta'],
+                ]])->assertOk()->json('result.structuredContent');
+        };
+        $first = $discover($fixtureTokens['access_token'], ['limit' => 1]);
+        self::assertTrue($first['ok'], json_encode($first));
+        self::assertNotNull($first['next_cursor']);
+        $next = ['limit' => 1, 'cursor' => $first['next_cursor']];
+        self::assertSame('cursor_restart_required', $discover($chatTokens['access_token'], $next)['error']);
+        self::assertTrue($discover($fixtureTokens['access_token'], $next)['ok']);
+
         // Owner changes must update actual public schemas, not just the
         // Admin form or the backend planner. Existing authorized clients
         // discover the next permitted concurrency on a new request.
