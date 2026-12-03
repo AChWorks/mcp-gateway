@@ -498,7 +498,7 @@
             });
             const sync = () => {
                 fields.querySelectorAll('[data-rest-auth-for]').forEach(group => visibility(group, 'data-rest-auth-for', auth.value));
-                if (auth.value !== 'none') list.querySelectorAll('[data-rest-extra]').forEach(row => {
+                if (['bearer', 'basic', 'api_key'].includes(auth.value)) list.querySelectorAll('[data-rest-extra]').forEach(row => {
                     const mode = row.querySelector('[data-rest-extra-mode]');
                     row.querySelectorAll('[data-rest-extra-for]').forEach(group => visibility(group, 'data-rest-extra-for', mode.value));
                 });
