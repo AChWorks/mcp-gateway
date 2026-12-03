@@ -19,8 +19,9 @@ async function layout(page, label) {
 }
 
 async function confirm(page, selector) {
-    await page.locator(selector).fill('isolated-browser-password');
-    const approval = page.locator('[data-admin-owner-approval-input]:visible');
+    const password = page.locator(selector);
+    await password.fill('isolated-browser-password');
+    const approval = password.locator('xpath=ancestor::form[1]').locator('[data-admin-owner-approval-input]:visible');
     if (await approval.count()) await approval.check();
 }
 
