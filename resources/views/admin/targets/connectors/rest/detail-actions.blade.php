@@ -1,5 +1,13 @@
 @if($restConfig !== null)
-    @php($restCanVerify = ($restHasCredential || $restConfig->auth_mode === 'none') && $restConfig->probe_path !== null)
+    @php($restCanVerify = ($restHasCredential || $restConfig->auth_mode === 'none' || ($restConfig->auth_mode === 'client_credentials' && $restOAuthReady)) && $restConfig->probe_path !== null)
+    @if(in_array($restConfig->auth_mode, ['user_oauth','client_credentials'], true))
+        @can('targets.configure', $target)
+            <p class="field-help"><a href="{{ route('admin.targets.rest-oauth-provider', ['target' => $target->target_id]) }}">{{ __('OAuth provider settings') }}</a></p>
+        @endcan
+    @endif
+    @if($restPersonalAvailable)
+        <p class="field-help"><a href="{{ route('admin.targets.oauth-account', ['target' => $target->target_id]) }}">{{ __('Your connection') }}</a></p>
+    @endif
     <div class="target-subsection" aria-labelledby="rest-check-title">
         <h3 id="rest-check-title">{{ __('Connection checks') }}</h3>
         <p class="field-help" id="rest-check-help">{{ __('HEAD checks the registered HTTPS endpoint without authentication. A separate GET uses the configured authentication and probe path. Neither check grants operation permissions.') }}</p>
@@ -21,7 +29,7 @@
         @endcan
         @if($target->operations_paused)
             <p class="field-help" role="status">{{ __('Resume Target operations before running a connection check.') }}</p>
-        @elseif(!$restCanVerify)
+        @elseif(!$restCanVerify && $restConfig->auth_mode !== 'user_oauth')
             <p class="field-help" role="status">{{ __('An optional GET probe or its required credentials are not configured.') }}
                 @can('targets.configure', $target)
                     <a href="{{ route('admin.targets.edit', ['target' => $target->target_id, 'section' => 'api-connection']).'#target-connection-settings' }}">{{ __('Open advanced connection settings') }}</a>
@@ -32,7 +40,7 @@
             <p class="field-help"><a href="{{ route('admin.discovery.index', ['view' => 'operations', 'target_id' => $target->target_id]) }}">{{ __('Discover API operations') }}</a></p>
         @endcan
     </div>
-    @if($restHasCredential)
+    @if($restHasCredential || ($restConfig->auth_mode === 'client_credentials' && $restOAuthReady))
         @can('targets.disconnect', $target)
             <details class="target-help-details">
                 <summary>{{ __('Remove stored credentials (advanced)') }}</summary>

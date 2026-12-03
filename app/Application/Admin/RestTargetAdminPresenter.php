@@ -2,8 +2,12 @@
 
 namespace App\Application\Admin;
 
+use App\Application\Targets\RestOAuthAccess;
 use App\Domain\Targets\Target;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
+use App\Models\User;
 
 final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
 {
@@ -32,8 +36,20 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
 
     public function details(Target $target): array
     {
-        return ['restConfig' => GenericRestTargetConfig::forTarget($target),
-            'restHasCredential' => GenericRestTargetConfig::credential($target) !== null];
+        $config = GenericRestTargetConfig::forTarget($target);
+        $profile = DownstreamOAuthProfile::forTarget($target);
+        $actor = request()->user();
+        $personal = false;
+        if ($actor instanceof User && $config !== null) {
+            $guard = app(RestOAuthAccess::class)->guard($actor, $target);
+            $personal = ($config->auth_mode === 'user_oauth' && $guard())
+                || app(GenericRestOAuth::class)->hasPersonalState($target, $actor);
+        }
+
+        return ['restConfig' => $config, 'restHasCredential' => GenericRestTargetConfig::credential($target) !== null,
+            'restOAuthReady' => $config !== null && $profile !== null && $profile->matches($target, $config->binding_id)
+                && ($profile->encrypted_profile['mode'] ?? null) === $config->auth_mode && ($profile->encrypted_profile['state'] ?? null) === 'ready',
+            'restPersonalAvailable' => $personal];
     }
 
     public function inventory(array $targets): array

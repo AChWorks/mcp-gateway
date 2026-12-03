@@ -2,13 +2,19 @@
 
 namespace Tests\Feature\GenericRest;
 
+use App\Application\Access\VerifiedExecutionContext;
 use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Targets\Target;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -237,6 +243,135 @@ final class RestApiConnectorTest extends TestCase
         } finally {
             @unlink($path);
         }
+    }
+
+    public function test_service_client_credentials_are_target_owned_cached_and_reacquired_without_api_replay(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials', 'rest_probe_path' => '/health']);
+        $oauth = app(GenericRestOAuth::class);
+        $metadata = ['issuer' => 'https://auth.example.test', 'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']];
+        $oauth->configure($target, fn () => true, $oauth->revision($target), $metadata['issuer'], $metadata, 'client:rest',
+            'client_secret_basic', 'client+private', ['read'], null);
+        $tokenRequests = 0;
+        $domainRequests = 0;
+        $invalid = false;
+        Http::fake(function (Request $request) use (&$tokenRequests, &$domainRequests, &$invalid) {
+            if ($request->url() === 'https://auth.example.test/token') {
+                $tokenRequests++;
+                self::assertSame('client_credentials', $request['grant_type']);
+                self::assertSame('read', $request['scope']);
+                self::assertTrue($request->hasHeader('Authorization', 'Basic '.base64_encode('client%3Arest:client%2Bprivate')));
+                self::assertArrayNotHasKey('resource', $request->data());
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'service-token-'.$tokenRequests, 'expires_in' => 3600]);
+            }
+            self::assertSame('https://api.example.test/v1/items', $request->url());
+            $domainRequests++;
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer service-token-'.$tokenRequests));
+            if ($invalid) {
+                return Http::response(['error' => 'expired'], 401, ['WWW-Authenticate' => 'Bearer error="invalid_token"']);
+            }
+
+            return Http::response(['count' => $domainRequests]);
+        });
+        $ops = app(RestApiOperations::class);
+        for ($i = 0; $i < 2; $i++) {
+            $result = $ops->execute($owner, $target->target_id, 'GET', '/items');
+            self::assertTrue($result['ok'], json_encode($result));
+        }
+        self::assertSame(1, $tokenRequests);
+        $grant = DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->sole();
+        self::assertNull($grant->owner_user_id);
+        self::assertStringNotContainsString('service-token', $grant->encrypted_payload);
+        $invalid = true;
+        $failed = $ops->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertFalse($failed['ok']);
+        self::assertSame('unknown', $failed['outcome']);
+        self::assertFalse($failed['retry_safe']);
+        self::assertSame(3, $domainRequests);
+        self::assertSame(1, $tokenRequests);
+        $invalid = false;
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
+        self::assertSame(2, $tokenRequests);
+        self::assertSame(4, $domainRequests);
+        app(GenericRestTargetAdapter::class)->disconnect($target, fn () => true);
+        self::assertFalse(DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->exists());
+        self::assertNull(DownstreamOAuthProfile::forTarget($target));
+        self::assertFalse($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
+        self::assertSame(4, $domainRequests);
+    }
+
+    public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(): void
+    {
+        config()->set('bridge.client.redirect_uri', 'https://gateway.example.test/oauth/targets/callback');
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'user_oauth', 'rest_probe_path' => '/health']);
+        $other = $this->owner();
+        $oauth = app(GenericRestOAuth::class);
+        $issuer = 'https://auth.example.test/issuer';
+        $metadata = ['issuer' => $issuer, 'authorization_endpoint' => 'https://auth.example.test/authorize',
+            'token_endpoint' => 'https://auth.example.test/token', 'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'response_types_supported' => ['code'], 'code_challenge_methods_supported' => ['S256'], 'token_endpoint_auth_methods_supported' => ['none']];
+        $key = DownstreamOAuthClientDocument::callbackKey((string) $target->getKey(), $issuer);
+        $params = [];
+        $calls = [];
+        Http::fake(function (Request $request) use ($metadata, &$params, &$calls) {
+            if ($request->url() === 'https://auth.example.test/.well-known/oauth-authorization-server/issuer') {
+                self::assertFalse($request->hasHeader('Authorization'));
+
+                return Http::response($metadata);
+            }
+            if ($request->url() === 'https://auth.example.test/token') {
+                self::assertArrayNotHasKey('resource', $request->data());
+                if ($request['grant_type'] === 'refresh_token') {
+                    self::assertSame('refresh-alpha', $request['refresh_token']);
+
+                    return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-alpha-refreshed', 'expires_in' => 3600]);
+                }
+                $code = $request['code'];
+                self::assertSame($params[$code]['code_challenge'], rtrim(strtr(base64_encode(hash('sha256', $request['code_verifier'], true)), '+/', '-_'), '='));
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-'.$code, 'refresh_token' => 'refresh-'.$code, 'expires_in' => $code === 'alpha' ? 0 : 3600]);
+            }
+            self::assertSame('https://api.example.test/v1/health', $request->url());
+            $calls[] = $request->header('Authorization')[0];
+
+            return Http::response(['ok' => true]);
+        });
+        $base = '/admin/targets/'.$target->target_id;
+        $page = $this->actingAs($owner)->get($base)->assertOk()->assertSee('OAuth provider settings')->assertSee('Your connection');
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+        $reviewUrl = $this->post($base.'/rest-oauth-provider/discover', ['issuer' => $issuer])->assertRedirect()->headers->get('Location');
+        parse_str((string) parse_url($reviewUrl, PHP_URL_QUERY), $review);
+        $this->get($reviewUrl)->assertOk()->assertSee('Review discovered provider');
+        $this->post($base.'/rest-oauth-provider/approve', ['revision' => $oauth->revision($target), 'review' => $review['review'],
+            'issuer' => $issuer, 'client_id' => 'personal-client', 'client_auth_method' => 'none',
+            'scopes' => 'read', 'assertion_audience' => 'endpoint', 'current_password' => 'CorrectHorse!234'])->assertAdminRedirect($base);
+        self::assertSame('ready', DownstreamOAuthProfile::forTarget($target)?->encrypted_profile['state']);
+        foreach ([[$owner, 'alpha'], [$other, 'beta']] as [$actor, $code]) {
+            $this->actingAs($actor)->withCookie(config('session.cookie'), Str::random(40));
+            $handoff = $this->post($base.'/oauth-account/link')->assertRedirect()->headers->get('Location');
+            $html = $this->get($handoff)->assertOk()->getContent();
+            $dom = new \DOMDocument;
+            $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+            $href = (new \DOMXPath($dom))->evaluate('string(//a[contains(@href,"auth.example.test/authorize")]/@href)');
+            parse_str((string) parse_url($href, PHP_URL_QUERY), $params[$code]);
+            self::assertArrayNotHasKey('resource', $params[$code]);
+            $callback = '/oauth/targets/callback/'.$key.'?'.http_build_query(['state' => $params[$code]['state'], 'code' => $code]);
+            $this->get($callback)->assertRedirect();
+            $this->get($base.'/oauth-account')->assertOk()->assertDontSee('personal-'.$code);
+            $this->post($base.'/oauth-account/test')->assertRedirect();
+            request()->attributes->remove(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
+            $result = app(RestApiOperations::class)->execute($actor, $target->target_id, 'GET', '/health');
+            self::assertTrue($result['ok'], json_encode($result));
+        }
+        self::assertContains('Bearer personal-alpha-refreshed', $calls);
+        self::assertContains('Bearer personal-beta', $calls);
+        self::assertSame(2, $target->credentials()->count());
+        self::assertNull(GenericRestTargetConfig::credential($target));
+        $this->actingAs($owner)->post($base.'/oauth-account/disconnect', ['confirm_disconnect' => 'yes'])->assertRedirect();
+        self::assertFalse(DownstreamOAuthGrantScope::forUser($target, $owner)->credentials($oauth::PURPOSE)->exists());
+        self::assertTrue(DownstreamOAuthGrantScope::forUser($target, $other)->credentials($oauth::PURPOSE)->exists());
     }
 
     private function owner(): User

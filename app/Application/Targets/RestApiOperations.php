@@ -7,6 +7,7 @@ use App\Application\Access\OperationAdmission;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetVault;
 use App\Infrastructure\Connectors\GenericRest\RestCatalogSource;
@@ -37,6 +38,7 @@ final readonly class RestApiOperations
         private ActivityRecorder $activity,
         private RestTargetAuthority $authority,
         private GenericRestTargetVault $vault,
+        private GenericRestOAuth $oauth,
         private RestCatalogSource $catalogSource,
         private ApiHttpTransport $transport,
         private OpenApiOperationCatalog $catalog,
@@ -131,7 +133,7 @@ final readonly class RestApiOperations
             $config = $this->authority->configuration($target);
             $credential = GenericRestTargetConfig::credential($target);
             $route = $this->authority->route($target);
-            $auth = $this->vault->open($target, $config, $credential);
+
             $query = $this->serializer->directQuery((array) ($arguments['query'] ?? []))
                 ->append(ApiWireParameters::fromPairs((array) ($arguments['query_pairs'] ?? [])));
             $headers = (array) ($arguments['headers'] ?? []);
@@ -154,8 +156,10 @@ final readonly class RestApiOperations
             if (is_string($arguments['accept'] ?? null)) {
                 $headers = $this->mergeHeaders($headers, ['Accept' => $arguments['accept']]);
             }
+            $oauth = GenericRestOAuth::isOAuth($config->auth_mode) ? $this->oauth->prepare($target, $config, $user, $authorize) : null;
+            $auth = $oauth->auth ?? $this->vault->open($target, $config, $credential);
             $wire = $auth->apply($query, $headers, $cookies);
-            $secrets = $auth->secrets();
+            $secrets = [...$auth->secrets(), ...($oauth->additionalSecrets ?? [])];
             $identity = ['method' => $method, 'path_sha256' => hash('sha256', $path)];
             $pathProjection = ApiCredentialEcho::project($path, $secrets);
             if ($pathProjection['complete']) {
@@ -179,12 +183,33 @@ final readonly class RestApiOperations
             $response = $this->transport->request(
                 $config->base_url, $method, $path, $wire['query'], $arguments['body_json'] ?? null, $wire['headers'],
                 $arguments['body_text'] ?? null, $arguments['content_type'] ?? null, $forms, $files,
-                relay: $route, beforeDispatch: function () use ($guard, &$dispatched): void {
+                relay: $route, beforeDispatch: function () use ($guard, $oauth, &$dispatched): void {
                     $guard();
+                    if ($oauth !== null) {
+                        ($oauth->guard)();
+                    }
                     $dispatched = true;
                 }, bodyBase64: $arguments['body_base64'] ?? null, serializedForm: $serializedForm,
             );
-            $projection = $this->projection->project($response, $secrets);
+            // The API outcome is already known. An auth challenge or result
+            // projection failure must never make a successful write look unsent.
+            $observationFailed = false;
+            if ($oauth !== null) {
+                try {
+                    ($oauth->observe)($response);
+                } catch (Throwable) {
+                    $observationFailed = true;
+                }
+            }
+            try {
+                $projection = $this->projection->project($response, $secrets);
+            } catch (Throwable) {
+                $projection = ['http_status' => $response->status, 'data_format' => 'unavailable', 'data' => null,
+                    'projection' => ['complete' => false]];
+            }
+            if ($observationFailed) {
+                $projection['oauth_observation'] = 'unavailable';
+            }
             $success = $response->status >= 200 && $response->status < 300;
             $unknown = ! $success && ! $read;
             $code = $success ? null : ($unknown ? 'outcome_unknown' : 'upstream_http_error');

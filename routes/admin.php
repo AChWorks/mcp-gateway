@@ -10,6 +10,7 @@ use App\Http\Controllers\Admin\DiscoveryController;
 use App\Http\Controllers\Admin\GenericMcpOAuthController;
 use App\Http\Controllers\Admin\OAuthClientAuthorizationsController;
 use App\Http\Controllers\Admin\OperationalSettingsController;
+use App\Http\Controllers\Admin\RestOAuthController;
 use App\Http\Controllers\Admin\SshBrowserFileController;
 use App\Http\Controllers\Admin\SshManagedReverseController;
 use App\Http\Controllers\Admin\SshManagedReverseRevocationController;
@@ -92,6 +93,9 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
     Route::get('/targets/{target:target_id}/oauth-provider', [GenericMcpOAuthController::class, 'provider'])->name('targets.oauth-provider');
     Route::post('/targets/{target:target_id}/oauth-provider/discover', [GenericMcpOAuthController::class, 'discover'])->name('targets.oauth-provider.discover');
     Route::post('/targets/{target:target_id}/oauth-provider/approve', [GenericMcpOAuthController::class, 'approve'])->name('targets.oauth-provider.approve');
+    Route::get('/targets/{target:target_id}/rest-oauth-provider', [RestOAuthController::class, 'provider'])->name('targets.rest-oauth-provider');
+    Route::post('/targets/{target:target_id}/rest-oauth-provider/discover', [RestOAuthController::class, 'discover'])->name('targets.rest-oauth-provider.discover');
+    Route::post('/targets/{target:target_id}/rest-oauth-provider/approve', [RestOAuthController::class, 'approve'])->name('targets.rest-oauth-provider.approve');
     Route::get('/targets/{target:target_id}/oauth-account', [GenericMcpOAuthController::class, 'account'])->name('targets.oauth-account');
     Route::post('/targets/{target:target_id}/oauth-account/link', [TargetConnectionController::class, 'personalLink'])->name('targets.oauth-account.link');
     Route::post('/targets/{target:target_id}/oauth-account/test', [GenericMcpOAuthController::class, 'test'])->name('targets.oauth-account.test');

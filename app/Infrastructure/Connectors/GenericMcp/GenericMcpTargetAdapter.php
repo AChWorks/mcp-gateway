@@ -4,6 +4,7 @@ namespace App\Infrastructure\Connectors\GenericMcp;
 
 use App\Application\Targets\GenericMcpOAuthAccess;
 use App\Application\Targets\IssuerBoundTargetOAuthCallbackHandler;
+use App\Application\Targets\PersonalOAuthCallback;
 use App\Application\Targets\TargetCheckEvidence;
 use App\Application\Targets\TargetConfigurationRevision;
 use App\Application\Targets\TargetConnectorAdapter;
@@ -26,8 +27,6 @@ use App\Infrastructure\Http\OutboundTargetPolicy;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
-use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
-use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
 use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use App\Models\User;
@@ -298,39 +297,14 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
 
     public function ownsOAuthState(string $stateHash): bool
     {
-        return DB::table(DownstreamOAuthStore::FLOWS)
-            ->join('targets', 'targets.id', '=', DownstreamOAuthStore::FLOWS.'.target_record_id')
-            ->where('state_hash', $stateHash)->where('targets.connector_type', $this->type())
-            ->whereNotNull(DownstreamOAuthStore::FLOWS.'.owner_user_id')->exists();
+        return app(PersonalOAuthCallback::class)->ownsOAuthState($this->type(), $stateHash);
     }
 
     public function completeOAuthCallback(string $state, ?string $code, ?string $issuer, ?string $error): TargetOAuthCallbackResult
     {
-        $actor = request()->user();
-        $key = request()->route('issuerKey');
-        if (! $actor instanceof User || ! is_string($key)) {
-            throw new TargetConnectorFailure(__('The OAuth callback must match the initiating Gateway account and callback.'), reason: 'invalid_state');
-        }
-        $flow = DB::table(DownstreamOAuthStore::FLOWS)
-            ->join('targets', 'targets.id', '=', DownstreamOAuthStore::FLOWS.'.target_record_id')
-            ->where('state_hash', hash('sha256', $state))
-            ->where('targets.connector_type', $this->type())->where(DownstreamOAuthStore::FLOWS.'.owner_user_id', $actor->getKey())
-            ->first([DownstreamOAuthStore::FLOWS.'.target_record_id']);
-        $target = $flow === null ? null : Target::query()->find($flow->target_record_id);
-        if ($target === null || DownstreamOAuthProfile::forTarget($target)?->callback_key !== $key) {
-            throw new TargetConnectorFailure(__('The OAuth callback does not match the initiating account or issuer.'), reason: 'invalid_state');
-        }
-
-        try {
-            $guard = app(GenericMcpOAuthAccess::class)->guard($actor, $target);
-            $binding = app(GenericMcpOAuth::class)->binding($target, $actor, $guard, true);
-            app(DownstreamOAuthLifecycle::class)->complete($binding, $state, request()->session()->getId(),
-                DownstreamOAuthClientDocument::redirectUri($key), $code, $issuer, $error);
-        } catch (OutboundRequestException|UnsafeOutboundTarget $exception) {
-            throw new TargetConnectorFailure(__('Account authorization did not complete. Open Your connection and check the current status.'), reason: $exception->reason);
-        }
-
-        return new TargetOAuthCallbackResult($target, __('Your account was connected.'), 'admin.targets.oauth-account');
+        return app(PersonalOAuthCallback::class)->completeOAuthCallback($this->type(),
+            fn (Target $target, User $actor) => app(GenericMcpOAuth::class)->binding($target, $actor, app(GenericMcpOAuthAccess::class)->guard($actor, $target), true),
+            $state, $code, $issuer, $error);
     }
 
     public function oauthCallbackDiagnosticOperation(): string

@@ -61,7 +61,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // SSH secrets are not session-flashed after failed validation.
         $exceptions->dontFlash([
             'password', 'password_confirmation', 'current_password',
-            'ssh_password', 'ssh_private_key', 'ssh_passphrase', 'mcp_bearer_token', 'mcp_arguments', 'oauth_client_secret', 'rest_auth_secret', 'rest_doc_auth_secret', 'rest_extra_auth', 'rest_spec_file',
+            'ssh_password', 'ssh_private_key', 'ssh_passphrase', 'mcp_bearer_token', 'mcp_arguments', 'oauth_client_secret', 'authorization_endpoint', 'token_endpoint', 'revocation_endpoint', 'rest_auth_secret', 'rest_doc_auth_secret', 'rest_extra_auth', 'rest_spec_file',
         ]);
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),

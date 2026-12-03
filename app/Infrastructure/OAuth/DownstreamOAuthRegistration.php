@@ -141,16 +141,8 @@ final readonly class DownstreamOAuthRegistration
             self::invalid('The token endpoint does not match the registered provider.');
         }
 
-        return match ($this->authMethod) {
-            'none' => ['form' => ['client_id' => $this->clientId], 'headers' => []],
-            'client_secret_basic' => ['form' => [], 'headers' => ['Authorization' => 'Basic '.base64_encode(urlencode($this->clientId).':'.urlencode((string) $this->clientSecret))]],
-            'client_secret_post' => ['form' => ['client_id' => $this->clientId, 'client_secret' => $this->clientSecret], 'headers' => []],
-            'private_key_jwt' => ['form' => ['client_id' => $this->clientId,
-                'client_assertion_type' => GatewayBridgeClientIdentity::ASSERTION_TYPE,
-                'client_assertion' => $signer->downstreamAssertion($this->clientId,
-                    $this->assertionAudience === 'issuer' ? OAuthEndpoint::fromUrl($this->issuer) : $endpoint)], 'headers' => []],
-            default => throw new \LogicException('Unreachable OAuth client authentication method.'),
-        };
+        return DownstreamOAuthClientAuthentication::build($this->authMethod, $this->clientId,
+            $this->clientSecret, $this->issuer, $this->assertionAudience, $endpoint, $signer);
     }
 
     private static function invalid(string $message): never

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Admin;
 use App\Application\Access\OperationAdmission;
 use App\Application\Targets\ExternalAuthorizationDestination;
 use App\Application\Targets\GenericMcpOAuthAccess;
+use App\Application\Targets\RestOAuthAccess;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorRegistry;
 use App\Application\Targets\TargetConnectorResult;
@@ -14,6 +15,7 @@ use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
+use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
@@ -117,6 +119,10 @@ final class TargetConnectionController extends Controller
     {
         $actor = $request->user();
         abort_unless($actor instanceof User, 403);
+        if ($target->connector_type === 'generic_rest') {
+            $oauth = app(GenericRestOAuth::class);
+            $access = app(RestOAuthAccess::class);
+        }
         $guard = $access->guard($actor, $target);
         abort_unless($guard(), 403);
         try {
@@ -127,7 +133,7 @@ final class TargetConnectionController extends Controller
 
             return $this->result($target, new TargetConnectorResult(redirectUrl: $destination, authorizedOrigin: $origin), 'personal-link');
         } catch (OutboundRequestException|UnsafeOutboundTarget|TargetConnectorFailure $exception) {
-            $reference = OperationDiagnostics::failure('generic-mcp-account-link', $exception->reason ?? 'oauth_link_failed', $target);
+            $reference = OperationDiagnostics::failure($target->connector_type === 'generic_rest' ? 'rest-account-link' : 'generic-mcp-account-link', $exception->reason ?? 'oauth_link_failed', $target);
 
             return redirect()->route('admin.targets.oauth-account', ['target' => $target->target_id])
                 ->withErrors(['target' => __('Account linking could not start. Check the current provider configuration and diagnostic reference.')])
@@ -172,7 +178,7 @@ final class TargetConnectionController extends Controller
         if ($personal) {
             $actor = $request->user();
             abort_unless($actor instanceof User, 403);
-            $guard = app(GenericMcpOAuthAccess::class)->guard($actor, $target);
+            $guard = ($target->connector_type === 'generic_rest' ? app(RestOAuthAccess::class) : app(GenericMcpOAuthAccess::class))->guard($actor, $target);
             abort_unless($guard(), 403);
         } else {
             foreach (self::requiredPermissions($entry['operation']) as $permission) {
@@ -183,7 +189,7 @@ final class TargetConnectionController extends Controller
         try {
             $destination = ExternalAuthorizationDestination::validate($entry['destination'], $entry['authorized_origin']);
             if ($personal) {
-                $binding = app(GenericMcpOAuth::class)->binding($target, $actor, $guard, true);
+                $binding = ($target->connector_type === 'generic_rest' ? app(GenericRestOAuth::class) : app(GenericMcpOAuth::class))->binding($target, $actor, $guard, true);
                 parse_str((string) parse_url($destination, PHP_URL_QUERY), $parameters);
                 if (! is_string($parameters['state'] ?? null)) {
                     throw new InvalidArgumentException('Missing OAuth state.');

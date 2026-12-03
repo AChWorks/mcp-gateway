@@ -2,6 +2,9 @@
 
 namespace App\Infrastructure\Connectors\GenericRest;
 
+use App\Application\Targets\IssuerBoundTargetOAuthCallbackHandler;
+use App\Application\Targets\PersonalOAuthCallback;
+use App\Application\Targets\RestOAuthAccess;
 use App\Application\Targets\TargetCheckEvidence;
 use App\Application\Targets\TargetConfigurationRevision;
 use App\Application\Targets\TargetConnectorAdapter;
@@ -10,6 +13,7 @@ use App\Application\Targets\TargetConnectorResult;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEndpointReachability;
 use App\Application\Targets\TargetEnrollmentPreflight;
+use App\Application\Targets\TargetOAuthCallbackResult;
 use App\Application\Targets\TargetOperationGate;
 use App\Application\Targets\TargetPreflightResult;
 use App\Application\Targets\TargetPublicMetadataContributor;
@@ -26,6 +30,10 @@ use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\OutboundTargetPolicy;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use App\Models\User;
 use App\Support\CorrelationId;
 use Closure;
@@ -36,11 +44,12 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RuntimeException;
 
-final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter, TargetEndpointReachability, TargetEnrollmentPreflight, TargetPublicMetadataContributor
+final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthCallbackHandler, TargetConnectorAdapter, TargetEndpointReachability, TargetEnrollmentPreflight, TargetPublicMetadataContributor
 {
     public function __construct(
         private OutboundTargetPolicy $policy,
         private GenericRestTargetVault $vault,
+        private GenericRestOAuth $oauth,
         private RestTargetAuthority $authority,
         private ApiHttpTransport $transport,
         private SafeHttpClient $http,
@@ -59,7 +68,7 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
     {
         return [
             'rest_base_url' => ['required', 'string', 'url:https'],
-            'rest_auth_mode' => ['required', 'in:none,bearer,basic,api_key'],
+            'rest_auth_mode' => ['required', 'in:none,bearer,basic,api_key,user_oauth,client_credentials'],
             'rest_auth_secret' => ['nullable', 'string'],
             'rest_auth_username' => ['nullable', 'string'],
             'rest_key_location' => ['nullable', 'in:header,query,cookie'],
@@ -124,7 +133,7 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
                 $config = GenericRestTargetConfig::query()->create([
                     ...$settings, 'target_record_id' => $target->getKey(), 'binding_id' => (string) Str::ulid(),
                 ]);
-                if ($config->auth_mode !== 'none') {
+                if ($config->auth_mode !== 'none' && ! GenericRestOAuth::isOAuth($config->auth_mode)) {
                     $this->store($target, $config, $material, null);
                 }
                 $this->activity->recordRequired(CorrelationId::current(), 'rest-target-register', 'success', $target);
@@ -186,17 +195,21 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
             if (! $hasReplacement && array_filter((array) ($input['rest_extra_auth'] ?? []), static fn ($row): bool => is_array($row) && (! empty($row['mode']) || ! empty($row['secret']) || ! empty($row['name']) || ! empty($row['username'])))) {
                 throw new TargetConnectorFailure(__('To replace additional credentials, enter the primary credential and complete replacement set.'), 'rest_auth_secret', 'invalid_input');
             }
-            if ($settings['auth_mode'] !== 'none' && ($changedBase || $changedAuth || $credential === null) && ! $hasReplacement) {
+            if ($settings['auth_mode'] !== 'none' && ! GenericRestOAuth::isOAuth($settings['auth_mode']) && ($changedBase || $changedAuth || $credential === null) && ! $hasReplacement) {
                 throw new TargetConnectorFailure(__('Changing the API destination or authentication requires new credentials.'), 'rest_auth_secret', 'credential_unavailable');
             }
             if ($changedBase || $changedAuth || $hasReplacement) {
                 $settings['binding_id'] = (string) Str::ulid();
             }
-            if ($settings['auth_mode'] === 'none') {
+            if ($settings['auth_mode'] === 'none' || GenericRestOAuth::isOAuth($settings['auth_mode'])) {
                 $credential?->delete();
             }
+            if ($changedBase || $changedAuth) {
+                DownstreamOAuthProfile::invalidateConfiguredRoute($locked);
+                DownstreamOAuthGrantScope::forTarget($locked)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->delete();
+            }
             $config->forceFill($settings)->save();
-            if ($config->auth_mode !== 'none' && $hasReplacement) {
+            if ($config->auth_mode !== 'none' && ! GenericRestOAuth::isOAuth($config->auth_mode) && $hasReplacement) {
                 $this->store($locked, $config, $this->material($input), $credential);
             }
             if ($changedBase) {
@@ -227,7 +240,14 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             $this->admit($authorize);
             $config = $this->authority->configuration($locked);
+            if ($config->auth_mode === 'user_oauth') {
+                throw new TargetConnectorFailure(__('Use Your connection to manage your own OAuth account.'), reason: 'oauth_personal_connection_required');
+            }
             GenericRestTargetConfig::credential($locked)?->delete();
+            if ($config->auth_mode === 'client_credentials') {
+                DownstreamOAuthGrantScope::forTarget($locked)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->delete();
+                DownstreamOAuthProfile::forTarget($locked)?->delete();
+            }
             $config->forceFill(['binding_id' => (string) Str::ulid()])->save();
             $this->resetVerification($locked);
             $this->activity->recordRequired(CorrelationId::current(), 'rest-target-disconnect', 'success', $locked);
@@ -257,6 +277,9 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
                 throw new TargetConnectorFailure(__('Resume Target operations before testing.'), reason: 'target_paused');
             }
             $config = $this->authority->configuration($locked);
+            if ($authenticated && $config->auth_mode === 'user_oauth') {
+                throw new TargetConnectorFailure(__('Use Your connection to verify your own OAuth account.'), reason: 'oauth_personal_connection_required');
+            }
             if ($authenticated && $config->probe_path === null) {
                 throw new TargetConnectorFailure(__('Configure an optional known read-only GET verification path, or use the HTTPS reachability check. API execution does not require verification.'), 'rest_probe_path', 'probe_unconfigured');
             }
@@ -270,9 +293,16 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
             $guard = $this->authority->guard($snapshot, $config, $route, $authorize, $credential,
                 checkCredential: $authenticated, checkProbe: $authenticated);
             if ($authenticated) {
-                $auth = $this->vault->open($snapshot, $config, $credential)->apply(ApiWireParameters::fromPairs([]));
+                $oauth = $config->auth_mode === 'client_credentials' ? $this->oauth->prepare($snapshot, $config, null, $authorize) : null;
+                $auth = ($oauth->auth ?? $this->vault->open($snapshot, $config, $credential))->apply(ApiWireParameters::fromPairs([]));
+                $dispatch = function () use ($guard, $oauth): void {
+                    $guard();
+                    if ($oauth !== null) {
+                        ($oauth->guard)();
+                    }
+                };
                 $response = $this->transport->request($config->base_url, 'GET', (string) $config->probe_path, $auth['query'],
-                    trustedHeaders: $auth['headers'], relay: $route, beforeDispatch: $guard);
+                    trustedHeaders: $auth['headers'], relay: $route, beforeDispatch: $dispatch);
                 $status = $response->status;
                 if ($status < 200 || $status >= 300) {
                     $failure = 'upstream_http_error';
@@ -342,7 +372,7 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
             throw new TargetConnectorFailure(__('API base must be a valid registered public HTTPS URL.'), 'rest_base_url', 'unsafe_target');
         }
         $mode = (string) ($input['rest_auth_mode'] ?? '');
-        if (! in_array($mode, ['none', 'bearer', 'basic', 'api_key'], true)) {
+        if (! in_array($mode, ['none', 'bearer', 'basic', 'api_key', 'user_oauth', 'client_credentials'], true)) {
             throw new TargetConnectorFailure(__('Choose a supported REST authentication mode.'), 'rest_auth_mode', 'invalid_input');
         }
         $options = $mode === 'api_key' ? ['location' => (string) ($input['rest_key_location'] ?? ''),
@@ -414,7 +444,7 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
     private function material(array $input): array
     {
         $mode = (string) ($input['rest_auth_mode'] ?? 'none');
-        if ($mode === 'none') {
+        if ($mode === 'none' || GenericRestOAuth::isOAuth($mode)) {
             return [];
         }
         $bindings = [['mode' => $mode, 'secret' => $input['rest_auth_secret'] ?? null,
@@ -469,8 +499,32 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
         return $result;
     }
 
+    public function ownsOAuthState(string $stateHash): bool
+    {
+        return app(PersonalOAuthCallback::class)->ownsOAuthState($this->type(), $stateHash);
+    }
+
+    public function completeOAuthCallback(string $state, ?string $code, ?string $issuer, ?string $error): TargetOAuthCallbackResult
+    {
+        return app(PersonalOAuthCallback::class)->completeOAuthCallback($this->type(),
+            fn (Target $target, User $actor) => app(GenericRestOAuth::class)->binding($target, $actor, app(RestOAuthAccess::class)->guard($actor, $target), true),
+            $state, $code, $issuer, $error);
+    }
+
+    public function oauthCallbackDiagnosticOperation(): string
+    {
+        return 'rest-oauth-callback';
+    }
+
     public function hasPendingDeletion(Target $target): bool
     {
-        return false;
+        if ($target->connector_type !== $this->type()) {
+            return false;
+        }
+
+        return DB::table(DownstreamOAuthStore::FLOWS)->where('target_record_id', $target->getKey())
+            ->where(fn ($query) => $query->whereNotNull('consumed_at')->orWhere('expires_at', '>', now()))->exists()
+            || DB::table(DownstreamOAuthStore::REVOCATION_INTENTS)->where('target_record_id', $target->getKey())->exists()
+            || DB::table(DownstreamOAuthStore::REFRESH_INTENTS)->where('target_record_id', $target->getKey())->exists();
     }
 }

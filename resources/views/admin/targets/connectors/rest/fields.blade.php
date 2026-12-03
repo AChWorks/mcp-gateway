@@ -12,7 +12,7 @@
     <div class="field">
         <label for="{{ $prefix }}rest_auth_mode">{{ __('Authentication') }}</label>
         <select name="rest_auth_mode" id="{{ $prefix }}rest_auth_mode" data-rest-auth aria-describedby="{{ $prefix }}rest_auth_mode-help{{ $errors->has('rest_auth_mode') ? ' '.$prefix.'rest_auth_mode-error' : '' }}" @error('rest_auth_mode') aria-invalid="true" @enderror>
-            @foreach(['none' => __('None'), 'bearer' => __('Bearer token'), 'basic' => __('Basic authentication'), 'api_key' => __('API key')] as $value => $label)
+            @foreach(['none' => __('None'), 'bearer' => __('Bearer token'), 'basic' => __('Basic authentication'), 'api_key' => __('API key'), 'user_oauth' => __('OAuth — personal account'), 'client_credentials' => __('OAuth — service client')] as $value => $label)
                 <option value="{{ $value }}" @selected($mode === $value)>{{ $label }}</option>
             @endforeach
         </select>
@@ -55,6 +55,7 @@
             @error('rest_extra_auth')<p class="field-error" role="alert">{{ $message }}</p>@enderror
         </details>
     </div>
+    <p class="field-help" data-rest-auth-for="user_oauth client_credentials">{{ __('After saving the Target, configure the registered OAuth provider and client. Personal accounts are linked separately; service tokens belong to the Target.') }}</p>
     <details class="target-help-details" @if($advancedError) open @endif>
         <summary>{{ __('OpenAPI description and connection verification (optional)') }}</summary>
         <div class="field">

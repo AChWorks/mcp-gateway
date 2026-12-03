@@ -73,6 +73,16 @@ final readonly class DownstreamOAuthDiscovery
         if (! in_array($issuer, $resource->issuers, true)) {
             throw new OutboundRequestException('oauth_issuer_mismatch', 'The selected issuer is not advertised by the resource.', [], true);
         }
+
+        return DownstreamOAuthProvider::fromMetadata($issuer, $this->issuerMetadata($issuer, $guard, $relay, $budget), $this->policy);
+    }
+
+    /** Discover metadata for an explicitly enrolled issuer, independent of MCP resource discovery.
+     * @return array<string,mixed>
+     */
+    public function issuerMetadata(string $issuer, Closure $guard,
+        ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null): array
+    {
         $endpoint = $this->issuerEndpoint($issuer);
         $origin = self::origin($endpoint);
         $path = (string) parse_url($endpoint->baseUrl, PHP_URL_PATH);
@@ -89,7 +99,12 @@ final readonly class DownstreamOAuthDiscovery
 
             // A retrieved document with a different issuer is not a missing
             // document. Reject rather than falling through to another URL.
-            return DownstreamOAuthProvider::fromMetadata($issuer, $response->json(), $this->policy);
+            $metadata = $response->json();
+            if (($metadata['issuer'] ?? null) !== $issuer) {
+                throw new OutboundRequestException('oauth_issuer_mismatch', 'Authorization server metadata issuer does not match the selected issuer.', [], true);
+            }
+
+            return $metadata;
         }
 
         throw new OutboundRequestException('oauth_server_metadata_unavailable', 'Authorization server metadata could not be discovered.', [], true);
