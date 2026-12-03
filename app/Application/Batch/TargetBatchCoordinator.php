@@ -238,9 +238,16 @@ final readonly class TargetBatchCoordinator
         if ($cursor !== null) {
             $query->where('id', '<', $cursor);
         }
-        $rows = $query->limit($limit + 1)->get();
+        $rows = $query->limit($limit + 1)->get([
+            'id', 'capability_key', 'status', 'execution_mode', 'parallelism',
+            'target_count', 'cancel_requested_at', 'created_at', 'finished_at',
+        ]);
         $hasMore = $rows->count() > $limit;
-        $items = $rows->take($limit)->map(fn ($row): array => $this->summary($row))->all();
+        $page = $rows->take($limit);
+        // Aggregate only the actor/client-scoped visible page, not the
+        // look-ahead row or retained payloads. Avoid one query per Batch.
+        $counts = $this->countsFor($page->pluck('id')->all());
+        $items = $page->map(fn ($row): array => $this->summary($row, $counts[$row->id] ?? []))->all();
 
         return ['ok' => true, 'batches' => $items,
             'next_cursor' => $hasMore ? $rows->get($limit - 1)->id : null];
@@ -281,11 +288,29 @@ final readonly class TargetBatchCoordinator
         return $this->summary($batch);
     }
 
-    /** @return array<string,mixed> */
-    private function summary(object $batch): array
+    /** @param list<string> $ids
+     * @return array<string,array<string,int>>
+     */
+    private function countsFor(array $ids): array
     {
-        $counts = DB::table('target_batch_items')->where('batch_id', $batch->id)
-            ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status')->all();
+        if ($ids === []) {
+            return [];
+        }
+        $counts = [];
+        foreach (DB::table('target_batch_items')->whereIn('batch_id', $ids)
+            ->selectRaw('batch_id, status, count(*) as total')->groupBy('batch_id', 'status')->get() as $row) {
+            $counts[$row->batch_id][$row->status] = (int) $row->total;
+        }
+
+        return $counts;
+    }
+
+    /** @param array<string,int>|null $counts
+     * @return array<string,mixed>
+     */
+    private function summary(object $batch, ?array $counts = null): array
+    {
+        $counts ??= $this->countsFor([$batch->id])[$batch->id] ?? [];
 
         return [
             'ok' => true, 'batch_id' => $batch->id, 'capability' => $batch->capability_key,
