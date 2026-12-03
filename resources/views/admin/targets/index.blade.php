@@ -125,7 +125,7 @@
                                 <span class="targets-mobile-label" aria-hidden="true">{{ __('Actions') }}</span>
                                 <div class="target-actions">
                                     <a class="button button-secondary target-action-button" href="{{ route('admin.targets.show', ['target' => $target->target_id]) }}">{{ __('Inspect') }}</a>
-                                    @can('targets.operations.manage', $target)
+                                    @if (isset($manageableTargets[$target->getKey()]))
                                         <details class="target-action-confirm">
                                             <summary class="button button-secondary target-action-button">{{ $target->operations_paused ? __('Resume') : __('Pause') }}</summary>
                                             <div class="target-action-confirm-body">
@@ -141,7 +141,7 @@
                                                 </form>
                                             </div>
                                         </details>
-                                    @endcan
+                                    @endif
                                 </div>
                             </td>
                         </tr>
