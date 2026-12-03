@@ -9,6 +9,7 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetVault;
+use App\Infrastructure\Connectors\GenericRest\RestCatalogSource;
 use App\Infrastructure\Connectors\GenericRest\RestTargetAuthority;
 use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
@@ -18,7 +19,6 @@ use App\Infrastructure\Http\Api\ApiResponseProjection;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
-use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Models\User;
 use App\Support\CorrelationId;
@@ -37,7 +37,7 @@ final readonly class RestApiOperations
         private ActivityRecorder $activity,
         private RestTargetAuthority $authority,
         private GenericRestTargetVault $vault,
-        private SafeHttpClient $http,
+        private RestCatalogSource $catalogSource,
         private ApiHttpTransport $transport,
         private OpenApiOperationCatalog $catalog,
         private ApiParameterSerializer $serializer,
@@ -69,24 +69,23 @@ final readonly class RestApiOperations
             $route = $this->authority->route($target);
             $guard = $this->authority->guard($target, $config, $route,
                 $this->combinedGuard($authorize, $discoveryGuard), checkCatalog: true);
-            $guard();
-            if ($config->spec_url !== null) {
-                $response = $this->http->getApiDocument($config->spec_url, $route, $guard);
-                if ($response->status < 200 || $response->status >= 300) {
-                    return $this->failed($operation, $target, 'catalog_unavailable', ['http_status' => $response->status]);
-                }
-                $document = $response->body;
-            } else {
-                $document = $config->spec_document;
-            }
-            if ($document === null) {
+            if ($config->spec_url === null && $config->spec_document === null) {
                 return $this->failed($operation, $target, 'catalog_unavailable', [
                     'source_error_code' => 'openapi_spec_missing', 'request_not_sent' => true,
                 ]);
             }
-            $spec = $this->catalog->parse($document);
-            $page = $this->catalog->page($spec, $offset, $limit, summaryOnly: $summaryOnly, exactMethod: $exactMethod,
-                exactPath: $exactPath, summaryFilter: $summaryFilter, withProjection: true, includeWireMetadata: true);
+            $secrets = [];
+            $credential = GenericRestTargetConfig::credential($target);
+            if ($credential !== null) {
+                try {
+                    $secrets = $this->vault->open($target, $config, $credential)->secrets();
+                } catch (RuntimeException) {
+                    // Catalog admission is independent of API authentication.
+                }
+            }
+            $references = $this->catalogSource->open($config, $route, $guard, $secrets);
+            $page = $this->catalog->page($references->root(), $offset, $limit, summaryOnly: $summaryOnly, exactMethod: $exactMethod,
+                exactPath: $exactPath, summaryFilter: $summaryFilter, withProjection: true, includeWireMetadata: true, references: $references);
             $guard();
         } catch (OutboundRequestException $exception) {
             return $this->failed($operation, $target, $exception->reason, [
@@ -197,11 +196,11 @@ final readonly class RestApiOperations
                 ...($code === null ? [] : ['error' => ['code' => $code, 'diagnostic_reference' => CorrelationId::current(),
                     'next_step' => OperationDiagnostics::nextStep($code)], 'retry_safe' => false]), ...$projection];
         } catch (OutboundRequestException $exception) {
-            $unknown = ! $read && ! $exception->preDispatch;
+            $unknown = $dispatched && ! $read && ! $exception->preDispatch;
 
             return $this->failed($operation, $target, $unknown ? 'outcome_unknown' : $exception->reason,
-                [...$exception->details, 'request_not_sent' => $exception->preDispatch,
-                    'effect_unconfirmed' => $unknown, 'retry_safe' => $exception->preDispatch, 'api_operation' => $identity], $unknown);
+                [...$exception->details, 'request_not_sent' => ! $dispatched || $exception->preDispatch,
+                    'effect_unconfirmed' => $unknown, 'retry_safe' => ! $dispatched || $exception->preDispatch, 'api_operation' => $identity], $unknown);
         } catch (UnsafeOutboundTarget $exception) {
             return $this->failed($operation, $target, 'unsafe_target', [...$exception->diagnostics(), 'request_not_sent' => true]);
         } catch (Throwable $exception) {
@@ -242,6 +241,10 @@ final readonly class RestApiOperations
 
     private function target(User $user, string $id, GatewayPermission $permission): ?Target
     {
+        if (preg_match('/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D', $id) !== 1) {
+            return null;
+        }
+
         return $this->access->scopeTargets(Target::query(), $user, $permission)
             ->where('connector_type', GenericRestTargetConfig::TYPE)->where('target_id', $id)->first();
     }

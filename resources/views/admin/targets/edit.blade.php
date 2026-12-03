@@ -80,7 +80,7 @@
 @if (! empty($configurationRevision))
     <details id="target-connection-settings" class="panel panel-wide target-enrollment admin-collapsible-panel"
         @if (session('target_configuration_failed') || ($errors->any() && old('configuration_revision') !== null)
-            || ($target->connector_type === 'arvancloud' && request()->query('section') === 'api-connection')
+            || (in_array($target->connector_type, ['arvancloud', 'generic_rest'], true) && request()->query('section') === 'api-connection')
             || ($target->connector_type === 'generic_mcp' && request()->query('section') === 'mcp-connection')) open @endif>
         <summary><h2 class="admin-disclosure-heading">{{ __('Advanced connector connection settings') }}</h2></summary>
         <p class="field-help">{{ __('Authorized Target configuration editors can rotate connector endpoints and encrypted credentials. Changes are audited and require your current Gateway password. Existing Target access permissions remain unchanged.') }}</p>

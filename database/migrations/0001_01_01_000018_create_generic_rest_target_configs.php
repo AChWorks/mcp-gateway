@@ -17,6 +17,9 @@ return new class extends Migration
                 $table->ulid('binding_id');
                 $table->text('spec_url')->nullable();
                 $table->longText('spec_document')->nullable();
+                $table->text('spec_entrypoint')->nullable();
+                $table->longText('spec_bundle')->nullable();
+                $table->longText('document_auth')->nullable();
                 $table->json('reference_origins');
                 $table->text('probe_path')->nullable();
                 $table->timestamps();

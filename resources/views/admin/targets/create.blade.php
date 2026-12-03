@@ -28,7 +28,7 @@
 
 <section class="panel panel-wide target-enrollment" aria-labelledby="target-enrollment-title">
     <h2 id="target-enrollment-title">{{ __('New connection') }}</h2>
-    <form id="target-create-form" method="post" action="{{ route($selectedSshMode === 'managed' ? 'admin.reverse-ssh.targets.store' : 'admin.targets.store') }}"
+    <form id="target-create-form" method="post" enctype="multipart/form-data" action="{{ route($selectedSshMode === 'managed' ? 'admin.reverse-ssh.targets.store' : 'admin.targets.store') }}"
         data-standard-action="{{ route('admin.targets.store') }}"
         data-managed-action="{{ route('admin.reverse-ssh.targets.store') }}"
         data-managed-ready="{{ $managedReady ? 'true' : 'false' }}" class="form-stack" autocomplete="off">

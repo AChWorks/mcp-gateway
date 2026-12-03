@@ -8,11 +8,11 @@ use App\Application\Targets\GenericMcpOAuthAccess;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorRegistry;
 use App\Application\Targets\TargetConnectorResult;
+use App\Application\Targets\TargetEndpointReachability;
 use App\Application\Targets\TargetOperationGate;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
-use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
@@ -24,6 +24,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
@@ -87,23 +88,24 @@ final class TargetConnectionController extends Controller
                 ->withErrors(['target' => __('Resume Target operations before starting a new connection test.')]);
         }
 
-        // The normal Target test contract is unchanged for WordPress/SSH.
-        // Only ArvanCloud offers a second, explicitly requested HEAD check
-        // against its immutable stored origin; the request cannot select a URL.
-        $mode = $target->connector_type === 'arvancloud'
-            ? ($request->validate(['arvan_check' => ['sometimes', 'in:endpoint,authenticated']])['arvan_check'] ?? 'authenticated')
-            : 'authenticated';
-
-        $operation = $target->connector_type === 'arvancloud' && $mode === 'endpoint'
-            ? 'target-endpoint-reachability' : 'target-metadata-test';
-
+        $operation = 'target-metadata-test';
         try {
             $adapter = $connectors->forTarget($target);
+            // Preserve the existing Arvan form field; other connectors with the
+            // reachability capability use their own reviewed check selector.
+            $mode = 'authenticated';
+            if ($adapter instanceof TargetEndpointReachability) {
+                $field = $target->connector_type === 'arvancloud' ? 'arvan_check' : 'rest_check';
+                $mode = $request->validate([$field => ['sometimes', 'in:endpoint,authenticated']])[$field] ?? 'authenticated';
+            }
+            $operation = $mode === 'endpoint' ? 'target-endpoint-reachability' : 'target-metadata-test';
             $authorize = $this->controlGuard($target, 'test');
-            $check = $mode === 'endpoint' && $adapter instanceof ArvanApiTargetAdapter
+            $check = $mode === 'endpoint' && $adapter instanceof TargetEndpointReachability
                 ? $adapter->checkReachability($target, $authorize) : $adapter->test($target, $authorize);
 
             return $this->result($target, $check, 'test');
+        } catch (ValidationException $exception) {
+            throw $exception;
         } catch (TargetConnectorFailure $exception) {
             return $this->feedback->failed($target, $exception->getMessage(), $operation, $exception->reason ?? 'connector_failure', $exception->diagnostics);
         } catch (Throwable $exception) {

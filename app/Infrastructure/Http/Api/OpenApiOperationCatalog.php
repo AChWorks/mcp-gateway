@@ -18,17 +18,24 @@ final class OpenApiOperationCatalog
     /** @return array<string, mixed> */
     public function parse(string $document): array
     {
+        $result = $this->parseDocument($document);
+        if (! is_array($result)
+            || ! is_string($result['openapi'] ?? $result['swagger'] ?? null)
+            || ! is_array($result['paths'] ?? null)) {
+            throw new InvalidArgumentException('API description does not expose an OpenAPI path catalog.');
+        }
+
+        return $result;
+    }
+
+    public function parseDocument(string $document): mixed
+    {
         try {
             $result = str_starts_with(ltrim($document), '{')
                 ? json_decode($document, true, 128, JSON_THROW_ON_ERROR)
                 : Yaml::parse($document);
         } catch (ParseException|JsonException $exception) {
             throw new InvalidArgumentException('API description cannot be parsed.', previous: $exception);
-        }
-        if (! is_array($result)
-            || ! is_string($result['openapi'] ?? $result['swagger'] ?? null)
-            || ! is_array($result['paths'] ?? null)) {
-            throw new InvalidArgumentException('API description does not expose an OpenAPI path catalog.');
         }
 
         return $result;
@@ -40,7 +47,7 @@ final class OpenApiOperationCatalog
      * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false, bool $includeWireMetadata = false): array
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false, bool $includeWireMetadata = false, ?OpenApiDocumentReferences $references = null): array
     {
         if ($offset < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Invalid API catalog pagination.');
@@ -59,9 +66,23 @@ final class OpenApiOperationCatalog
                 continue;
             }
             $pathIssues = [];
-            $definitions = $this->pathItem($spec, $definitions, $pathIssues);
-            if (! empty($definitions['additionalOperations'])) {
-                $pathIssues[] = 'unsupported_additional_operations';
+            $definitions = $this->pathItem($spec, $definitions, $pathIssues, $references);
+            if (array_key_exists('additionalOperations', $definitions)) {
+                $additional = $definitions['additionalOperations'];
+                unset($definitions['additionalOperations']);
+                if (! $includeWireMetadata || ! is_array($additional)) {
+                    $pathIssues[] = 'unsupported_additional_operations';
+                } else {
+                    foreach ($additional as $method => $definition) {
+                        if (! is_string($method) || preg_match('/^[A-Z][A-Z0-9-]*$/D', $method) !== 1
+                            || array_key_exists(strtolower($method), $definitions)) {
+                            $pathIssues[] = 'invalid_additional_operation';
+
+                            continue;
+                        }
+                        $definitions[strtolower($method)] = $definition;
+                    }
+                }
             }
             foreach (array_unique($pathIssues) as $issue) {
                 $catalogIssues[$issue] = ($catalogIssues[$issue] ?? 0) + 1;
@@ -110,7 +131,7 @@ final class OpenApiOperationCatalog
                 }
                 // Inspect only selected definitions. Summary mode checks
                 // reference objects but never expands/traverses schemas.
-                $definition = $this->definition($spec, $definitions, $operation, $summaryOnly, $withProjection, $pathIssues, $includeWireMetadata);
+                $definition = $this->definition($spec, $definitions, $operation, $summaryOnly, $withProjection, $pathIssues, $includeWireMetadata, $references);
                 $items[] = $summaryOnly ? $identity : [...$identity, ...$definition['fields']];
                 if ($withProjection) {
                     $definitionsEvidence[] = $definition['projection'];
@@ -124,6 +145,7 @@ final class OpenApiOperationCatalog
             'total' => $total,
             ...($withProjection ? ['catalog_projection' => ['complete' => $catalogIssues === [], 'issues' => $catalogIssues],
                 'definition_projections' => $definitionsEvidence] : []),
+            ...($references !== null && ! $summaryOnly ? ['resolved_references' => $references->resolved()] : []),
         ];
     }
 
@@ -137,7 +159,7 @@ final class OpenApiOperationCatalog
      * @param  list<string>  $issues
      * @return array<mixed,mixed>
      */
-    private function pathItem(array $spec, array $item, array &$issues): array
+    private function pathItem(array $spec, array $item, array &$issues, ?OpenApiDocumentReferences $references): array
     {
         $layers = [];
         $seen = [];
@@ -145,7 +167,7 @@ final class OpenApiOperationCatalog
             $ref = $item['$ref'];
             unset($item['$ref']);
             $layers[] = $item;
-            $next = $this->localReference($spec, $ref);
+            $next = $this->localReference($spec, $ref, $references);
             if (! is_string($ref) || ! is_array($next) || isset($seen[$ref])) {
                 $issues[] = 'unresolved_path_item';
                 $item = [];
@@ -174,7 +196,7 @@ final class OpenApiOperationCatalog
      * @param  list<string>  $issues
      * @return array{fields:array<string,mixed>,projection:array{complete:?bool,schema_inspected:bool,issues:list<string>}}
      */
-    private function definition(array $spec, array $path, array $operation, bool $summaryOnly, bool $withProjection, array $issues, bool $includeWireMetadata): array
+    private function definition(array $spec, array $path, array $operation, bool $summaryOnly, bool $withProjection, array $issues, bool $includeWireMetadata, ?OpenApiDocumentReferences $references): array
     {
         if (array_key_exists('$ref', $operation)) {
             $issues[] = 'unsupported_operation_reference';
@@ -194,7 +216,7 @@ final class OpenApiOperationCatalog
 
                     continue;
                 }
-                $resolved = $this->resolve($spec, $parameter, $complete);
+                $resolved = $this->resolve($spec, $parameter, $complete, $references);
                 if (! $complete || ! is_string($resolved['name'] ?? null) || ! is_string($resolved['in'] ?? null)) {
                     $issues[] = 'unresolved_parameter';
                     $resolvedEntries[] = $resolved;
@@ -222,7 +244,7 @@ final class OpenApiOperationCatalog
                 } elseif (! $summaryOnly) {
                     foreach ($resolved['content'] as $definition) {
                         if (! is_array($definition) || ($withProjection && array_key_exists('schema', $definition)
-                            && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen))) {
+                            && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen, references: $references))) {
                             $issues[] = 'unresolved_schema_reference';
                         }
                     }
@@ -237,7 +259,7 @@ final class OpenApiOperationCatalog
                     ]));
                     $schema = $schema === [] ? null : $schema;
                 }
-                if ($withProjection && $schema !== null && ! $this->schemaReferencesComplete($spec, $schema, $schemaSeen)) {
+                if ($withProjection && $schema !== null && ! $this->schemaReferencesComplete($spec, $schema, $schemaSeen, references: $references)) {
                     $issues[] = 'unresolved_schema_reference';
                 }
                 $parameters[] = [
@@ -255,7 +277,7 @@ final class OpenApiOperationCatalog
         if (array_key_exists('requestBody', $operation) && ! is_array($operation['requestBody'])) {
             $issues[] = 'invalid_request_body';
         }
-        $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []), $complete);
+        $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []), $complete, $references);
         if (! $complete || (array_key_exists('requestBody', $operation) && ! is_array($body['content'] ?? null))) {
             $issues[] = 'unresolved_request_body';
         }
@@ -273,13 +295,13 @@ final class OpenApiOperationCatalog
                     if (! array_key_exists('schema', $definition)) {
                         continue;
                     }
-                    if ($withProjection && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen)) {
+                    if ($withProjection && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen, references: $references)) {
                         $issues[] = 'unresolved_schema_reference';
                     }
                     if (is_array($definition['schema'])) {
                         // Preserve recursive reference structure and schema
                         // siblings; do not flatten an entire schema graph.
-                        $body['content'][$media]['schema'] = $this->resolveSchema($spec, $definition['schema']);
+                        $body['content'][$media]['schema'] = $this->resolveSchema($spec, $definition['schema'], $references);
                     }
                 }
             }
@@ -372,8 +394,11 @@ final class OpenApiOperationCatalog
     }
 
     /** @param array<string,mixed> $spec */
-    private function localReference(array $spec, mixed $ref): mixed
+    private function localReference(array $spec, mixed $ref, ?OpenApiDocumentReferences $references): mixed
     {
+        if ($references !== null) {
+            return $references->lookup($ref);
+        }
         if (! is_string($ref) || ! str_starts_with($ref, '#/')) {
             return null;
         }
@@ -401,13 +426,13 @@ final class OpenApiOperationCatalog
      *
      * @return array<string,mixed>
      */
-    private function resolve(array $spec, array $entry, ?bool &$complete = null): array
+    private function resolve(array $spec, array $entry, ?bool &$complete = null, ?OpenApiDocumentReferences $references = null): array
     {
         $complete = true;
         $seen = [];
         while (array_key_exists('$ref', $entry)) {
             $ref = $entry['$ref'];
-            $value = $this->localReference($spec, $ref);
+            $value = $this->localReference($spec, $ref, $references);
             if (! is_string($ref) || ! is_array($value) || isset($seen[$ref])) {
                 $complete = false;
 
@@ -428,12 +453,12 @@ final class OpenApiOperationCatalog
      * @param  array<string,mixed>  $schema
      * @return array<string,mixed>|bool
      */
-    private function resolveSchema(array $spec, array $schema): array|bool
+    private function resolveSchema(array $spec, array $schema, ?OpenApiDocumentReferences $references): array|bool
     {
         $seen = [];
         while (count($schema) === 1 && array_key_exists('$ref', $schema)) {
             $ref = $schema['$ref'];
-            $value = $this->localReference($spec, $ref);
+            $value = $this->localReference($spec, $ref, $references);
             if (! is_string($ref) || (! is_array($value) && ! is_bool($value)) || isset($seen[$ref])) {
                 return $schema;
             }
@@ -456,7 +481,7 @@ final class OpenApiOperationCatalog
      * @param  array<string,mixed>  $spec
      * @param  array<string,bool>  $seen
      */
-    private function schemaReferencesComplete(array $spec, mixed $schema, array &$seen, bool $documentBase = true): bool
+    private function schemaReferencesComplete(array $spec, mixed $schema, array &$seen, bool $documentBase = true, ?OpenApiDocumentReferences $references = null): bool
     {
         if (is_bool($schema)) {
             return true;
@@ -470,12 +495,12 @@ final class OpenApiOperationCatalog
         }
         if (array_key_exists('$ref', $schema)) {
             $ref = $schema['$ref'];
-            if (! $documentBase || ! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref)) && ! is_bool($value))) {
+            if (! $documentBase || ! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref, $references)) && ! is_bool($value))) {
                 return false;
             }
             if (! isset($seen[$ref])) {
                 $seen[$ref] = true;
-                if (! $this->schemaReferencesComplete($spec, $value, $seen)) {
+                if (! $this->schemaReferencesComplete($spec, $value, $seen, references: $references)) {
                     unset($seen[$ref]);
 
                     return false;
@@ -485,7 +510,7 @@ final class OpenApiOperationCatalog
         foreach (['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'] as $key) {
             if (is_array($schema[$key] ?? null)) {
                 foreach ($schema[$key] as $child) {
-                    if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                    if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                         return false;
                     }
                 }
@@ -494,7 +519,7 @@ final class OpenApiOperationCatalog
         foreach (['allOf', 'anyOf', 'oneOf', 'prefixItems'] as $key) {
             if (is_array($schema[$key] ?? null)) {
                 foreach ($schema[$key] as $child) {
-                    if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                    if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                         return false;
                     }
                 }
@@ -508,17 +533,17 @@ final class OpenApiOperationCatalog
             $child = $schema[$key];
             if ($key === 'items' && is_array($child) && $child !== [] && array_is_list($child)) {
                 foreach ($child as $item) {
-                    if (! $this->schemaReferencesComplete($spec, $item, $seen, $documentBase)) {
+                    if (! $this->schemaReferencesComplete($spec, $item, $seen, $documentBase, $references)) {
                         return false;
                     }
                 }
-            } elseif (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+            } elseif (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                 return false;
             }
         }
         foreach ((array) ($schema['dependencies'] ?? []) as $child) {
             if ((is_bool($child) || (is_array($child) && ! array_is_list($child)))
-                && ! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase)) {
+                && ! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                 return false;
             }
         }

@@ -1,0 +1,115 @@
+<?php
+
+namespace App\Infrastructure\Connectors\GenericRest;
+
+use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Http\Api\ApiCredentialEcho;
+use App\Infrastructure\Http\Api\ApiWireParameters;
+use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
+use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
+use App\Infrastructure\Http\OutboundHttpBudget;
+use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\SafeHttpClient;
+use App\Infrastructure\Http\UnsafeOutboundTarget;
+use Closure;
+use InvalidArgumentException;
+
+/** Registered optional source and separately bound document authentication. */
+final readonly class RestCatalogSource
+{
+    public function __construct(private SafeHttpClient $http, private OpenApiOperationCatalog $catalog) {}
+
+    /** @param Closure():void $guard
+     * @param  list<string>  $apiSecrets
+     */
+    public function open(GenericRestTargetConfig $config, ?LocalSocks5Route $relay, Closure $guard, array $apiSecrets = []): OpenApiDocumentReferences
+    {
+        $guard();
+        $remaining = RestDocumentBundle::capacity();
+        $root = $config->spec_url ?? RestDocumentBundle::uri($config->spec_entrypoint ?? 'openapi.yaml');
+        $origin = OpenApiDocumentReferences::origin($root);
+        $origins = array_unique([$origin, ...array_map(OpenApiDocumentReferences::origin(...), $config->reference_origins)]);
+        $docAuth = $config->document_auth;
+        if ($docAuth !== null && ($config->spec_url === null || ($docAuth['origin'] ?? null) !== $origin
+            || ! is_array($docAuth['bindings'] ?? null))) {
+            throw new OutboundRequestException('catalog_unavailable', 'Document credential binding changed.', [], true);
+        }
+        $authentication = RestAuthentication::fromBindings($docAuth['bindings'] ?? []);
+        $secrets = array_values(array_unique([...$apiSecrets, ...$authentication->secrets()]));
+        $connect = (int) config('bridge.http.connect_timeout_seconds');
+        $timeout = max($connect, (int) config('bridge.http.request_timeout_seconds'));
+        // Reuse the installed outbound operation deadline, not one
+        // independent timeout per arbitrary reference graph edge.
+        $operation = max($timeout, (int) config('generic_mcp.operation_timeout_seconds'));
+        $budget = new OutboundHttpBudget($connect, $timeout, $remaining, hrtime(true) + $operation * 1_000_000_000);
+        $read = function (string $uri) use ($config, $origin, $origins, $authentication, $guard, $relay, $budget, $secrets, &$remaining): ?string {
+            $guard();
+            if (hrtime(true) >= $budget->deadlineNs) {
+                return null;
+            }
+            $documentOrigin = OpenApiDocumentReferences::origin($uri);
+            if (! in_array($documentOrigin, $origins, true)) {
+                return null; // No DNS lookup or send for unregistered origins.
+            }
+            if ($documentOrigin === RestDocumentBundle::ORIGIN) {
+                if ($config->spec_url !== null) {
+                    return null;
+                }
+                $path = rawurldecode(ltrim((string) parse_url($uri, PHP_URL_PATH), '/'));
+                $document = $path === ($config->spec_entrypoint ?? 'openapi.yaml') ? $config->spec_document : ($config->spec_bundle[$path] ?? null);
+            } else {
+                // Send credentials only to the separately configured source
+                // origin. Allowlisted other origins are public references.
+                $auth = $documentOrigin === $origin
+                    ? $authentication->apply(ApiWireParameters::fromPairs([]))
+                    : ['headers' => [], 'query' => ApiWireParameters::fromPairs([])];
+                try {
+                    $response = $this->http->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
+                } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
+                    if ($exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable'], true)) {
+                        throw $exception;
+                    }
+
+                    return null;
+                }
+                if ($response->status < 200 || $response->status >= 300) {
+                    return null;
+                }
+                $document = $response->body;
+            }
+            if (! is_string($document) || strlen($document) > $remaining) {
+                return null;
+            }
+            $remaining -= strlen($document);
+            // A provider echo of configured secret material is not
+            // descriptive metadata. Never disclose it as a schema or ref.
+            if (! ApiCredentialEcho::project($document, $secrets)['complete']) {
+                return null;
+            }
+
+            return $document;
+        };
+        $raw = $read($root);
+        if ($raw === null) {
+            OpenApiDocumentReferences::unavailable();
+        }
+        $spec = $this->catalog->parse($raw);
+        if (! ApiCredentialEcho::project(json_encode($spec, JSON_THROW_ON_ERROR), $secrets)['complete']) {
+            OpenApiDocumentReferences::unavailable();
+        }
+
+        return new OpenApiDocumentReferences($root, $spec, function (string $uri) use ($read, $secrets): mixed {
+            $bytes = $read($uri);
+            if ($bytes === null) {
+                return null;
+            }
+            try {
+                $parsed = $this->catalog->parseDocument($bytes);
+
+                return ApiCredentialEcho::project(json_encode($parsed, JSON_THROW_ON_ERROR), $secrets)['complete'] ? $parsed : null;
+            } catch (InvalidArgumentException) {
+                return null;
+            }
+        });
+    }
+}

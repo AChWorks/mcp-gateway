@@ -455,10 +455,68 @@
         });
     });
     }
+    function initRestFields(root) {
+        root.querySelectorAll('[data-rest-fields]').forEach(fields => {
+            if (!claim(fields, 'RestFields')) return;
+            const auth = fields.querySelector('[data-rest-auth]');
+            const spec = fields.querySelector('[data-rest-spec]');
+            const docAuth = fields.querySelector('[data-rest-doc-auth]');
+            const list = fields.querySelector('[data-rest-extra-list]');
+            const template = fields.querySelector('[data-rest-extra-template]');
+            const add = fields.querySelector('[data-rest-add]');
+            let nextIndex = 1;
+            const visibility = (group, attribute, value) => {
+                const visible = group.getAttribute(attribute).split(' ').includes(value);
+                group.hidden = !visible;
+                group.querySelectorAll('input, select, textarea, button').forEach(el => { el.disabled = !visible; });
+            };
+            const bindExtra = row => {
+                const mode = row.querySelector('[data-rest-extra-mode]');
+                const remove = row.querySelector('[data-rest-remove]');
+                const sync = () => {
+                    row.querySelectorAll('[data-rest-extra-for]').forEach(group => visibility(group, 'data-rest-extra-for', mode.value));
+                };
+                mode.addEventListener('change', sync);
+                remove.hidden = false;
+                remove.addEventListener('click', () => { row.remove(); add.focus(); });
+                sync();
+            };
+            list.querySelectorAll('[data-rest-extra]').forEach(bindExtra);
+            add.hidden = false;
+            add.addEventListener('click', () => {
+                const fragment = template.content.cloneNode(true);
+                fragment.querySelectorAll('[id], [for], [name]').forEach(el => {
+                    ['id','for','name'].forEach(attr => {
+                        if (el.hasAttribute(attr)) el.setAttribute(attr, el.getAttribute(attr).replaceAll('__INDEX__', String(nextIndex)));
+                    });
+                });
+                nextIndex++;
+                const row = fragment.querySelector('[data-rest-extra]');
+                list.append(fragment);
+                bindExtra(row);
+                row.querySelector('select').focus();
+            });
+            const sync = () => {
+                fields.querySelectorAll('[data-rest-auth-for]').forEach(group => visibility(group, 'data-rest-auth-for', auth.value));
+                if (auth.value !== 'none') list.querySelectorAll('[data-rest-extra]').forEach(row => {
+                    const mode = row.querySelector('[data-rest-extra-mode]');
+                    row.querySelectorAll('[data-rest-extra-for]').forEach(group => visibility(group, 'data-rest-extra-for', mode.value));
+                });
+                fields.querySelectorAll('[data-rest-spec-for]').forEach(group => visibility(group, 'data-rest-spec-for', spec.value));
+                if (spec.value === 'url') fields.querySelectorAll('[data-rest-doc-for]').forEach(group => visibility(group, 'data-rest-doc-for', docAuth.value));
+            };
+            auth.addEventListener('change', sync);
+            spec.addEventListener('change', sync);
+            docAuth.addEventListener('change', sync);
+            sync();
+        });
+    }
+
     function init(root = document) {
         initEnrollment(root);
         initSshEnrollment(root);
         initGenericMcpAuthentication(root);
+        initRestFields(root);
         initSshConfiguration(root);
         initSettings(root);
         initUserRoleRestrictions(root);

@@ -59,7 +59,7 @@ final readonly class ApiHttpTransport
         }
         // Query is sent as structured HTTP options AFTER origin validation.
         // SafeHttpClient never accepts query-bearing destinations or redirects.
-        if (is_array($query) && strlen(http_build_query($query, '', '&', PHP_QUERY_RFC3986)) > 32768) {
+        if (strlen(is_array($query) ? http_build_query($query, '', '&', PHP_QUERY_RFC3986) : $query->wire()) > 32768) {
             throw new OutboundRequestException('invalid_input', 'API query exceeds the single-request URL budget.', [], true);
         }
 

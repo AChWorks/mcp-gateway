@@ -63,6 +63,7 @@ final class HttpCapabilityProjection
         $projection = $result['definition_projections'][0];
 
         return ['ok' => true, 'operation' => $result['operations'][0], 'catalog_projection' => $catalogProjection, 'definition_projection' => $projection,
+            ...(array_key_exists('resolved_references', $result) ? ['resolved_references' => $result['resolved_references']] : []),
             ...($projection['complete'] === true ? ['invocation' => ['tool' => $tool,
                 'arguments' => ['target_id' => $targetId, 'method' => $identity['method'], 'path' => $identity['path']],
                 'note' => $note]] : [])];

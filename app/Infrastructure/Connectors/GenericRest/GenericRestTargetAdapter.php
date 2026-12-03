@@ -21,7 +21,7 @@ use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\ApiWireParameters;
-use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
+use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\OutboundTargetPolicy;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -44,7 +44,7 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
         private RestTargetAuthority $authority,
         private ApiHttpTransport $transport,
         private SafeHttpClient $http,
-        private OpenApiOperationCatalog $catalog,
+        private RestDocumentBundle $documents,
         private TargetEndpointPreflight $preflight,
         private TargetTransportBinding $bindings,
         private ActivityRecorder $activity,
@@ -65,13 +65,19 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
             'rest_key_location' => ['nullable', 'in:header,query,cookie'],
             'rest_key_name' => ['nullable', 'string'],
             'rest_extra_auth' => ['nullable', 'array'],
-            'rest_extra_auth.*.mode' => ['required', 'in:api_key,bearer,basic'],
+            'rest_extra_auth.*.mode' => ['nullable', 'in:api_key,bearer,basic'],
             'rest_extra_auth.*.location' => ['nullable', 'in:header,query,cookie'],
             'rest_extra_auth.*.name' => ['nullable', 'string'],
             'rest_extra_auth.*.username' => ['nullable', 'string'],
-            'rest_extra_auth.*.secret' => ['required', 'string'],
+            'rest_extra_auth.*.secret' => ['nullable', 'string'],
             'rest_spec_url' => ['nullable', 'string', 'url:https'],
             'rest_spec_file' => ['nullable', 'file'],
+            'rest_spec_entry' => ['nullable', 'string'],
+            'rest_doc_auth_mode' => ['nullable', 'in:none,bearer,basic,api_key'],
+            'rest_doc_auth_secret' => ['nullable', 'string'],
+            'rest_doc_auth_username' => ['nullable', 'string'],
+            'rest_doc_key_location' => ['nullable', 'in:header,query,cookie'],
+            'rest_doc_key_name' => ['nullable', 'string'],
             'rest_spec_source' => ['required', 'in:none,url,upload'],
             'rest_reference_origins' => ['nullable', 'string'],
             'rest_probe_path' => ['nullable', 'string', 'starts_with:/'],
@@ -163,10 +169,23 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
                 && ! array_key_exists('spec_document', $settings) && $config->spec_document === null) {
                 throw new TargetConnectorFailure(__('Select the OpenAPI document to upload.'), 'rest_spec_file', 'invalid_input');
             }
+            if ($settings['spec_url'] !== null && ! array_key_exists('document_auth', $settings)) {
+                $previousDoc = $config->document_auth;
+                if ($previousDoc === null || ($previousDoc['origin'] ?? null) !== OpenApiDocumentReferences::origin($settings['spec_url'])
+                    || ($previousDoc['bindings'][0]['mode'] ?? null) !== ($input['rest_doc_auth_mode'] ?? 'none')
+                    || (($input['rest_doc_auth_mode'] ?? '') === 'api_key'
+                        && (($previousDoc['bindings'][0]['name'] ?? null) !== ($input['rest_doc_key_name'] ?? null)
+                        || ($previousDoc['bindings'][0]['location'] ?? null) !== ($input['rest_doc_key_location'] ?? null)))) {
+                    throw new TargetConnectorFailure(__('Changing the document authentication requires replacement credentials.'), 'rest_doc_auth_secret', 'credential_unavailable');
+                }
+            }
             $changedBase = $settings['base_url'] !== $config->base_url;
             $changedAuth = $settings['auth_mode'] !== $config->auth_mode || $settings['auth_options'] !== $config->auth_options;
             $changedProbe = $settings['probe_path'] !== $config->probe_path;
             $hasReplacement = is_string($input['rest_auth_secret'] ?? null) && $input['rest_auth_secret'] !== '';
+            if (! $hasReplacement && array_filter((array) ($input['rest_extra_auth'] ?? []), static fn ($row): bool => is_array($row) && (! empty($row['mode']) || ! empty($row['secret']) || ! empty($row['name']) || ! empty($row['username'])))) {
+                throw new TargetConnectorFailure(__('To replace additional credentials, enter the primary credential and complete replacement set.'), 'rest_auth_secret', 'invalid_input');
+            }
             if ($settings['auth_mode'] !== 'none' && ($changedBase || $changedAuth || $credential === null) && ! $hasReplacement) {
                 throw new TargetConnectorFailure(__('Changing the API destination or authentication requires new credentials.'), 'rest_auth_secret', 'credential_unavailable');
             }
@@ -334,23 +353,40 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
             throw new TargetConnectorFailure(__('Verification path must be relative to the registered API root.'), 'rest_probe_path', 'invalid_input');
         }
         $source = $input['rest_spec_source'] ?? 'none';
-        $spec = ['spec_url' => null];
+        $spec = ['spec_url' => null, 'document_auth' => null];
         $origins = [];
         try {
             if ($source === 'url') {
                 $spec['spec_url'] = $this->policy->validate((string) ($input['rest_spec_url'] ?? ''))->url;
                 $spec['spec_document'] = null;
+                $spec['spec_entrypoint'] = null;
+                $spec['spec_bundle'] = null;
+                $modeDoc = $input['rest_doc_auth_mode'] ?? 'none';
+                if ($modeDoc !== 'none') {
+                    $binding = ['mode' => $modeDoc, 'secret' => $input['rest_doc_auth_secret'] ?? null,
+                        'username' => $input['rest_doc_auth_username'] ?? null,
+                        'location' => $input['rest_doc_key_location'] ?? null, 'name' => $input['rest_doc_key_name'] ?? null];
+                    if ($editing && ($binding['secret'] === null || $binding['secret'] === '')) {
+                        unset($spec['document_auth']);
+                    } else {
+                        RestAuthentication::fromBindings([$binding]);
+                        $spec['document_auth'] = ['origin' => OpenApiDocumentReferences::origin($spec['spec_url']), 'bindings' => [$binding]];
+                    }
+                }
             } elseif ($source === 'upload') {
                 $file = $input['rest_spec_file'] ?? null;
                 if ($file instanceof UploadedFile) {
-                    $document = $file->getContent();
-                    $this->catalog->parse($document);
-                    $spec['spec_document'] = $document;
+                    $bundle = $this->documents->read($file, $input['rest_spec_entry'] ?? null);
+                    $spec['spec_document'] = $bundle['document'];
+                    $spec['spec_entrypoint'] = $bundle['entry'];
+                    $spec['spec_bundle'] = $bundle['files'];
                 } elseif (! $editing) {
                     throw new InvalidArgumentException('Missing description.');
                 }
             } elseif ($source === 'none') {
                 $spec['spec_document'] = null;
+                $spec['spec_entrypoint'] = null;
+                $spec['spec_bundle'] = null;
             } else {
                 throw new InvalidArgumentException('Invalid description source.');
             }
@@ -387,6 +423,13 @@ final readonly class GenericRestTargetAdapter implements TargetConnectorAdapter,
         foreach ((array) ($input['rest_extra_auth'] ?? []) as $extra) {
             if (! is_array($extra)) {
                 throw new TargetConnectorFailure(__('Invalid additional authentication binding.'), 'rest_extra_auth', 'invalid_input');
+            }
+            if (($extra['mode'] ?? null) === null || $extra['mode'] === '') {
+                if (! empty($extra['secret']) || ! empty($extra['name']) || ! empty($extra['username'])) {
+                    throw new TargetConnectorFailure(__('Select an authentication mode for the additional credential.'), 'rest_extra_auth', 'invalid_input');
+                }
+
+                continue;
             }
             $bindings[] = $extra;
         }

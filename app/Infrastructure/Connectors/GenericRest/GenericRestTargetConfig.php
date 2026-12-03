@@ -14,6 +14,9 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $binding_id
  * @property ?string $spec_url
  * @property ?string $spec_document
+ * @property ?string $spec_entrypoint
+ * @property ?array<string,string> $spec_bundle
+ * @property ?array<string,mixed> $document_auth
  * @property list<string> $reference_origins
  * @property ?string $probe_path
  */
@@ -33,14 +36,14 @@ final class GenericRestTargetConfig extends Model
 
     protected $fillable = [
         'target_record_id', 'base_url', 'auth_mode', 'auth_options', 'binding_id',
-        'spec_url', 'spec_document', 'reference_origins', 'probe_path',
+        'spec_url', 'spec_document', 'spec_entrypoint', 'spec_bundle', 'document_auth', 'reference_origins', 'probe_path',
     ];
 
-    protected $hidden = ['spec_document'];
+    protected $hidden = ['spec_document', 'spec_bundle', 'document_auth'];
 
     protected function casts(): array
     {
-        return ['auth_options' => 'array', 'reference_origins' => 'array', 'spec_document' => 'encrypted'];
+        return ['auth_options' => 'array', 'reference_origins' => 'array', 'spec_document' => 'encrypted', 'spec_bundle' => 'encrypted:array', 'document_auth' => 'encrypted:array'];
     }
 
     public static function forTarget(Target $target): ?self
@@ -57,7 +60,8 @@ final class GenericRestTargetConfig extends Model
     public function catalogRevision(): string
     {
         return hash('sha256', json_encode([
-            $this->spec_url, $this->getRawOriginal('spec_document'), $this->reference_origins,
+            $this->spec_url, $this->getRawOriginal('spec_document'), $this->spec_entrypoint,
+            $this->getRawOriginal('spec_bundle'), $this->getRawOriginal('document_auth'), $this->reference_origins,
         ], JSON_THROW_ON_ERROR));
     }
 }

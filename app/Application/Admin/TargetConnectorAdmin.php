@@ -15,6 +15,7 @@ final class TargetConnectorAdmin
         'ssh_direct' => SshTargetAdminPresenter::class,
         'arvancloud' => ArvanTargetAdminPresenter::class,
         'generic_mcp' => GenericMcpTargetAdminPresenter::class,
+        'generic_rest' => RestTargetAdminPresenter::class,
     ];
 
     /** @var array<string, TargetConnectorAdminPresenter> */

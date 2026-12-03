@@ -71,12 +71,15 @@ final class SafeHttpClient
      * On-demand API schema fetch has its own configurable JSON/YAML budget,
      * independent of the small WordPress operation response default.
      */
-    public function getApiDocument(string $url, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    /** @param array<string,string> $headers */
+    public function getApiDocument(string $url, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
+        array $headers = [], ?ApiWireParameters $query = null, ?OutboundHttpBudget $requestBudget = null): SafeHttpResponse
     {
         $budget = (int) config('bridge.http.api_document_max_bytes', 2097152);
 
-        return $this->send('GET', $url, [], [], 'none',
-            min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, $budget)), relay: $relay, beforeDispatch: $beforeDispatch);
+        return $this->send('GET', $url, $headers, [], 'none',
+            min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, $budget)), relay: $relay,
+            beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget);
     }
 
     /** Only the allowlisted ChatGPT file origin may include signed queries. */
