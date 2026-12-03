@@ -318,6 +318,15 @@ final class RestApiConnectorTest extends TestCase
         self::assertSame([], $dispatches);
         self::assertTrue($ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['body_json' => '{}'])['ok']);
         self::assertSame(['https://api.example.test/v1/missing-body'], $dispatches);
+        $wire = $ops->execute($owner, $target->target_id, 'POST', '/local', [
+            'parameters' => ['query' => ['filter' => ['value' => 'fixture']]],
+            'body_json' => '{"value":"fixture"}',
+        ]);
+        self::assertTrue($wire['ok'], json_encode($wire));
+        self::assertSame('https://api.example.test/v1/local?filter=%7B%22value%22%3A%22fixture%22%7D', $dispatches[1]);
+        Http::assertSent(fn (Request $r) => $r->url() === $dispatches[1]
+            && $r->method() === 'POST' && $r->body() === '{"value":"fixture"}'
+            && $r->hasHeader('Content-Type', 'application/json'));
         Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'blocked.example.test'));
     }
 

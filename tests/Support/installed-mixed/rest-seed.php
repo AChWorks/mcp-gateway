@@ -199,8 +199,11 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             && ! isset($partial['invocation']), 'Missing media type incorrectly advertised an executable definition.');
         $content = $invoke($staticId, 'POST', '/media', ['parameters' => ['query' => ['filter' => ['value' => 'fixture']]],
             'body_json' => '{"value":"fixture"}']);
-        $check(($content['ok'] ?? false) && ($content['data']['query'] ?? '') === 'filter=%7B%22value%22%3A%22fixture%22%7D'
-            && ($content['data']['wire'] ?? '') === '{"value":"fixture"}', 'Actual referenced media parameter/body wire differs.');
+        $check(($content['ok'] ?? false) && ($content['http_status'] ?? null) === 200
+            && ($content['projection']['complete'] ?? false)
+            && ($content['data']['query_sha256'] ?? '') === hash('sha256', 'filter=%7B%22value%22%3A%22fixture%22%7D')
+            && ($content['data']['body_sha256'] ?? '') === hash('sha256', '{"value":"fixture"}'),
+            'Actual referenced media parameter/body wire differs (status/format: '.($content['http_status'] ?? 'none').'/'.($content['data_format'] ?? 'none').').');
 
         // A provider may replace its registered document without any Gateway
         // source/configuration change. Qualify the Swagger 2 default too.

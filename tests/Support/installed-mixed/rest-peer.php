@@ -124,7 +124,10 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
             $reply(200, ['query' => $request->getUri()->getQuery(), 'echo' => $secret, 'safe' => ['count' => 2]]);
         }
         if ($suffix === '/media' && $method === 'POST' && $request->getHeaderLine('Content-Type') === 'application/json') {
-            $reply(200, ['query' => $request->getUri()->getQuery(), 'wire' => (string) $request->getBody()]);
+            // Compare exact received bytes independently of the response
+            // projector's conservative handling of combined JSON/URL escapes.
+            $reply(200, ['query_sha256' => hash('sha256', $request->getUri()->getQuery()),
+                'body_sha256' => hash('sha256', (string) $request->getBody())]);
         }
         if ($suffix === '/numbers' && $method === 'GET') {
             $reply(200, '{"id":9223372036854775808,"amount":9007199254740993.0,"safe":true}', 'application/vnd.fixture+json');
