@@ -20,6 +20,27 @@ async function layout(page, label) {
     }
 }
 
+async function manualProviderHelp(page, mode, variant) {
+    await page.getByRole('heading', {name: 'Manual provider configuration', exact: true}).waitFor();
+    const help = page.locator('section[aria-labelledby="provider-config"] > .field-help');
+    const personalHelp = /Manual authorization-code setup requires PKCE S256 support/;
+    const serviceHelp = 'Enter the documented issuer and token endpoint. Use the registered client ID and the client authentication method configured at the provider.';
+    assert.equal(await help.count(), 1);
+    const copy = await help.innerText();
+    if (mode === 'user_oauth') {
+        assert.match(copy, personalHelp);
+        assert.match(copy, /issuer-bound callback URL/);
+        assert.ok(!copy.includes(serviceHelp));
+        assert.equal(await page.locator('#rest-oauth-authorization_endpoint').count(), 1);
+    } else {
+        assert.equal(copy, serviceHelp);
+        assert.doesNotMatch(copy, /PKCE|callback/i);
+        assert.equal(await page.locator('#rest-oauth-authorization_endpoint').count(), 0);
+    }
+    assert.equal(await page.locator('#rest-oauth-token_endpoint').count(), 1);
+    await layout(page, variant + ' ' + mode + ' manual provider');
+}
+
 async function confirm(page, selector) {
     const password = page.locator(selector);
     await password.fill('isolated-browser-password');
@@ -57,6 +78,7 @@ async function serviceWorkflow(page, variant) {
             await page.getByRole('heading', {name: 'Review discovered provider'}).waitFor();
             expectEvents(['metadata']);
         } else {
+            await manualProviderHelp(page, 'client_credentials', variant);
             await page.locator('#rest-oauth-issuer').fill('https://provider.browser.test/rest-service');
             await page.locator('#rest-oauth-token_endpoint').fill('https://provider.browser.test/rest-service/token');
         }
@@ -190,6 +212,7 @@ async function serviceWorkflow(page, variant) {
             await page.getByRole('button', {name: 'Save API connection settings'}).click();
             await page.waitForURL(url => url.pathname === new URL(target).pathname);
             await page.getByRole('link', {name: 'OAuth provider settings'}).click();
+            await manualProviderHelp(page, 'user_oauth', variant);
             await page.locator('#rest-discovery-issuer').fill('https://provider.browser.test/rest');
             await page.getByRole('button', {name: 'Discover provider', exact: true}).click();
             await page.getByRole('heading', {name: 'Review discovered provider'}).waitFor();
