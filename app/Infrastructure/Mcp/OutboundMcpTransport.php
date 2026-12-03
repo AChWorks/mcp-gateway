@@ -12,12 +12,9 @@ use App\Support\OperationTiming;
 use Closure;
 use JsonException;
 use Mcp\Client\Stateless\HeaderFactory;
-use Mcp\Client\Stateless\RequestEnvelope;
 use Mcp\Client\Stateless\ToolCatalog;
 use Mcp\Client\Transport\SseParser;
-use Mcp\Schema\ClientCapabilities;
 use Mcp\Schema\Enum\ProtocolVersion;
-use Mcp\Schema\Implementation;
 use Mcp\Schema\Wire\McpHeader;
 use stdClass;
 use Throwable;
@@ -55,16 +52,9 @@ final readonly class OutboundMcpTransport
         ?int $requestLimit = null,
         ?array $toolSchema = null,
     ): SafeHttpResponse {
-        $payload = [
-            'jsonrpc' => '2.0',
-            ...($id === null ? [] : ['id' => $id]),
-            'method' => $method,
-            ...($params === [] && $id === null ? [] : ['params' => $params === [] ? (object) [] : $params]),
-        ];
+        $payload = OutboundMcpWire::request($connection->protocol, $method, $params, $id);
         $headers = $this->headers($connection);
         if ($connection->protocol->isModern()) {
-            $envelope = new RequestEnvelope($connection->protocol, new ClientCapabilities, new Implementation('mcp-gateway', '1'));
-            $payload = $envelope->stamp($payload);
             $catalog = new ToolCatalog;
             if ($method === 'tools/call' && $toolSchema !== null && is_string($params['name'] ?? null)) {
                 $catalog->record([['name' => $params['name'], 'inputSchema' => $toolSchema]]);
@@ -138,23 +128,8 @@ final readonly class OutboundMcpTransport
         } catch (JsonException $exception) {
             throw new OutboundMcpFailure('invalid_response_json', 'unknown', 'response', 'Downstream MCP returned an invalid JSON response.', $details, previous: $exception);
         }
-        if (! $wire instanceof stdClass) {
-            throw $this->failure('invalid_response_json', 'response', true, $details);
-        }
-        if (($wire->jsonrpc ?? null) !== '2.0' || ($wire->id ?? null) !== $id
-            || property_exists($wire, 'result') === property_exists($wire, 'error')) {
-            throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
-        }
-        if (property_exists($wire, 'error')) {
-            if (! $wire->error instanceof stdClass || ! is_int($wire->error->code ?? null)
-                || ! is_string($wire->error->message ?? null)) {
-                throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
-            }
-        } elseif (! $wire->result instanceof stdClass) {
-            throw $this->failure('invalid_rpc_result', 'response', true, $details);
-        }
 
-        return $wire;
+        return OutboundMcpWire::response($wire, $id, $details);
     }
 
     /**
