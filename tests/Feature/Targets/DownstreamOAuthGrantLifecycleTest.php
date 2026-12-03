@@ -165,6 +165,102 @@ final class DownstreamOAuthGrantLifecycleTest extends TestCase
         self::assertSame(1, TargetCredential::query()->count());
     }
 
+    public function test_database_enforces_all_owned_journal_constraints_and_user_cascade(): void
+    {
+        $target = $this->target('database-owner-boundary');
+        $owner = $this->user();
+        $other = $this->user();
+        $scopes = [
+            DownstreamOAuthGrantScope::forUser($target, $owner),
+            DownstreamOAuthGrantScope::forUser($target, $other),
+            DownstreamOAuthGrantScope::forTarget($target),
+        ];
+        $credentials = [];
+        foreach ($scopes as $index => $scope) {
+            $credentials[] = $this->credential($scope, 'fixture-'.$index);
+            $credential = $credentials[$index];
+            // Exercise all four physical ownership constraints directly.
+            // Synthetic journals are not evidence of a provider accepting
+            // concurrent refresh and revocation for the same grant.
+            DB::table(DownstreamOAuthStore::FLOWS)->insert([
+                ...$scope->attributes(), 'id' => (string) Str::ulid(),
+                'state_hash' => hash('sha256', 'database-flow-'.$index),
+                'encrypted_context' => 'fixture', 'expires_at' => now()->addHour(),
+            ]);
+            DB::table(DownstreamOAuthStore::REFRESH_INTENTS)->insert([
+                ...$scope->attributes(), 'id' => (string) Str::ulid(),
+                'credential_id' => $credential->id, 'generation' => 1,
+                'attempts' => 1, 'request_timeout_seconds' => 25,
+            ]);
+            DB::table(DownstreamOAuthStore::REVOCATION_INTENTS)->insert([
+                ...$scope->attributes(), 'id' => (string) Str::ulid(),
+                'credential_id' => $credential->id, 'generation' => 1,
+                'kind' => 'disconnect', 'phase' => 'uncertain',
+                'token_total' => 2, 'token_confirmed' => 1,
+            ]);
+        }
+
+        foreach (['target_credentials', DownstreamOAuthStore::FLOWS,
+            DownstreamOAuthStore::REFRESH_INTENTS, DownstreamOAuthStore::REVOCATION_INTENTS] as $table) {
+            $rows = DB::table($table)->where('target_record_id', $target->id);
+            self::assertSame(3, $rows->count(), $table);
+            $personal = (array) (clone $rows)->where('owner_user_id', $owner->id)->sole();
+            $shared = (array) (clone $rows)->whereNull('owner_user_id')->sole();
+
+            foreach ([$personal, $shared] as $row) {
+                $row['id'] = (string) Str::ulid();
+                if ($table === DownstreamOAuthStore::FLOWS) {
+                    $row['state_hash'] = hash('sha256', $row['id']);
+                }
+                // Keep all other constraints valid: only the grant identity
+                // duplicates; the row ID and OAuth callback state are new.
+                $this->assertDatabaseRejects($table, 'unique', fn () => DB::table($table)->insert($row));
+            }
+
+            // Update an existing valid record to an unused slot (so the
+            // ownership CHECK, not a coincidental UNIQUE violation, rejects).
+            $this->assertDatabaseRejects($table, 'check', fn () => DB::table($table)
+                ->where('id', $personal['id'])->update(['owner_slot' => $other->id + 10000]));
+            $this->assertDatabaseRejects($table, 'check', fn () => DB::table($table)
+                ->where('id', $shared['id'])->update(['owner_slot' => $other->id + 10000]));
+            // Matching slot + nonexistent owner violates only the owner FK.
+            $this->assertDatabaseRejects($table, 'foreign', fn () => DB::table($table)
+                ->where('id', $personal['id'])->update([
+                    'owner_user_id' => $other->id + 10000, 'owner_slot' => $other->id + 10000,
+                ]));
+            self::assertSame(3, $rows->count(), $table);
+        }
+
+        $owner->delete();
+        foreach (['target_credentials', DownstreamOAuthStore::FLOWS,
+            DownstreamOAuthStore::REFRESH_INTENTS, DownstreamOAuthStore::REVOCATION_INTENTS] as $table) {
+            self::assertSame(2, DB::table($table)->where('target_record_id', $target->id)->count(), $table);
+            self::assertFalse(DB::table($table)->where('owner_user_id', $owner->id)->exists(), $table);
+            self::assertTrue(DB::table($table)->where('owner_user_id', $other->id)->exists(), $table);
+            self::assertTrue(DB::table($table)->whereNull('owner_user_id')->exists(), $table);
+        }
+        self::assertFalse(DownstreamOAuthStore::metadata()->where('credential_id', $credentials[0]->id)->exists());
+        self::assertTrue(DownstreamOAuthStore::metadata()->where('credential_id', $credentials[1]->id)->exists());
+        self::assertTrue(DownstreamOAuthStore::metadata()->where('credential_id', $credentials[2]->id)->exists());
+    }
+
+    private function assertDatabaseRejects(string $table, string $constraint, callable $write): void
+    {
+        try {
+            DB::transaction($write);
+            self::fail($table.' accepted an invalid '.$constraint.' write.');
+        } catch (QueryException $exception) {
+            $message = strtolower($exception->getMessage());
+            $expected = match ($constraint) {
+                'unique' => ['unique constraint', 'duplicate entry'],
+                'check' => ['check constraint', 'constraint `'.$table.'_owner_slot_check` failed'],
+                'foreign' => ['foreign key constraint'],
+            };
+            self::assertTrue(collect($expected)->contains(fn (string $phrase): bool => str_contains($message, $phrase)),
+                $table.' did not reject the intended '.$constraint.' invariant: '.$exception->getMessage());
+        }
+    }
+
     public function test_old_target_owned_ciphertext_is_not_a_personal_grant(): void
     {
         $target = $this->target('old-envelope');

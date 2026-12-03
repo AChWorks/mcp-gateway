@@ -41,6 +41,11 @@ case "$(tr -d '[:space:]' < "$runtime/VERSION")" in
   *) echo 'The tested runtime is not a clean v3 candidate/release.' >&2; exit 1 ;;
 esac
 
+export V3_RELEASE_TEST_DB_CONNECTION="${V3_RELEASE_TEST_DB_CONNECTION:-mariadb}"
+case "$V3_RELEASE_TEST_DB_CONNECTION" in
+  mariadb|mysql) ;;
+  *) echo 'Unknown disposable database connection.' >&2; exit 2 ;;
+esac
 export V3_RELEASE_TEST_RUNTIME="$runtime"
 php -r '
 $pdo = new PDO(sprintf(
@@ -62,7 +67,7 @@ $runtime = getenv("V3_RELEASE_TEST_RUNTIME");
 require $runtime."/vendor/autoload.php";
 $input = [
     "app_url" => "https://release-fixture.example",
-    "db_connection" => "mariadb",
+    "db_connection" => getenv("V3_RELEASE_TEST_DB_CONNECTION"),
     "db_host" => getenv("V3_RELEASE_TEST_DB_HOST"),
     "db_port" => getenv("V3_RELEASE_TEST_DB_PORT"),
     "db_database" => getenv("V3_RELEASE_TEST_DB_DATABASE"),

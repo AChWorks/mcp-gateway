@@ -25,14 +25,26 @@ use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 
 $mode = $argv[2] ?? '';
-if (! in_array($mode, ['seed', 'verify', 'digest', 'schema', 'observations', 'restart', 'interrupt'], true)
+if (! in_array($mode, ['seed', 'verify', 'digest', 'manifest', 'schema', 'observations', 'restart', 'restart-unmatched', 'interrupt'], true)
     || $argc !== ($mode === 'interrupt' ? 6 : 4)) {
     throw new RuntimeException('Invalid populated migration fixture invocation.');
 }
-chdir($argv[1]);
-require 'vendor/autoload.php';
-$app = require 'bootstrap/app.php';
-$app->make(Kernel::class)->bootstrap();
+// Laravel's console exception renderer does not necessarily set a process
+// exit status when a standalone PHP script (rather than Artisan) fails.
+// The fixture owns its process contract, including bootstrap failures.
+$fail = static function (Throwable $exception): never {
+    fwrite(STDERR, 'FAIL: '.$exception::class.': '.$exception->getMessage()."\n");
+    exit(1);
+};
+try {
+    chdir($argv[1]);
+    require 'vendor/autoload.php';
+    $app = require 'bootstrap/app.php';
+    $app->make(Kernel::class)->bootstrap();
+} catch (Throwable $exception) {
+    $fail($exception);
+}
+set_exception_handler($fail);
 
 function requireFixture(bool $condition, string $message): void
 {
@@ -101,7 +113,7 @@ function fixtureRows(string $table): array
     return $rows;
 }
 
-function fixtureDigest(bool $schemaOnly = false): string
+function fixtureManifest(bool $schemaOnly = false): array
 {
     $tables = DB::select('SHOW FULL TABLES WHERE Table_type = "BASE TABLE"');
     $names = array_map(static fn ($row) => (string) array_values((array) $row)[0], $tables);
@@ -110,12 +122,28 @@ function fixtureDigest(bool $schemaOnly = false): string
     foreach ($names as $name) {
         requireFixture(preg_match('/^[a-z0-9_]+$/D', $name) === 1, 'Unexpected fixture table name.');
         $ddl = array_values((array) DB::selectOne('SHOW CREATE TABLE '.$name))[1];
+        // MySQL's dump/restore can materialize the table's implicit character
+        // set on individual column definitions. The identical explicit
+        // collation already determines that character set. Ignore only that
+        // redundant spelling, not differing collations, constraints, types,
+        // defaults, index definitions, column order or retained rows.
+        if (preg_match('/^\) ENGINE=.+ DEFAULT CHARSET=(\w+) COLLATE=(\w+)(?: |$)/m', $ddl, $defaults) === 1) {
+            $charset = preg_quote($defaults[1], '/');
+            $collation = preg_quote($defaults[2], '/');
+            $ddl = preg_replace('/^(  `[^`]+` (?:char\(\d+\)|varchar\(\d+\)|(?:tiny|medium|long)?text)) CHARACTER SET '.$charset.'( COLLATE '.$collation.'\b)/m', '$1$2', $ddl);
+            requireFixture(is_string($ddl), 'Cannot normalize fixture schema.');
+        }
         $data[$name] = $schemaOnly
             ? preg_replace('/ AUTO_INCREMENT=\d+/', '', $ddl)
-            : ['schema' => $ddl, 'rows' => fixtureRows($name)];
+            : ['schema' => $ddl, 'row_sha256' => hash('sha256', json_encode(fixtureRows($name), JSON_THROW_ON_ERROR))];
     }
 
-    return hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
+    return $data;
+}
+
+function fixtureDigest(bool $schemaOnly = false): string
+{
+    return hash('sha256', json_encode(fixtureManifest($schemaOnly), JSON_THROW_ON_ERROR));
 }
 
 function fixtureOpen(Target $target, TargetCredential $credential): array|string
@@ -182,10 +210,23 @@ function fixtureInterruptions(): array
         ],
         '0001_01_01_000014_scope_downstream_oauth_grants' => [
             ['rename table wp_ai_bridge_credential_metadata to downstream_oauth_credential_metadata', 1],
-            ['alter table target_credentials add owner_slot', 1],
+            ['alter table target_credentials add column owner_slot', 1],
             ['alter table target_credentials add unique target_credential_owner_unique', 1],
         ],
     ];
+}
+
+function fixtureCheckpoint(string $migration, string $boundary): array
+{
+    $checkpoints = fixtureInterruptions()[$migration] ?? [];
+    if ($boundary === 'unmatched' && $checkpoints !== []) {
+        // Negative harness: the migration may finish, but the required
+        // interruption can never be observed. This is not a success path.
+        return ['fixture deliberately unmatched checkpoint', 1];
+    }
+    requireFixture(ctype_digit($boundary) && isset($checkpoints[(int) $boundary]), 'Unknown migration checkpoint.');
+
+    return $checkpoints[(int) $boundary];
 }
 
 function fixtureAssertOwnedDatabase(string $snapshot): void
@@ -196,6 +237,11 @@ function fixtureAssertOwnedDatabase(string $snapshot): void
             'Interrupted migration fixture must own the exact populated test database.');
     }
     requireFixture(count($data['targets']) > 0, 'Missing populated fixture identity.');
+}
+
+if ($mode === 'manifest') {
+    echo json_encode(fixtureManifest(), JSON_THROW_ON_ERROR);
+    exit(0);
 }
 
 if ($mode === 'digest' || $mode === 'schema') {
@@ -211,8 +257,7 @@ if ($mode === 'observations') {
 if ($mode === 'interrupt') {
     fixtureAssertOwnedDatabase($argv[3]);
     $migration = $argv[4];
-    $boundary = (int) $argv[5];
-    [$prefix, $occurrence] = fixtureInterruptions()[$migration][$boundary] ?? throw new RuntimeException('Unknown migration checkpoint.');
+    [$prefix, $occurrence] = fixtureCheckpoint($migration, $argv[5]);
     requireFixture(! DB::table('migrations')->where('migration', $migration)->exists(), 'Migration already recorded.');
     $seen = 0;
     DB::listen(static function (QueryExecuted $query) use ($prefix, $occurrence, &$seen): void {
@@ -222,11 +267,12 @@ if ($mode === 'interrupt') {
             exit(86);
         }
     });
-    Artisan::call('migrate', ['--force' => true, '--path' => 'database/migrations/'.$migration.'.php']);
+    $status = Artisan::call('migrate', ['--force' => true, '--path' => 'database/migrations/'.$migration.'.php']);
+    requireFixture($status === 0, 'Migration command failed before expected checkpoint: '.$migration.' (exit '.$status.').');
     throw new RuntimeException('Expected interruption did not occur: '.$migration.' / '.$prefix);
 }
 
-if ($mode === 'restart') {
+if ($mode === 'restart' || $mode === 'restart-unmatched') {
     fixtureAssertOwnedDatabase($argv[3]);
     $script = __FILE__;
     $snapshot = json_decode(file_get_contents($argv[3]), true, 512, JSON_THROW_ON_ERROR);
@@ -237,14 +283,24 @@ if ($mode === 'restart') {
             continue;
         }
         foreach (fixtureInterruptions()[$migration] ?? [] as $boundary => [$prefix, $occurrence]) {
+            if ($mode === 'restart-unmatched') {
+                $boundary = 'unmatched';
+                [$prefix, $occurrence] = fixtureCheckpoint($migration, $boundary);
+            }
             $before = $migration === '0001_01_01_000004_detach_ssh_login_from_transport' ? fixtureDigest() : null;
             $queued = $migration === '0001_01_01_000007_bind_queued_batches_to_credential_authority'
                 ? DB::table('target_batch_items')->whereIn('id', $snapshot['converted'])->pluck('target_binding_hash', 'id')->all() : null;
             $child = new Process([PHP_BINARY, $script, $argv[1], 'interrupt', $argv[3], $migration, (string) $boundary]);
             $child->setTimeout(60);
             $child->run();
-            requireFixture($child->getExitCode() === 86 && str_contains($child->getOutput(), 'INTERRUPTED after executed SQL: '.$prefix),
-                'Expected SQL interruption not observed: '.$migration.' / '.$prefix.' (exit '.($child->getExitCode() ?? 'unknown').')');
+            $marker = 'INTERRUPTED after executed SQL: '.$prefix.' #'.$occurrence;
+            if ($child->getExitCode() !== 86 || trim($child->getOutput()) !== $marker) {
+                fwrite(STDERR, $child->getErrorOutput());
+                throw new RuntimeException(
+                    'Expected SQL interruption not observed: '.$migration.' / '.$prefix.' (exit '.($child->getExitCode() ?? 'unknown').')',
+                );
+            }
+            requireFixture($mode !== 'restart-unmatched', 'Negative fixture unexpectedly observed an impossible checkpoint.');
             echo $child->getOutput();
             requireFixture(! DB::table('migrations')->where('migration', $migration)->exists(), 'Interrupted migration was falsely recorded.');
             if ($before !== null) {
@@ -262,6 +318,9 @@ if ($mode === 'restart') {
                     'Uncommitted WordPress observation and lifecycle provenance must roll back together.');
             }
         }
+        if ($mode === 'restart-unmatched') {
+            continue;
+        }
         // Resume through the normal installed Artisan entrypoint, not
         // direct calls to up(). This also works when a newer baseline has
         // already recorded part or all of these historical migrations.
@@ -271,6 +330,12 @@ if ($mode === 'restart') {
         requireFixture(DB::table('migrations')->where('migration', $migration)->count() === 1,
             'Resumed migration was not recorded exactly once: '.$migration);
         echo 'PASS: resumed '.$migration."\n";
+    }
+    if ($mode === 'restart-unmatched') {
+        // Future release windows may have no applicable historical
+        // checkpoints. This is distinct from a successful interruption.
+        fwrite(STDOUT, "SKIP: no pending migration interruption checkpoints.\n");
+        exit(77);
     }
     requireFixture(array_keys($files) === DB::table('migrations')->orderBy('migration')->pluck('migration')->all(),
         'Migration ledger incomplete after restart.');
@@ -467,8 +532,8 @@ if ($argv[2] === 'seed') {
         'target_batch_items', 'ssh_command_jobs'] as $table) {
         $data['rows'][$table] = fixtureRows($table);
     }
-    file_put_contents($argv[3], json_encode($data, JSON_THROW_ON_ERROR), LOCK_EX);
-    chmod($argv[3], 0600);
+    requireFixture(file_put_contents($argv[3], json_encode($data, JSON_THROW_ON_ERROR), LOCK_EX) !== false, 'Could not save populated fixture.');
+    requireFixture(chmod($argv[3], 0600), 'Could not protect populated fixture.');
     echo "Seeded native SSH, Relay/Reverse, WordPress OAuth, Arvan and retained execution fixtures.\n";
     exit(0);
 }
@@ -574,3 +639,4 @@ if ($upgrade) {
 }
 echo "Verified exact Relay registration/ciphertext and native private identity, plus active Managed Reverse provider settings.\n";
 echo "Verified populated installed identities, native secrets, protocol intents and retained journals.\n";
+exit(0);

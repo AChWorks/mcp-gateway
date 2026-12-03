@@ -16,13 +16,19 @@ db_name="${UPDATE_TEST_DB_DATABASE:-}"
 db_user="${UPDATE_TEST_DB_USERNAME:-}"
 db_pass="${UPDATE_TEST_DB_PASSWORD:-}"
 db_port="${UPDATE_TEST_DB_PORT:-3306}"
+db_engine="${UPDATE_TEST_DB_ENGINE:-mariadb}"
+case "$db_engine" in
+  mariadb) db_client=mariadb; db_dump=mariadb-dump ;;
+  mysql) db_client=mysql; db_dump=mysqldump ;;
+  *) echo 'Unknown disposable database engine.' >&2; exit 2 ;;
+esac
 [[ "$db_host" == '127.0.0.1' && "$db_name" =~ ^[a-z0-9_]+_test$ &&
     -n "$db_user" && -n "$db_pass" && "$db_port" =~ ^[0-9]+$ ]] || {
   echo "Only an explicitly configured disposable loopback *_test database is accepted." >&2
   exit 2
 }
 # Native database tooling must use the very same disposable server. In CI
-# the pinned MariaDB service supplies the matching client and dump binaries.
+# the pinned service supplies the matching native client and dump binaries.
 db_native() {
   local tool="$1"
   shift
@@ -91,11 +97,15 @@ EOF_ENV
     require "vendor/autoload.php";
     $app=require "bootstrap/app.php";
     $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    set_exception_handler(static function (Throwable $exception): never {
+      fwrite(STDERR, "FAIL: ".$exception::class.": ".$exception->getMessage()."\n");
+      exit(1);
+    });
     $owner=App\Models\User::query()->create([
       "name"=>"Gateway QA Owner","email"=>"gateway-qa-owner@example.test",
       "password"=>"CorrectHorse!234","role"=>"owner","access_enabled"=>true
     ]);
-    App\Models\User::query()->create([
+    $operator=App\Models\User::query()->create([
       "name"=>"Gateway QA Operator","email"=>"gateway-qa-operator@example.test",
       "password"=>"CorrectHorse!234","role"=>"operator","access_enabled"=>true,"target_scope_mode"=>"all"
     ]);
@@ -115,6 +125,13 @@ EOF_ENV
       "purpose"=>"qa-fixture","encrypted_payload"=>Illuminate\Support\Facades\Crypt::encryptString("qa-stable-secret"),
     ]);
     $db=Illuminate\Support\Facades\DB::class;
+    // Direct fixture inserts bypass UserAccessManager. Seed the exact
+    // existing denied SSH policy the installed snapshot expects to retain.
+    foreach (App\Domain\Access\GatewayPermission::sshCapabilities() as $permission) {
+      $db::table("user_permission_denials")->insertOrIgnore([
+        "user_id"=>$operator->getKey(),"permission"=>$permission->value,"created_at"=>now(),"updated_at"=>now(),
+      ]);
+    }
     $db::table("user_permission_denials")->insert([
       "user_id"=>$owner->getKey(),"permission"=>"ssh.file.write","created_at"=>now(),"updated_at"=>now()
     ]);
@@ -136,8 +153,9 @@ php "$fixture" "$site" seed "$tmp/populated.json"
 php "$fixture" "$site" verify "$tmp/populated.json"
 # Preserve a transaction-consistent database backup independently of the
 # web updater's managed-file backup; verify recovery later from an empty DB.
-( umask 077; db_native mariadb-dump --single-transaction --skip-lock-tables --no-tablespaces > "$tmp/baseline.sql" )
+( umask 077; db_native "$db_dump" --single-transaction --skip-lock-tables --no-tablespaces > "$tmp/baseline.sql" )
 baseline_digest="$(php "$fixture" "$site" digest "$tmp/populated.json")"
+php "$fixture" "$site" manifest "$tmp/populated.json" > "$tmp/baseline-manifest.json"
 test -s "$tmp/baseline.sql"
 # Restore validation must boot the actual baseline, with the original key.
 cp -a "$site" "$tmp/baseline"
@@ -149,6 +167,10 @@ chdir($argv[1]);
 require 'vendor/autoload.php';
 $app = require 'bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+set_exception_handler(static function (Throwable $exception): never {
+ fwrite(STDERR, 'FAIL: '.$exception::class.': '.$exception->getMessage()."\n");
+ exit(1);
+});
 $db = Illuminate\Support\Facades\DB::class;
 $target = App\Domain\Targets\Target::query()->where('target_id', 'qa330-ssh')->firstOrFail();
 $group = App\Domain\Targets\TargetGroup::query()->where('name', 'v3 preserved group')->firstOrFail();
@@ -176,16 +198,24 @@ $data = [
    ->where('user_id', $owner->id)->count(),
  'oauth_profile' => $db::table('oauth_client_profiles')->where('profile_key', 'chatgpt')->value('generation'),
 ];
-if ($data['credential'] !== 'qa-stable-secret' || $data['deny'] !== 1 ||
-    $data['oauth_authorization'] !== 1 || $data['group'][1] !== 1 ||
-    $data['group'][2] !== 1 || $data['oauth_profile'] !== 1 ||
-    in_array(true, $sshAllowed, true)) {
- throw new RuntimeException('Persistent fixture data or effective access is incorrect.');
+foreach ([
+ 'credential' => $data['credential'] === 'qa-stable-secret',
+ 'owner deny' => $data['deny'] === 1,
+ 'OAuth authorization' => $data['oauth_authorization'] === 1,
+ 'group Target' => $data['group'][1] === 1,
+ 'group user' => $data['group'][2] === 1,
+ 'OAuth profile generation' => (int) $data['oauth_profile'] === 1,
+ 'Operator SSH denies' => count($sshAllowed) === count(App\Domain\Access\GatewayPermission::sshCapabilities())
+     && ! in_array(true, $sshAllowed, true),
+] as $field => $valid) {
+ if (!$valid) {
+  throw new RuntimeException('Persistent fixture check failed: '.$field);
+ }
 }
 echo hash('sha256', json_encode($data, JSON_THROW_ON_ERROR));
 PHP
 before_data="$(php "$tmp/snapshot.php" "$site")"
-[[ -n "$before_data" ]] || exit 1
+[[ "$before_data" =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid installed snapshot digest." >&2; exit 1; }
 printf 'HOST-OWNED-USER-INI\n' > "$site/public/.user.ini"
 mkdir -p "$site/bin"
 printf 'OPERATOR-OWNED-CONTENT\n' > "$site/bin/qa-operator-script.sh"
@@ -201,7 +231,8 @@ to="$(tr -d '[:space:]' < "$site/update/UPDATE_VERSION")"
 [[ "$(tr -d '[:space:]' < "$site/VERSION")" == "$from" ]] || { echo "ZIP extraction replaced running code before approval." >&2; exit 1; }
 [[ "$(sha256sum "$site/artisan" | awk '{print $1}')" == "$old_artisan" ]] || { echo "Extraction mutated live source." >&2; exit 1; }
 ( cd "$site" && sha256sum --check --strict "$tmp/preserve.sha256" >/dev/null )
-[[ "$(php "$tmp/snapshot.php" "$site")" == "$before_data" ]] || { echo "Staging mutated persistent records." >&2; exit 1; }
+staged_data="$(php "$tmp/snapshot.php" "$site")"
+[[ "$staged_data" == "$before_data" ]] || { echo "Staging mutated persistent records." >&2; exit 1; }
 
 # Exercise the real authenticated v3 browser entrypoint on the actual released
 # installation, including Stage and Finish over HTTP, not direct CLI calls.
@@ -209,7 +240,8 @@ bash "$(dirname "$0")/test-v3-updater-http.sh" "$site" "$tmp" "$from" "$to"
 
 [[ "$(tr -d '[:space:]' < "$site/VERSION")" == "$to" ]] || { echo "Update did not finish." >&2; exit 1; }
 [[ ! -e "$site/storage/framework/down" ]] || { echo "Maintenance remained active." >&2; exit 1; }
-[[ "$(php "$tmp/snapshot.php" "$site")" == "$before_data" ]] || { echo "Update altered existing authorization or credentials." >&2; exit 1; }
+updated_data="$(php "$tmp/snapshot.php" "$site")"
+[[ "$updated_data" == "$before_data" ]] || { echo "Update altered existing authorization or credentials." >&2; exit 1; }
 ( cd "$site" && sha256sum --check --strict "$tmp/preserve.sha256" >/dev/null )
 ( cd "$site" && php artisan gateway:check --no-interaction >/dev/null )
 php "$fixture" "$site" verify "$tmp/populated.json"
@@ -218,26 +250,71 @@ upgraded_observations="$(php "$fixture" "$site" observations "$tmp/populated.jso
 # Reconstruct the original schema from the backup, not by overlaying a dump
 # onto the new tables. The explicit disposable-db guard above also governs
 # the existing migrate:fresh. Never do this against an installed Gateway.
-( cd "$site" && php artisan db:wipe --force --no-interaction >/dev/null )
-db_native mariadb < "$tmp/baseline.sql"
-[[ "$(php "$fixture" "$tmp/baseline" digest "$tmp/populated.json")" == "$baseline_digest" ]] || {
-  echo "Restored database does not match the pre-upgrade records/schema." >&2; exit 1;
+restore_baseline() {
+  ( cd "$site" && php artisan db:wipe --force --no-interaction >/dev/null )
+  db_native "$db_client" < "$tmp/baseline.sql"
+  local restored_digest restored_identity
+  restored_digest="$(php "$fixture" "$tmp/baseline" digest "$tmp/populated.json")"
+  [[ "$restored_digest" == "$baseline_digest" ]] || {
+    php "$fixture" "$tmp/baseline" manifest "$tmp/populated.json" > "$tmp/restored-manifest.json"
+    php -r '
+      $before=json_decode(file_get_contents($argv[1]), true, 512, JSON_THROW_ON_ERROR);
+      $after=json_decode(file_get_contents($argv[2]), true, 512, JSON_THROW_ON_ERROR);
+      foreach (array_unique([...array_keys($before), ...array_keys($after)]) as $table) {
+        foreach (["schema", "row_sha256"] as $field) {
+          if (($before[$table][$field] ?? null) !== ($after[$table][$field] ?? null)) {
+            fwrite(STDERR, "Restore mismatch: ".$table." / ".$field."\n");
+            if ($field === "schema") {
+              fwrite(STDERR, "Before: ".($before[$table][$field] ?? "missing")."\nAfter: ".($after[$table][$field] ?? "missing")."\n");
+            }
+          }
+        }
+      }
+    ' "$tmp/baseline-manifest.json" "$tmp/restored-manifest.json"
+    echo "Restored database does not match the pre-upgrade records/schema." >&2; exit 1;
+  }
+  php "$fixture" "$tmp/baseline" verify "$tmp/populated.json"
+  restored_identity="$(php "$tmp/snapshot.php" "$tmp/baseline")"
+  [[ "$restored_identity" == "$before_data" ]] || { echo "Restored baseline identity mismatch." >&2; exit 1; }
 }
-php "$fixture" "$tmp/baseline" verify "$tmp/populated.json"
-[[ "$(php "$tmp/snapshot.php" "$tmp/baseline")" == "$before_data" ]] || { echo "Restored baseline identity mismatch." >&2; exit 1; }
+restore_baseline
+# An intentionally missed real checkpoint must fail BOTH the child and
+# parent process. It may have committed DDL: restore the verified baseline
+# before the real interruption/resume proof.
+negative_status=0
+php "$fixture" "$site" restart-unmatched "$tmp/populated.json" > "$tmp/unmatched.log" 2>&1 || negative_status=$?
+case "$negative_status" in
+  1)
+    grep -Fq 'Expected interruption did not occur:' "$tmp/unmatched.log"
+    grep -Eq 'Expected SQL interruption not observed: .+ / fixture deliberately unmatched checkpoint \(exit 1\)' "$tmp/unmatched.log"
+    echo 'PASS: deliberately unmatched checkpoint failed both standalone fixture processes (exit 1).'
+    restore_baseline
+    ;;
+  77)
+    grep -Fxq 'SKIP: no pending migration interruption checkpoints.' "$tmp/unmatched.log"
+    echo 'SKIP: no pending migration interruption checkpoints.'
+    ;;
+  *)
+    cat "$tmp/unmatched.log" >&2
+    echo "Negative interruption harness returned unexpected status: $negative_status" >&2; exit 1
+    ;;
+esac
 # Interrupt actual pending migrations at committed DDL/DML and transaction
 # boundaries, then resume using the installed candidate. The final schema
 # (including constraints/indexes) must match an uninterrupted browser update.
 php "$fixture" "$site" restart "$tmp/populated.json"
 php "$fixture" "$site" verify "$tmp/populated.json"
-[[ "$(php "$fixture" "$site" schema "$tmp/populated.json")" == "$upgraded_schema" ]] || {
+resumed_schema="$(php "$fixture" "$site" schema "$tmp/populated.json")"
+[[ "$resumed_schema" == "$upgraded_schema" ]] || {
   echo "Interrupted migration recovery produced a different schema." >&2; exit 1;
 }
-[[ "$(php "$fixture" "$site" observations "$tmp/populated.json")" == "$upgraded_observations" ]] || {
+resumed_observations="$(php "$fixture" "$site" observations "$tmp/populated.json")"
+[[ "$resumed_observations" == "$upgraded_observations" ]] || {
   echo "Interrupted migration recovery produced different check observations." >&2; exit 1;
 }
-[[ "$(php "$tmp/snapshot.php" "$site")" == "$before_data" ]] || { echo "Resumed installation identity mismatch." >&2; exit 1; }
+resumed_data="$(php "$tmp/snapshot.php" "$site")"
+[[ "$resumed_data" == "$before_data" ]] || { echo "Resumed installation identity mismatch." >&2; exit 1; }
 ( cd "$site" && php artisan gateway:check --no-interaction >/dev/null )
-echo "PASS: native MariaDB backup restored to an empty schema, exact row digest and native vaults verified, interrupted migrations resumed with identical schema and healthy runtime."
+echo "PASS: native $db_engine backup restored to an empty schema, exact row digest and native vaults verified, interrupted migrations resumed with identical schema and healthy runtime."
 [[ -d "$site/storage/app/private/update-backups" ]] || { echo "Code backup not retained." >&2; exit 1; }
 printf 'PASS: verified released v%s -> v%s v3 browser updater stage+finish; persistent data, keys, grants, public host state, and health intact.\n' "$from" "$to"

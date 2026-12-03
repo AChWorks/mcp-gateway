@@ -74,9 +74,21 @@ return new class extends Migration
         // checked slot for portable indexes and ordinary backup/restore.
         // The slot is not a second principal: null owner maps to 0.
         if (! Schema::hasColumn($table, 'owner_slot')) {
-            $type = DB::getDriverName() === 'sqlite' ? 'INTEGER' : 'BIGINT UNSIGNED';
-            DB::statement('ALTER TABLE '.$table.' ADD COLUMN owner_slot '.$type.
-                ' NOT NULL DEFAULT 0 CHECK (owner_slot = COALESCE(owner_user_id, 0))');
+            $constraint = $table.'_owner_slot_check';
+            $check = 'CHECK (owner_slot = COALESCE(owner_user_id, 0))';
+            if (DB::getDriverName() === 'sqlite') {
+                // SQLite ADD COLUMN supports a cross-column CHECK.
+                DB::statement('ALTER TABLE '.$table.' ADD COLUMN owner_slot INTEGER NOT NULL DEFAULT 0'.
+                    ' CONSTRAINT '.$constraint.' '.$check);
+            } else {
+                // MySQL column-level CHECK may reference only that column.
+                // Add the column and named table constraint in one atomic DDL
+                // operation, so an interrupted upgrade never leaves an
+                // owner_slot column without its invariant. ON DELETE CASCADE
+                // deletes the owned row; no referential update can bypass it.
+                DB::statement('ALTER TABLE '.$table.' ADD COLUMN owner_slot BIGINT UNSIGNED NOT NULL DEFAULT 0,'.
+                    ' ADD CONSTRAINT '.$constraint.' '.$check);
+            }
         }
         if (! Schema::hasIndex($table, $newIndex)) {
             Schema::table($table, static function (Blueprint $blueprint) use ($identity, $newIndex): void {

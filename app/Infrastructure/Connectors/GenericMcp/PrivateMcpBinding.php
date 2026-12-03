@@ -38,7 +38,7 @@ final readonly class PrivateMcpBinding
 
         return $this->access->scopeTargets($query, $actor, GatewayPermission::TargetsConfigure)
             ->whereHas('sshConfig')
-            ->whereHas('credentials', static fn ($query) => $query->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE))
+            ->whereHas('credentials', static fn ($query) => $query->targetOwned()->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE))
             ->orderBy('display_name')->orderBy('target_id')->get();
     }
 
