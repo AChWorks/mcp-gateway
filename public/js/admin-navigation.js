@@ -67,7 +67,7 @@
     }
 
     function editableForm(form) {
-        return form instanceof HTMLFormElement && form.method.toLowerCase() !== 'get'
+        return form instanceof HTMLFormElement && (form.getAttribute('method') || 'get').toLowerCase() !== 'get'
             && form.dataset.adminDirtyGuard !== 'off'
             && Array.from(form.elements).some(control => {
                 const type = (control.type || '').toLowerCase();

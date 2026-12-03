@@ -2,6 +2,8 @@
 
 namespace App\Infrastructure\Connectors\GenericMcp;
 
+use App\Application\Targets\GenericMcpOAuthAccess;
+use App\Application\Targets\IssuerBoundTargetOAuthCallbackHandler;
 use App\Application\Targets\TargetCheckEvidence;
 use App\Application\Targets\TargetConfigurationRevision;
 use App\Application\Targets\TargetConnectorAdapter;
@@ -9,6 +11,7 @@ use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEnrollmentPreflight;
+use App\Application\Targets\TargetOAuthCallbackResult;
 use App\Application\Targets\TargetOperationGate;
 use App\Application\Targets\TargetPreflightResult;
 use App\Application\Targets\TargetPublicMetadataContributor;
@@ -23,6 +26,10 @@ use App\Infrastructure\Http\OutboundTargetPolicy;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
+use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use App\Models\User;
 use App\Support\CorrelationId;
 use Closure;
@@ -32,7 +39,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RuntimeException;
 
-final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, TargetEnrollmentPreflight, TargetPublicMetadataContributor
+final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCallbackHandler, TargetConnectorAdapter, TargetEnrollmentPreflight, TargetPublicMetadataContributor
 {
     public function __construct(
         private OutboundTargetPolicy $policy,
@@ -60,7 +67,7 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
         return [
             'mcp_transport' => ['nullable', 'in:https,ssh_subsystem,ssh_stdio,ssh_http'],
             'mcp_endpoint_url' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'string', 'max:2048'],
-            'mcp_auth_mode' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'in:bearer,none'],
+            'mcp_auth_mode' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'in:bearer,none,user_oauth'],
             'mcp_bearer_token' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', ...($register ? ['required_if:mcp_auth_mode,bearer'] : []), 'nullable', 'string'],
             'mcp_ssh_target' => ['required_if:mcp_transport,ssh_subsystem,ssh_stdio,ssh_http', 'nullable', 'string', 'max:64'],
             'mcp_subsystem' => ['required_if:mcp_transport,ssh_subsystem', 'nullable', 'string'],
@@ -209,20 +216,26 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
 
     public function connect(Target $target, ?Closure $authorize = null): TargetConnectorResult
     {
+        $this->rejectPersonalTargetAction($target);
+
         return $this->test($target, $authorize);
     }
 
     public function reconnect(Target $target, ?Closure $authorize = null): TargetConnectorResult
     {
+        $this->rejectPersonalTargetAction($target);
+
         return $this->test($target, $authorize);
     }
 
     public function disconnect(Target $target, ?Closure $authorize = null): TargetConnectorResult
     {
+        $this->rejectPersonalTargetAction($target);
         DB::transaction(function () use ($target, $authorize): void {
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             $this->admit($authorize);
             $config = $this->config($locked);
+            $this->rejectPersonalTargetAction($locked);
             GenericMcpTargetConfig::credential($locked)?->delete();
             $config->forceFill(['binding_id' => (string) Str::ulid()])->save();
             $this->resetVerification($locked);
@@ -234,10 +247,12 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
 
     public function test(Target $target, ?Closure $authorize = null): TargetConnectorResult
     {
+        $this->rejectPersonalTargetAction($target);
         $authorize ??= static fn (): bool => true;
         [$snapshot, $config, $credential, $attempt] = DB::transaction(function () use ($target, $authorize): array {
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             $this->admit($authorize);
+            $this->rejectPersonalTargetAction($locked);
             if (TargetOperationGate::isPaused($locked)) {
                 throw new TargetConnectorFailure(__('Resume Target operations before testing.'), reason: 'target_paused');
             }
@@ -281,9 +296,62 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
         return new TargetConnectorResult(statusMessage: __('MCP connection verified using live catalog discovery. No downstream tool was executed.'));
     }
 
+    public function ownsOAuthState(string $stateHash): bool
+    {
+        return DB::table(DownstreamOAuthStore::FLOWS)
+            ->join('targets', 'targets.id', '=', DownstreamOAuthStore::FLOWS.'.target_record_id')
+            ->where('state_hash', $stateHash)->where('targets.connector_type', $this->type())
+            ->whereNotNull(DownstreamOAuthStore::FLOWS.'.owner_user_id')->exists();
+    }
+
+    public function completeOAuthCallback(string $state, ?string $code, ?string $issuer, ?string $error): TargetOAuthCallbackResult
+    {
+        $actor = request()->user();
+        $key = request()->route('issuerKey');
+        if (! $actor instanceof User || ! is_string($key)) {
+            throw new TargetConnectorFailure(__('The OAuth callback must match the initiating Gateway account and callback.'), reason: 'invalid_state');
+        }
+        $flow = DB::table(DownstreamOAuthStore::FLOWS)
+            ->join('targets', 'targets.id', '=', DownstreamOAuthStore::FLOWS.'.target_record_id')
+            ->where('state_hash', hash('sha256', $state))
+            ->where('targets.connector_type', $this->type())->where(DownstreamOAuthStore::FLOWS.'.owner_user_id', $actor->getKey())
+            ->first([DownstreamOAuthStore::FLOWS.'.target_record_id']);
+        $target = $flow === null ? null : Target::query()->find($flow->target_record_id);
+        if ($target === null || DownstreamOAuthProfile::forTarget($target)?->callback_key !== $key) {
+            throw new TargetConnectorFailure(__('The OAuth callback does not match the initiating account or issuer.'), reason: 'invalid_state');
+        }
+
+        try {
+            $guard = app(GenericMcpOAuthAccess::class)->guard($actor, $target);
+            $binding = app(GenericMcpOAuth::class)->binding($target, $actor, $guard, true);
+            app(DownstreamOAuthLifecycle::class)->complete($binding, $state, request()->session()->getId(),
+                DownstreamOAuthClientDocument::redirectUri($key), $code, $issuer, $error);
+        } catch (OutboundRequestException|UnsafeOutboundTarget $exception) {
+            throw new TargetConnectorFailure(__('Account authorization did not complete. Open Your connection and check the current status.'), reason: $exception->reason);
+        }
+
+        return new TargetOAuthCallbackResult($target, __('Your account was connected.'), 'admin.targets.oauth-account');
+    }
+
+    public function oauthCallbackDiagnosticOperation(): string
+    {
+        return 'generic-mcp-oauth-callback';
+    }
+
     public function hasPendingDeletion(Target $target): bool
     {
-        return false;
+        return DB::table(DownstreamOAuthStore::FLOWS)->where('target_record_id', $target->getKey())
+            ->where(fn ($query) => $query->whereNotNull('consumed_at')->orWhere('expires_at', '>', now()))->exists()
+            || DB::table(DownstreamOAuthStore::REVOCATION_INTENTS)->where('target_record_id', $target->getKey())->exists()
+            || DB::table(DownstreamOAuthStore::REFRESH_INTENTS)->where('target_record_id', $target->getKey())->exists()
+            || (DownstreamOAuthProfile::forTarget($target)->encrypted_profile['state'] ?? null) === 'registration_pending';
+    }
+
+    private function rejectPersonalTargetAction(Target $target): void
+    {
+        if (GenericMcpTargetConfig::forTarget($target)?->auth_mode === 'user_oauth') {
+            throw new TargetConnectorFailure(__('Use Your connection to manage your own OAuth account.'), reason: 'oauth_personal_connection_required');
+        }
     }
 
     public function publicMetadata(array $targets): array
@@ -334,7 +402,7 @@ final readonly class GenericMcpTargetAdapter implements TargetConnectorAdapter, 
             $endpoint = $service->endpoint ?? '';
         }
         $mode = $service !== null && $service->transport !== 'ssh_http' ? 'none' : (string) ($input['mcp_auth_mode'] ?? '');
-        if (! in_array($mode, ['bearer', 'none'], true)) {
+        if (! in_array($mode, ['bearer', 'none', 'user_oauth'], true) || ($mode === 'user_oauth' && $service !== null)) {
             throw new TargetConnectorFailure(__('Select a supported MCP authentication mode.'), 'mcp_auth_mode', 'invalid_input');
         }
         $token = $mode === 'bearer' ? (string) ($input['mcp_bearer_token'] ?? '') : '';

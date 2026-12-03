@@ -3,6 +3,8 @@
 namespace App\Infrastructure\OAuth;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Http\OAuthEndpoint;
+use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
@@ -25,8 +27,8 @@ final readonly class DownstreamOAuthExchange
      * @param  Closure(): array{form:array<string,scalar|null>,headers:array<string,string>}  $authenticate
      */
     public function postForm(
-        string $url, array $form, Closure $authenticate, ?LocalSocks5Route $relay, Closure $beforeDispatch,
-        string $authenticationFailureMessage, string $destinationFailureMessage,
+        string|OAuthEndpoint $url, array $form, Closure $authenticate, ?LocalSocks5Route $relay, Closure $beforeDispatch,
+        string $authenticationFailureMessage, string $destinationFailureMessage, ?OutboundHttpBudget $budget = null,
     ): SafeHttpResponse {
         try {
             $authentication = $authenticate();
@@ -38,8 +40,11 @@ final readonly class DownstreamOAuthExchange
         }
 
         try {
-            return $this->http->postForm($url, [...$form, ...$authentication['form']],
-                headers: $authentication['headers'], relay: $relay, beforeDispatch: $beforeDispatch);
+            $payload = [...$form, ...$authentication['form']];
+
+            return $url instanceof OAuthEndpoint
+                ? $this->http->postOAuthForm($url, $payload, $beforeDispatch, headers: $authentication['headers'], relay: $relay, budget: $budget)
+                : $this->http->postForm($url, $payload, headers: $authentication['headers'], relay: $relay, beforeDispatch: $beforeDispatch);
         } catch (UnsafeOutboundTarget $exception) {
             throw new OutboundRequestException('unsafe_target', $destinationFailureMessage, $exception->diagnostics(), true);
         }

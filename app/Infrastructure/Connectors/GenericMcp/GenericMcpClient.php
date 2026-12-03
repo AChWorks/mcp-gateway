@@ -9,15 +9,18 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\SshDirect\SshNativeProcess;
-use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\PrivateMcpHttpRoute;
 use App\Infrastructure\Http\SafeHttpClient;
+use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpLineChannel;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
+use App\Infrastructure\OAuth\OAuthBearerChallenge;
+use App\Models\User;
 use App\Support\CorrelationId;
 use Closure;
 use Mcp\Schema\Wire\McpHeader;
@@ -33,6 +36,8 @@ final readonly class GenericMcpClient
         private ConnectionRelayRoutes $relays,
         private PrivateMcpBinding $privateBinding,
         private PrivateMcpNativeTransport $native,
+        private GenericMcpOAuth $oauth,
+        private DownstreamOAuthLifecycle $oauthLifecycle,
     ) {}
 
     private function reject(string $reason): never
@@ -54,9 +59,16 @@ final readonly class GenericMcpClient
      * @return T
      */
     public function using(Target $target, GenericMcpTargetConfig $config, ?TargetCredential $credential,
-        Closure $authorize, callable $operation, bool $verification = false): mixed
+        Closure $authorize, callable $operation, bool $verification = false, ?User $actor = null): mixed
     {
         $this->admit($authorize);
+        if ($config->auth_mode === 'user_oauth') {
+            if ($actor === null || $credential !== null) {
+                $this->reject('oauth_link_required');
+            }
+
+            return $this->usingOAuth($target, $config, $actor, $authorize, $operation);
+        }
         $this->assertBinding($target, $config, $credential, $verification, false);
         try {
             $authorization = match ($config->auth_mode) {
@@ -81,15 +93,7 @@ final readonly class GenericMcpClient
             };
             $guard = static fn () => $check(false);
             $cleanup = static fn () => $check(true);
-            $connect = (int) config('generic_mcp.connect_timeout_seconds');
-            $request = (int) config('generic_mcp.request_timeout_seconds');
-            $duration = (int) config('generic_mcp.operation_timeout_seconds');
-            $now = hrtime(true);
-            if ($duration < 1 || $duration > intdiv(PHP_INT_MAX - $now, 1000000000)) {
-                $this->reject('invalid_configuration');
-            }
-            $budget = new OutboundHttpBudget($connect, max($connect, $request),
-                (int) config('generic_mcp.response_max_bytes'), $now + $duration * 1000000000);
+            $budget = $this->oauth->budget();
             $scope = implode(':', [$target->connector_type, $config->binding_id,
                 $target->transport_revision, $credential?->dispatchFingerprint() ?? 'none']);
             if ($config->isPrivate()) {
@@ -133,6 +137,61 @@ final readonly class GenericMcpClient
             throw new OutboundMcpFailure($exception->reason, 'not_executed', 'transport',
                 'The registered private SSH transport is unavailable.',
                 ['failure_origin' => 'gateway_transport', 'failure_stage' => 'private_mcp_ssh', 'request_not_sent' => true, ...$exception->diagnostics], previous: $exception);
+        }
+    }
+
+    /**
+     * @template T
+     *
+     * @param  Closure():bool  $authorize
+     * @param  callable(OutboundMcpConnection,Closure():void):T  $operation
+     * @return T
+     */
+    private function usingOAuth(Target $target, GenericMcpTargetConfig $config, User $actor, Closure $authorize, callable $operation): mixed
+    {
+        try {
+            $binding = $this->oauth->binding($target, $actor, $authorize);
+            if ($config->binding_id !== $this->oauth->configuration($target)->binding_id) {
+                $this->reject('target_changed');
+            }
+            $grant = $this->oauthLifecycle->ready($binding);
+            $guard = fn () => $this->oauthLifecycle->assertGrant($binding, $grant);
+            $scope = implode(':', [$target->connector_type, $config->binding_id, $target->transport_revision,
+                $binding->scope->ownerUserId, $binding->bindingHash, $grant->credential->dispatchFingerprint()]);
+            $secrets = array_values(array_filter([$grant->tokens->refreshToken(), $binding->registration->material()['client_secret']],
+                static fn (?string $secret): bool => $secret !== null && $secret !== ''));
+            $connection = new OutboundMcpConnection($config->endpoint_url, 'Bearer '.$grant->tokens->accessToken(),
+                CorrelationId::current(), $binding->relay, httpBudget: $binding->budget, allowCompletedSse: true,
+                extraSecrets: $secrets, responseObserver: function (SafeHttpResponse $response) use ($binding, $grant): void {
+                    if (! in_array($response->status, [401, 403], true)) {
+                        return;
+                    }
+                    try {
+                        $challenge = OAuthBearerChallenge::fromResponse($response);
+                    } catch (OutboundRequestException|UnsafeOutboundTarget) {
+                        return; // preserve the original HTTP rejection
+                    }
+                    if ($challenge === null || ! (($response->status === 401 && $challenge->error === 'invalid_token')
+                            || ($response->status === 403 && $challenge->error === 'insufficient_scope'))) {
+                        return;
+                    }
+                    try {
+                        $this->oauthLifecycle->observeChallenge($binding, $grant, $challenge);
+                    } catch (\Exception) {
+                        // The remote response already arrived. Never let a
+                        // failed local observation become a pre-send result.
+                    }
+                    throw new OutboundMcpFailure(
+                        $challenge->error === 'invalid_token' ? 'oauth_token_rejected' : 'oauth_scope_required',
+                        'unknown', 'http', 'The downstream account authorization was rejected; no request was replayed.',
+                        ['http_status' => $response->status, 'failure_origin' => 'downstream_http', 'failure_stage' => 'remote_http', 'request_not_sent' => false],
+                    );
+                });
+
+            return $this->transport->withConnection($connection, (string) $target->getKey(), $scope,
+                $guard, $guard, $guard, static fn (OutboundMcpConnection $wire) => $operation($wire, $guard));
+        } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
+            throw OutboundMcpTransport::transportFailure($exception, 'connection');
         }
     }
 

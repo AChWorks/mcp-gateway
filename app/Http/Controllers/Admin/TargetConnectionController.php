@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Application\Access\OperationAdmission;
 use App\Application\Targets\ExternalAuthorizationDestination;
+use App\Application\Targets\GenericMcpOAuthAccess;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorRegistry;
 use App\Application\Targets\TargetConnectorResult;
@@ -12,7 +13,12 @@ use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
+use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
 use App\Models\User;
+use App\Support\OperationDiagnostics;
 use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -105,6 +111,28 @@ final class TargetConnectionController extends Controller
         }
     }
 
+    public function personalLink(Request $request, Target $target, GenericMcpOAuth $oauth, GenericMcpOAuthAccess $access): RedirectResponse
+    {
+        $actor = $request->user();
+        abort_unless($actor instanceof User, 403);
+        $guard = $access->guard($actor, $target);
+        abort_unless($guard(), 403);
+        try {
+            $binding = $oauth->binding($target, $actor, $guard, true);
+            $destination = $oauth->link($target, $actor, $guard, $request->session()->getId());
+            $parts = parse_url($binding->provider->authorization->baseUrl);
+            $origin = $parts['scheme'].'://'.$parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '');
+
+            return $this->result($target, new TargetConnectorResult(redirectUrl: $destination, authorizedOrigin: $origin), 'personal-link');
+        } catch (OutboundRequestException|UnsafeOutboundTarget|TargetConnectorFailure $exception) {
+            $reference = OperationDiagnostics::failure('generic-mcp-account-link', $exception->reason ?? 'oauth_link_failed', $target);
+
+            return redirect()->route('admin.targets.oauth-account', ['target' => $target->target_id])
+                ->withErrors(['target' => __('Account linking could not start. Check the current provider configuration and diagnostic reference.')])
+                ->with('diagnostic_code', $exception->reason ?? 'oauth_link_failed')->with('diagnostic_reference', $reference);
+        }
+    }
+
     /**
      * Consume a session-bound handoff on a same-origin GET. Authorization is
      * checked again after the POST; a back/refresh never repeats the POST or
@@ -130,21 +158,38 @@ final class TargetConnectionController extends Controller
             || ! is_int($entry['expires_at'] ?? null)
             || $entry['expires_at'] <= now()->getTimestamp()
             || ! is_string($entry['operation'] ?? null)
-            || ! in_array($entry['operation'], ['connect', 'reconnect', 'disconnect', 'test'], true)
+            || ! in_array($entry['operation'], ['connect', 'reconnect', 'disconnect', 'test', 'personal-link'], true)
             || ! is_string($entry['destination'] ?? null)
             || ! is_string($entry['authorized_origin'] ?? null)) {
             return redirect()->route('admin.targets.show', ['target' => $target->target_id])
                 ->withErrors(['target' => __('Authorization handoff expired or was already used. Check the Target status before restarting authorization.')]);
         }
 
-        foreach (self::requiredPermissions($entry['operation']) as $permission) {
-            Gate::authorize($permission->value, $target);
+        $personal = $entry['operation'] === 'personal-link';
+        $returnRoute = $personal ? 'admin.targets.oauth-account' : 'admin.targets.show';
+        if ($personal) {
+            $actor = $request->user();
+            abort_unless($actor instanceof User, 403);
+            $guard = app(GenericMcpOAuthAccess::class)->guard($actor, $target);
+            abort_unless($guard(), 403);
+        } else {
+            foreach (self::requiredPermissions($entry['operation']) as $permission) {
+                Gate::authorize($permission->value, $target);
+            }
         }
 
         try {
             $destination = ExternalAuthorizationDestination::validate($entry['destination'], $entry['authorized_origin']);
-        } catch (InvalidArgumentException) {
-            return redirect()->route('admin.targets.show', ['target' => $target->target_id])
+            if ($personal) {
+                $binding = app(GenericMcpOAuth::class)->binding($target, $actor, $guard, true);
+                parse_str((string) parse_url($destination, PHP_URL_QUERY), $parameters);
+                if (! is_string($parameters['state'] ?? null)) {
+                    throw new InvalidArgumentException('Missing OAuth state.');
+                }
+                app(DownstreamOAuthLifecycle::class)->assertHandoff($binding, $parameters['state'], $request->session()->getId());
+            }
+        } catch (InvalidArgumentException|OutboundRequestException|UnsafeOutboundTarget) {
+            return redirect()->route($returnRoute, ['target' => $target->target_id])
                 ->withErrors(['target' => __('The connector authorization destination is invalid. Reload the Target status before retrying.')]);
         }
 
@@ -152,6 +197,7 @@ final class TargetConnectionController extends Controller
             'target' => $target,
             'destination' => $destination,
             'providerHost' => (string) parse_url($destination, PHP_URL_HOST),
+            'backUrl' => route($returnRoute, ['target' => $target->target_id]),
         ]);
     }
 

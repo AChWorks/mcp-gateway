@@ -98,7 +98,10 @@ final readonly class OutboundMcpTransport
         }
 
         try {
-            return $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute);
+            $response = $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute);
+            $connection->observeResponse($response);
+
+            return $response;
         } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
             throw self::transportFailure($exception, $method);
         }

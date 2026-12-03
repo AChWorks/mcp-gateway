@@ -195,7 +195,7 @@ final readonly class GenericMcpOperations
                 throw new OutboundMcpFailure('target_changed', 'not_executed', 'admission', 'Target configuration is unavailable.');
             }
             $result = $this->client->using($target, $config, GenericMcpTargetConfig::credential($target), $authorize,
-                static fn (OutboundMcpConnection $connection, Closure $guard) => $operation($connection, $guard, $mark));
+                static fn (OutboundMcpConnection $connection, Closure $guard) => $operation($connection, $guard, $mark), actor: $user);
             $ok = $result['ok'] === true;
             $details = $result['_diagnostics'] ?? [];
             unset($result['_diagnostics']);
@@ -216,8 +216,15 @@ final readonly class GenericMcpOperations
         $this->activity->record($reference, $label, $outcome === 'unknown' ? 'unknown' : 'failure', $target, $reason,
             [...$details, 'effect_unconfirmed' => $outcome === 'unknown', 'retry_safe' => $outcome !== 'unknown']);
 
+        $needsAccount = $config?->auth_mode === 'user_oauth' && in_array($reason, [
+            'oauth_link_required', 'oauth_reconnect_required', 'oauth_refresh_pending', 'oauth_token_rejected',
+            'oauth_scope_required', 'oauth_invalid_grant', 'oauth_provider_required', 'oauth_profile_changed',
+            'oauth_disconnect_pending', 'oauth_grant_changed',
+        ], true) && $authorize();
+
         return ['ok' => false, 'target_id' => $target->target_id, 'error' => $reason,
             'outcome' => $outcome, 'retry_safe' => $outcome !== 'unknown',
+            ...($needsAccount ? ['account_connection_url' => route('admin.targets.oauth-account', ['target' => $target->target_id])] : []),
             'diagnostic_reference' => $reference, 'diagnostics' => OperationDiagnostics::safeContext($details)];
     }
 }

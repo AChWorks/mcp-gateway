@@ -80,7 +80,7 @@ if [[ "${1:-}" == inside ]]; then
   socat "OPENSSL-LISTEN:443,bind=11.22.33.45,reuseaddr,fork,cert=$ROOT/secrets/tls.pem,verify=0" \
     "TCP:127.0.0.1:53802" >"$ROOT/logs/gateway-tls.log" 2>&1 &
   local_pids+=("$!")
-  runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" php -S 127.0.0.1:53803 \
+  runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" PHP_CLI_SERVER_WORKERS=3 php -S 127.0.0.1:53803 \
     "$ROOT/gateway/tests/Support/installed-mixed/generic-mcp-peer.php" >"$ROOT/logs/generic-mcp-http.log" 2>&1 &
   local_pids+=("$!")
   socat "OPENSSL-LISTEN:443,bind=11.22.33.48,reuseaddr,fork,cert=$ROOT/secrets/tls.pem,verify=0" \
@@ -152,6 +152,10 @@ if [[ "${1:-}" == inside ]]; then
     tests/Support/installed-mixed/seed.php generic-mcp register >"$MIXED_EVIDENCE/generic-mcp-register.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" \
     php "$ROOT/gateway/tests/Support/installed-mixed/generic-mcp-client.php" direct >"$MIXED_EVIDENCE/generic-mcp-direct.json"
+  echo 'Stage: real Generic MCP personal OAuth over HTTPS Direct'
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php -d "curl.cainfo=$ROOT/secrets/tls.crt" -d "openssl.cafile=$ROOT/secrets/tls.crt" \
+    tests/Support/installed-mixed/seed.php personal-oauth direct >"$MIXED_EVIDENCE/personal-oauth-direct.json"
   source "$ROOT/gateway/tests/Support/installed-mixed/relay-stage.sh"
   run_installed_relay
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \

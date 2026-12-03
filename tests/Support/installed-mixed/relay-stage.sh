@@ -71,7 +71,7 @@ EOF_RELAY
     -i "$secret/relay-client.key" -o IdentitiesOnly=yes -o BatchMode=yes
     -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$secret/relay-known-hosts"
     -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=5 -o ExitOnForwardFailure=yes
-    -S "$control_socket")
+    -S "$control_socket" -vv -E "$secret/relay-client-debug.log")
   start_relay() {
     "${native[@]}" -M -o ControlPersist=no -fNT -D "127.0.0.1:$socks_port" "$MIXED_SSH_USER@$relay_address"
     ss -H -lnt "sport = :$socks_port" | grep -Fq "127.0.0.1:$socks_port"
@@ -111,17 +111,22 @@ PY
   }
   "${seed[@]}" generic-mcp bind >"$MIXED_EVIDENCE/generic-mcp-bind.json"
   generic_client relay
+  echo 'Stage: real Generic MCP personal OAuth through the selected native Relay'
+  "${seed[@]}" personal-oauth relay >"$MIXED_EVIDENCE/personal-oauth-relay.json"
   echo 'Stage: actual installed Relay WordPress/SSH capacity'
   "${sdk[@]}" relay online >"$secret/relay-online.json"
   echo 'Stage: native SOCKS listener outage, direct controls stay reachable'
   stop_relay
   "${sdk[@]}" relay offline >"$secret/relay-offline.json"
   generic_client offline
+  "${seed[@]}" personal-oauth offline >"$MIXED_EVIDENCE/personal-oauth-offline.json"
   echo 'Stage: restart the exact native Relay and verify recovery'
   start_relay
   "${seed[@]}" relay verify >"$secret/relay-reverified.json"
   "${sdk[@]}" relay recovered >"$secret/relay-recovered.json"
   generic_client recovered
+  "${seed[@]}" personal-oauth recovered >"$MIXED_EVIDENCE/personal-oauth-recovered.json"
+  "${seed[@]}" personal-oauth restore >"$MIXED_EVIDENCE/personal-oauth-restore.json"
   "${seed[@]}" generic-mcp restore >"$MIXED_EVIDENCE/generic-mcp-restore.json"
   if (( MIXED_SSH_LONG_SECONDS == 0 )); then
     source "$ROOT/gateway/tests/Support/installed-mixed/concurrent-stage.sh"

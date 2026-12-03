@@ -20,15 +20,17 @@ if (PHP_SAPI !== 'cli-server' || ! str_starts_with(basename($root), 'mcp-gateway
 require $root.'/gateway/vendor/autoload.php';
 $request = ServerRequest::fromGlobals();
 $path = $request->getUri()->getPath();
-if (! in_array($path, ['/modern', '/legacy'], true)) {
+require __DIR__.'/generic-mcp-oauth-peer.php';
+$personal = InstalledPersonalOAuthPeer::handle($root, $request);
+if ($personal === null && ! in_array($path, ['/modern', '/legacy'], true)) {
     http_response_code(404);
     exit;
 }
-$modern = $path === '/modern';
+$modern = $personal !== null || $path === '/modern';
 $authorization = $request->getHeaderLine('Authorization');
 $secret = trim((string) file_get_contents($root.'/secrets/generic-mcp-token'));
-if (($modern && ($secret === '' || ! hash_equals('Bearer '.$secret, $authorization)))
-    || (! $modern && $authorization !== '')) {
+if ($personal === null && (($modern && ($secret === '' || ! hash_equals('Bearer '.$secret, $authorization)))
+    || (! $modern && $authorization !== ''))) {
     http_response_code(401);
     exit;
 }
@@ -41,7 +43,7 @@ $builder = Server::builder()->setServerInfo('independent-installed-generic-fixtu
     ->setSession(new FileSessionStore($state.'/sessions'))
     ->setHeaderValidator(true)
     ->addTool(
-        handler: static fn (string $subject): array => ['subject' => $subject, 'profile' => $modern ? 'modern' : 'legacy'],
+        handler: static fn (string $subject): array => ['subject' => $subject, 'profile' => $personal ?? ($modern ? 'modern' : 'legacy')],
         name: 'fixture.echo',
         description: 'Independent SDK echo fixture',
         inputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string', 'x-mcp-header' => 'Subject']], 'required' => ['subject']],

@@ -41,6 +41,7 @@ jobs:
           contains(inputs.cases, 'admin-experience') ||
           contains(inputs.cases, 'managed-reverse') ||
           contains(inputs.cases, 'admin-target-ux') ||
+          contains(inputs.cases, 'admin-personal-oauth') ||
           contains(inputs.cases, 'admin-group-workflows') ||
           contains(inputs.cases, 'admin-user-state')
         run: |

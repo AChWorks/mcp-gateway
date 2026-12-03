@@ -84,6 +84,8 @@ final class TargetTransportMigrationTest extends TestCase
         $reverse = Target::query()->findOrFail($records[2]['id']);
         $credential = TargetCredential::query()->where('target_record_id', $reverse->getKey())->sole();
         $cipher = $credential->encrypted_payload;
+        // Historical migration is verified above; the current route service also owns OAuth profile invalidation.
+        (require database_path('migrations/0001_01_01_000015_create_downstream_oauth_profiles.php'))->up();
         $binding = app(TargetTransportBinding::class);
         self::assertTrue($binding->change($reverse, $binding->revision($reverse), 'migration-relay'));
         $reverse->refresh();
@@ -325,6 +327,7 @@ final class TargetTransportMigrationTest extends TestCase
     public function test_fixed_reverse_path_does_not_silently_fall_back_for_an_http_connector(): void
     {
         $this->upgrade();
+        (require database_path('migrations/0001_01_01_000015_create_downstream_oauth_profiles.php'))->up();
         $target = Target::query()->create([
             'target_id' => 'http-path-fixture', 'display_name' => 'HTTP path fixture',
             'connector_type' => 'wp_ai_bridge', 'connection_state' => 'connected',

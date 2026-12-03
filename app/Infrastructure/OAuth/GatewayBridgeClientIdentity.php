@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\OAuth;
 
+use App\Infrastructure\Http\OAuthEndpoint;
 use Firebase\JWT\JWT;
 use RuntimeException;
 
@@ -50,7 +51,21 @@ final class GatewayBridgeClientIdentity
 
     public function assertion(string $audience): string
     {
-        $audience = $this->httpsUrl($audience, 'OAuth assertion audience', 512);
+        return $this->signAssertion($this->clientId(), $this->httpsUrl($audience, 'OAuth assertion audience', 512));
+    }
+
+    /** The provider registration owns the client identifier and exact audience. */
+    public function downstreamAssertion(string $clientId, OAuthEndpoint $audience): string
+    {
+        if ($clientId === '') {
+            throw new RuntimeException('OAuth client identifier is unavailable.');
+        }
+
+        return $this->signAssertion($clientId, $audience->url);
+    }
+
+    private function signAssertion(string $clientId, string $audience): string
+    {
         $privateKey = $this->readKey((string) config('bridge.keys.private'), 'private');
         $this->assertPrivateMatchesConfiguredPublic($privateKey);
         $jwk = $this->publicJwk();
@@ -58,8 +73,8 @@ final class GatewayBridgeClientIdentity
         $ttl = max(30, min(600, (int) config('bridge.client.assertion_ttl_seconds', 300)));
 
         return JWT::encode([
-            'iss' => $this->clientId(),
-            'sub' => $this->clientId(),
+            'iss' => $clientId,
+            'sub' => $clientId,
             'aud' => $audience,
             'iat' => $now,
             'exp' => $now + $ttl,

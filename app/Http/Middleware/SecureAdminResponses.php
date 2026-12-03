@@ -12,6 +12,11 @@ final class SecureAdminResponses
     {
         $response = $next($request);
 
+        if ($request->is('oauth/targets/callback/*') && ! $request->is('oauth/targets/callback/*/client.json')) {
+            $response->headers->set('Cache-Control', 'private, no-store');
+            $response->headers->set('Referrer-Policy', 'no-referrer');
+        }
+
         if ($request->is('admin', 'admin/*')) {
             $response->headers->set('Cache-Control', 'private, no-store');
             $response->headers->set('X-Content-Type-Options', 'nosniff');

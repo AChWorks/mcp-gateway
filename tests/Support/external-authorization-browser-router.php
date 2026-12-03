@@ -102,6 +102,47 @@ $app->instance(DnsResolver::class, new class implements DnsResolver
 
 Http::preventStrayRequests();
 Http::fake(static function (OutboundRequest $request) {
+    if ($request->url() === 'https://mcp.browser.test/personal') {
+        if (! $request->hasHeader('Authorization', 'Bearer browser-personal-access')) {
+            return Http::response([], 401, ['WWW-Authenticate' => 'Bearer resource_metadata="https://mcp.browser.test/.well-known/oauth-protected-resource/personal", scope="read"']);
+        }
+        $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+        $result = match ($wire->method) {
+            'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+            'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => ['type' => 'object']]]],
+            default => throw new RuntimeException('Browser connection test must not execute a tool.'),
+        };
+
+        return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => [
+            'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+        ]]);
+    }
+    if ($request->url() === 'https://mcp.browser.test/.well-known/oauth-protected-resource/personal') {
+        return Http::response(['resource' => 'https://mcp.browser.test/personal',
+            'authorization_servers' => ['https://provider.browser.test/personal', 'https://provider.browser.test/alternative'], 'scopes_supported' => ['read']]);
+    }
+    if (in_array($request->url(), ['https://provider.browser.test/.well-known/oauth-authorization-server/personal',
+        'https://provider.browser.test/.well-known/oauth-authorization-server/alternative'], true)) {
+        $issuer = 'https://provider.browser.test/'.basename($request->url());
+
+        return Http::response([
+            'issuer' => $issuer,
+            'authorization_endpoint' => $issuer.'/authorize',
+            'token_endpoint' => $issuer.'/token?tenant=fixture',
+            'revocation_endpoint' => $issuer.'/revoke',
+            'response_types_supported' => ['code'], 'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'code_challenge_methods_supported' => ['S256'], 'token_endpoint_auth_methods_supported' => ['none'],
+            'revocation_endpoint_auth_methods_supported' => ['none'],
+            'client_id_metadata_document_supported' => true,
+        ]);
+    }
+    if ($request->url() === 'https://provider.browser.test/personal/token?tenant=fixture') {
+        return Http::response(['token_type' => 'Bearer', 'access_token' => 'browser-personal-access',
+            'refresh_token' => 'browser-personal-refresh', 'expires_in' => 3600, 'scope' => 'read']);
+    }
+    if ($request->url() === 'https://provider.browser.test/personal/revoke') {
+        return Http::response('', 200);
+    }
     if ($request->url() === 'https://mcp.browser.test/mcp') {
         if ($request->hasHeader('Authorization') && ! $request->hasHeader('Authorization', 'Bearer browser-fixture-mcp')) {
             return Http::response([], 401);
@@ -223,6 +264,18 @@ Route::middleware(['web', 'auth'])->get('/__browser__/handoff-present/{handoff}'
         'stale_entry_present' => is_array($pending) && array_key_exists($handoff, $pending),
     ]);
 })->where('handoff', '[a-f0-9]{32}');
+
+Route::middleware('web')->get('/__browser__/personal-oauth/{variant}', static function (string $variant) {
+    abort_unless(in_array($variant, ['js', 'native'], true), 404);
+    $owner = User::query()->firstOrCreate(['email' => 'browser-personal-'.$variant.'@example.test'], [
+        'name' => 'Personal OAuth browser fixture',
+        'password' => 'isolated-browser-password',
+        'role' => 'owner', 'target_scope_mode' => 'all', 'access_enabled' => true,
+    ]);
+    Auth::login($owner);
+
+    return redirect()->route('admin.targets.create', ['connector_type' => 'generic_mcp']);
+});
 
 if (getenv('GATEWAY_ADMIN_EXPERIENCE_FIXTURE') === '1') {
     require __DIR__.'/admin-experience-browser-fixtures.php';

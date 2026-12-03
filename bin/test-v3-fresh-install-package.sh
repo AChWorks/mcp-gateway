@@ -162,9 +162,20 @@ $genericMcpColumns = $pdo->query("SHOW COLUMNS FROM generic_mcp_target_configs")
 if ($genericMcpColumns !== ["target_record_id", "endpoint_url", "auth_mode", "binding_id", "created_at", "updated_at", "transport", "ssh_target_record_id", "ssh_binding", "private_service"]) {
     throw new RuntimeException("Invalid installed Generic MCP Target configuration schema.");
 }
-if ((int) $count !== 48 || (int) $owner !== 1 || $historic !== []) {
+$oauthProfileColumns = $pdo->query("SHOW COLUMNS FROM downstream_oauth_profiles")->fetchAll(PDO::FETCH_COLUMN);
+if ($oauthProfileColumns !== ["target_record_id", "revision", "callback_key", "binding_id", "route_hash",
+    "encrypted_profile", "created_at", "updated_at"]) {
+    throw new RuntimeException("Invalid installed downstream OAuth provider profile schema.");
+}
+$expiryColumns = array_column($pdo->query("SHOW COLUMNS FROM downstream_oauth_credential_metadata")->fetchAll(PDO::FETCH_ASSOC), "Type", "Field");
+foreach (["access_expires_at", "refresh_expires_at", "refresh_due_at"] as $column) {
+    if (($expiryColumns[$column] ?? null) !== "datetime") {
+        throw new RuntimeException("Installed OAuth expiry column must use datetime: ".$column);
+    }
+}
+if ((int) $count !== 49 || (int) $owner !== 1 || $historic !== []) {
     throw new RuntimeException(sprintf("Invalid installed schema/users: tables=%d owners=%d", $count, $owner));
 }
-printf("PASS: packaged v3 fresh installation, 48 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
+printf("PASS: packaged v3 fresh installation, 49 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
     count($migrations));
 '

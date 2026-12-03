@@ -5,6 +5,8 @@ namespace App\Infrastructure\Mcp;
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\PrivateMcpHttpRoute;
+use App\Infrastructure\Http\SafeHttpResponse;
+use Closure;
 use LogicException;
 use Mcp\Schema\Enum\ProtocolVersion;
 
@@ -28,7 +30,15 @@ final readonly class OutboundMcpConnection
         public ?OutboundMcpLineChannel $line = null,
         public ?PrivateMcpHttpRoute $privateRoute = null,
         private array $extraSecrets = [],
+        private ?Closure $responseObserver = null,
     ) {}
+
+    public function observeResponse(SafeHttpResponse $response): void
+    {
+        if ($this->responseObserver !== null) {
+            ($this->responseObserver)($response);
+        }
+    }
 
     public function authorizationHeader(): ?string
     {
@@ -37,7 +47,7 @@ final readonly class OutboundMcpConnection
 
     public function using(ProtocolVersion $protocol, ?string $sessionId = null): self
     {
-        return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId, $this->httpBudget, $this->allowCompletedSse, $this->line, $this->privateRoute, $this->extraSecrets);
+        return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId, $this->httpBudget, $this->allowCompletedSse, $this->line, $this->privateRoute, $this->extraSecrets, $this->responseObserver);
     }
 
     /**

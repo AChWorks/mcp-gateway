@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\AdministrationAccessController;
 use App\Http\Controllers\Admin\AuthenticatedSessionController;
 use App\Http\Controllers\Admin\ConnectionRelayController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\GenericMcpOAuthController;
 use App\Http\Controllers\Admin\OAuthClientAuthorizationsController;
 use App\Http\Controllers\Admin\OperationalSettingsController;
 use App\Http\Controllers\Admin\SshBrowserFileController;
@@ -77,6 +78,13 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
     Route::post('/targets/{target:target_id}/reconcile-disconnect', [WordpressTargetRecoveryController::class, 'reconcileDisconnect'])->name('targets.reconcile-disconnect');
     Route::post('/targets/{target:target_id}/reconcile-refresh', [WordpressTargetRecoveryController::class, 'reconcileRefresh'])->name('targets.reconcile-refresh');
     Route::post('/targets/{target:target_id}/test', [TargetConnectionController::class, 'test'])->name('targets.test');
+    Route::get('/targets/{target:target_id}/oauth-provider', [GenericMcpOAuthController::class, 'provider'])->name('targets.oauth-provider');
+    Route::post('/targets/{target:target_id}/oauth-provider/discover', [GenericMcpOAuthController::class, 'discover'])->name('targets.oauth-provider.discover');
+    Route::post('/targets/{target:target_id}/oauth-provider/approve', [GenericMcpOAuthController::class, 'approve'])->name('targets.oauth-provider.approve');
+    Route::get('/targets/{target:target_id}/oauth-account', [GenericMcpOAuthController::class, 'account'])->name('targets.oauth-account');
+    Route::post('/targets/{target:target_id}/oauth-account/link', [TargetConnectionController::class, 'personalLink'])->name('targets.oauth-account.link');
+    Route::post('/targets/{target:target_id}/oauth-account/test', [GenericMcpOAuthController::class, 'test'])->name('targets.oauth-account.test');
+    Route::post('/targets/{target:target_id}/oauth-account/disconnect', [GenericMcpOAuthController::class, 'disconnect'])->name('targets.oauth-account.disconnect');
 
     // Explicit session+CSRF browser fallback, not a new OAuth/MCP transport.
     // The feature flag and exact user/Target SSH permission remain mandatory.

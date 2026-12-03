@@ -97,7 +97,7 @@ enum GatewayPermission: string
             self::WordpressAbilitiesExecuteUnclassified => 'Execute downstream abilities whose safety class cannot be determined. This is a separate high-trust fallback and is not implied by read-only or mutating execution.',
             self::WordpressContentPublishCreate => 'Create one published WordPress post only through a fixed Bridge operation, requiring an explicit scoped User + Target Group grant for non-Owner users. AI client consent is a separate channel gate; this never permits generic mutations or updates.',
             self::GenericMcpInspect => 'Read the live tool catalog and schemas of an in-scope Generic MCP Target. Catalog metadata is not an authorization grant.',
-            self::GenericMcpExecute => 'Invoke any compatible advertised tool on this in-scope Target using its registered service credential. Tool annotations do not establish read-only behavior or restrict remote effects.',
+            self::GenericMcpExecute => 'Invoke any compatible advertised tool on this in-scope Target using the configured authentication mode, including the current user’s linked account for User OAuth. Tool annotations do not establish read-only behavior or restrict remote effects.',
             self::ArvanApiInspect => 'Discover public OpenAPI operations for in-scope ArvanCloud API Targets; the catalog is not a grant.',
             self::ArvanApiRead => 'Send read-only HTTP GET/HEAD/OPTIONS requests to a bound ArvanCloud API Target.',
             self::ArvanApiWrite => 'Send mutating HTTP POST/PUT/PATCH requests to a bound ArvanCloud API Target; downstream key scopes still apply.',

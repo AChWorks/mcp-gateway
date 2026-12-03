@@ -50,6 +50,23 @@ final class OutboundTargetPolicy
         );
     }
 
+    /** Syntax only: discovery must not depend on DNS for unselected issuers or optional endpoints. */
+    public function assertOAuthEndpointSyntax(OAuthEndpoint $endpoint): void
+    {
+        $this->parseHttpsUrl($endpoint->baseUrl, 2048);
+    }
+
+    /** Narrow OAuth-only query support; ordinary connector URL rules are unchanged. */
+    public function validateOAuthEndpoint(OAuthEndpoint $endpoint, ?int $deadlineNs = null): ValidatedOutboundUrl
+    {
+        $base = $this->validate($endpoint->baseUrl, 2048, $deadlineNs);
+
+        return new ValidatedOutboundUrl(
+            $base->url.($endpoint->query === null ? '' : '?'.$endpoint->query),
+            $base->host, $base->port, $base->addresses,
+        );
+    }
+
     public function validate(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
     {
         $parts = $this->parseHttpsUrl($url, $maxLength);
