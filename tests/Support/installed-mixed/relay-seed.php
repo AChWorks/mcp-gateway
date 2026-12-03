@@ -97,7 +97,7 @@ function installedRelaySeed(string $root, string $mode, array $state, Closure $s
         && $secret['resource_url'] === $state['wp_direct']['resource']
         && hash_equals($secret['access_token'], $state['wp_direct']['access_token']),
         'Actual enrolled WordPress grant differs.');
-    $generation = (int) DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->id)->value('generation');
+    $generation = (int) DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->id)->value('generation');
     $check($generation === 1, 'Unexpected WordPress refresh during Relay qualification.');
     if ($mode === 'verify') {
         $check(app(SshTargetConnectionService::class)->test($ssh) === '',

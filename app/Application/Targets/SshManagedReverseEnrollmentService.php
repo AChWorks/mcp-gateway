@@ -266,7 +266,7 @@ final readonly class SshManagedReverseEnrollmentService
         if ($enrollment->login_public_key === '') {
             return null;
         }
-        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())
+        $credential = TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE)->lockForUpdate()->first();
         if (! $credential instanceof TargetCredential || $config->auth_method !== 'private_key') {
             return null;

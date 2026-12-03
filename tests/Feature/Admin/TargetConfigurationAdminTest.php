@@ -383,14 +383,14 @@ final class TargetConfigurationAdminTest extends TestCase
 
         $target->forceFill(['connection_state' => TargetConnectionState::Disconnected])->save();
         $revision = $this->editRevision('wp-demo');
-        DB::table('wp_ai_bridge_revocation_intents')->insert([
+        DB::table('downstream_oauth_revocation_intents')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $target->getKey(), 'kind' => 'disconnect',
             'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->put('/admin/targets/wp-demo/configuration', $this->wpUpdate($revision, 'https://new.example.test'))
             ->assertSessionHasErrors('base_url');
-        DB::table('wp_ai_bridge_revocation_intents')->delete();
+        DB::table('downstream_oauth_revocation_intents')->delete();
 
         $revision = $this->editRevision('wp-demo');
         $this->put('/admin/targets/wp-demo/configuration', $this->wpUpdate($revision, 'https://new.example.test'))
@@ -415,7 +415,7 @@ final class TargetConfigurationAdminTest extends TestCase
 
         $target = Target::query()->where('target_id', 'wp-pending')->sole();
         $revision = $this->editRevision('wp-pending');
-        DB::table('wp_ai_bridge_oauth_flows')->insert([
+        DB::table('downstream_oauth_flows')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $target->getKey(),
             'state_hash' => str_repeat('4', 64),
@@ -431,7 +431,7 @@ final class TargetConfigurationAdminTest extends TestCase
         $this->put('/admin/targets/wp-pending/configuration', $this->wpUpdate($revision, 'https://new.example.test'))
             ->assertSessionHasErrors('base_url');
 
-        DB::table('wp_ai_bridge_oauth_flows')->delete();
+        DB::table('downstream_oauth_flows')->delete();
         $this->get('/admin/targets/wp-pending/edit')
             ->assertOk()
             ->assertSee('name="base_url"', false);

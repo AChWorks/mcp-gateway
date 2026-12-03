@@ -145,7 +145,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('S256', $args['code_challenge_method']);
         self::assertSame(config('bridge.client.redirect_uri'), $args['redirect_uri']);
         self::assertSame(TargetConnectionState::Pending, $alpha->refresh()->connection_state);
-        self::assertSame(1, DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $alpha->getKey())->count());
+        self::assertSame(1, DB::table('downstream_oauth_flows')->where('target_record_id', $alpha->getKey())->count());
 
         try {
             $service->completeCallback($args['state'], 'alpha-code', 'https://evil.example.test', null);
@@ -153,13 +153,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('issuer_mismatch', $exception->reason);
         }
-        self::assertNull(DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $alpha->getKey())->value('consumed_at'));
+        self::assertNull(DB::table('downstream_oauth_flows')->where('target_record_id', $alpha->getKey())->value('consumed_at'));
 
         $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
         self::assertSame(TargetConnectionState::Connected, $alpha->refresh()->connection_state);
         self::assertSame('alpha-access', $service->accessToken($alpha));
         self::assertSame('beta-access', $this->pair($beta));
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
 
         $alphaCredential = $this->credential($alpha);
         $betaCredential = $this->credential($beta);
@@ -213,7 +213,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertTrue(Str::isUuid($reference));
         $result->assertHeader('X-Correlation-ID', $reference);
 
-        $this->assertDatabaseHas('wp_ai_bridge_revocation_intents', [
+        $this->assertDatabaseHas('downstream_oauth_revocation_intents', [
             'target_record_id' => $target->getKey(),
             'kind' => 'disconnect',
         ]);
@@ -311,16 +311,16 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         self::assertSame(TargetConnectionState::Error, $alpha->refresh()->connection_state);
         self::assertSame('revocation_failed', $alpha->last_error_code);
-        self::assertSame(1, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame(1, $credential->fresh()->authority_revision);
         self::assertNotSame($authority, $credential->fresh()->authorityFingerprint());
         self::assertSame($material, $credential->fresh()->materialFingerprint());
-        $intentBefore = (array) DB::table('wp_ai_bridge_revocation_intents')->sole();
+        $intentBefore = (array) DB::table('downstream_oauth_revocation_intents')->sole();
         $failureAt = $alpha->getRawOriginal('last_failure_at');
         $this->failMetadataCheck($alpha);
         $service->testConnection($alpha);
-        self::assertSame($intentBefore, (array) DB::table('wp_ai_bridge_revocation_intents')->sole());
+        self::assertSame($intentBefore, (array) DB::table('downstream_oauth_revocation_intents')->sole());
         self::assertSame($failureAt, $alpha->refresh()->getRawOriginal('last_failure_at'));
         self::assertSame('revocation_failed', $alpha->last_failure_code);
         self::assertSame('revocation_failed', $alpha->last_error_code,
@@ -339,7 +339,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         $this->failRevocation = false;
-        $intentId = (string) DB::table('wp_ai_bridge_revocation_intents')->value('id');
+        $intentId = (string) DB::table('downstream_oauth_revocation_intents')->value('id');
         $attempts = $this->revocationTokenAttempts;
         try {
             $service->disconnect($alpha, $intentId);
@@ -350,7 +350,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame($attempts, $this->revocationTokenAttempts);
         // This models the Owner's separate saved WordPress client-approval
         // removal. The Gateway intentionally cannot verify that change.
-        DB::table('wp_ai_bridge_revocation_intents')->where('id', $intentId)
+        DB::table('downstream_oauth_revocation_intents')->where('id', $intentId)
             ->update(['updated_at' => now()->subMinutes(3)]);
         $service->reconcileRevokedDisconnect($alpha, $intentId, static function (Target $locked): void {
             app(ActivityRecorder::class)
@@ -358,9 +358,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                     'operator-attested', $locked);
         }, static fn (): bool => true);
         self::assertSame(TargetConnectionState::Disconnected, $alpha->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(0, DB::table('target_credentials')->count());
-        self::assertSame(0, DB::table('wp_ai_bridge_credential_metadata')->count());
+        self::assertSame(0, DB::table('downstream_oauth_credential_metadata')->count());
         self::assertTrue($this->outboundTransactionLevels !== []);
         foreach ($this->outboundTransactionLevels as $level) {
             self::assertSame($baselineLevel, $level, 'Network I/O occurred while another DB transaction was held.');
@@ -390,7 +390,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
         self::assertSame(TargetConnectionState::Disconnected, $alpha->refresh()->connection_state);
         self::assertSame('oauth_access_denied', $alpha->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
         $this->failMetadataCheck($alpha);
         $service->testConnection($alpha->fresh());
         self::assertSame('oauth_access_denied', $alpha->refresh()->last_error_code);
@@ -430,7 +430,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         // again or replay the original Admin POST.
         $this->get($handoffUrl)->assertAdminRedirect('/admin/targets/alpha')
             ->assertSessionHasErrors('target');
-        self::assertSame(1, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(1, DB::table('downstream_oauth_flows')->count());
 
         $this->get('/oauth/targets/callback?'.http_build_query([
             'state' => $args['state'],
@@ -459,7 +459,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->actingAs($owner);
         $first = (string) $this->post('/admin/targets/alpha/connect')
             ->assertStatus(303)->headers->get('Location');
-        self::assertSame(1, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(1, DB::table('downstream_oauth_flows')->count());
         self::assertSame(TargetConnectionState::Pending, $alpha->fresh()->connection_state);
 
         // Changing the authenticated principal does not transfer the URL,
@@ -473,7 +473,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->travel(121)->seconds();
         $this->get($second)->assertAdminRedirect('/admin/targets/alpha')
             ->assertSessionHasErrors('target');
-        self::assertSame(1, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(1, DB::table('downstream_oauth_flows')->count());
     }
 
     public function test_restart_of_pending_admin_authorization_rotates_state_without_duplicate_flow_or_post_replay(): void
@@ -493,7 +493,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         parse_str((string) parse_url($secondMatch[1], PHP_URL_QUERY), $secondArgs);
 
         self::assertNotSame($firstArgs['state'], $secondArgs['state']);
-        self::assertSame(1, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(1, DB::table('downstream_oauth_flows')->count());
         self::assertSame(TargetConnectionState::Pending, $alpha->fresh()->connection_state);
 
         try {
@@ -508,7 +508,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             'state' => $secondArgs['state'], 'code' => 'alpha-code', 'iss' => 'https://alpha.example.test',
         ]))->assertAdminRedirect('/admin/targets/alpha');
         self::assertSame(TargetConnectionState::Connected, $alpha->fresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
     }
 
     public function test_connected_target_reconnect_uses_the_same_secure_browser_handoff(): void
@@ -525,7 +525,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('S256', $args['code_challenge_method']);
         self::assertSame(TargetConnectionState::Pending, $alpha->fresh()->connection_state);
         self::assertSame(0, TargetCredential::query()->where('target_record_id', $alpha->getKey())->count());
-        self::assertSame(1, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(1, DB::table('downstream_oauth_flows')->count());
     }
 
     public function test_external_authorization_get_rechecks_current_permission_and_cannot_be_opened_anonymously(): void
@@ -562,7 +562,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('target_changed', $exception->reason);
         }
         Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), 'evil.example.test'));
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
 
         $config->update([
@@ -593,7 +593,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->actingAs($owner)->post('/admin/targets/ssh-only/connect')
             ->assertAdminRedirect('/admin/targets/ssh-only')
             ->assertSessionHasErrors('target');
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
         self::assertSame(0, DB::table('target_credentials')->count());
         self::assertSame('ssh_direct', $ssh->refresh()->connector_type);
         Http::assertNothingSent();
@@ -608,7 +608,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         $service->disconnect($alpha);
         self::assertSame(TargetConnectionState::Disconnected, $alpha->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
 
         try {
             $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
@@ -635,7 +635,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         self::assertSame(TargetConnectionState::ReconnectRequired, $alpha->refresh()->connection_state);
         self::assertSame(0, DB::table('target_credentials')->count());
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
         try {
             $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
             self::fail('Failed exchange state was replayed.');
@@ -665,7 +665,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $target = $this->target('alpha');
         $url = app(WpAiBridgeTargetConnectionService::class)->begin($target);
         parse_str((string) parse_url($url, PHP_URL_QUERY), $args);
-        $before = DB::table('wp_ai_bridge_oauth_flows')->first();
+        $before = DB::table('downstream_oauth_flows')->first();
         $requestCount = Http::recorded()->count();
 
         $this->withOAuthPreparationFailure($failure, function (callable $breakPreparation) use ($args, $reason, $failure): void {
@@ -684,7 +684,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         });
 
         self::assertSame($requestCount, Http::recorded()->count());
-        $after = DB::table('wp_ai_bridge_oauth_flows')->first();
+        $after = DB::table('downstream_oauth_flows')->first();
         self::assertSame($before->id, $after->id);
         self::assertSame($before->state_hash, $after->state_hash);
         self::assertSame($before->encrypted_context, $after->encrypted_context);
@@ -706,7 +706,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame($requestCount + 1, Http::recorded()->count());
         self::assertSame('alpha-access', $service->accessToken($target->fresh()));
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
     }
 
     /** @return array<string,array{string,string,bool}> */
@@ -806,7 +806,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } else {
             $service->begin($target->fresh());
         }
-        $before = (array) DB::table('wp_ai_bridge_oauth_flows')->first();
+        $before = (array) DB::table('downstream_oauth_flows')->first();
         $requestCount = Http::recorded()->count();
         try {
             $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
@@ -816,7 +816,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } finally {
             $this->travelBack();
         }
-        self::assertSame($before, (array) DB::table('wp_ai_bridge_oauth_flows')->first());
+        self::assertSame($before, (array) DB::table('downstream_oauth_flows')->first());
         self::assertSame($requestCount, Http::recorded()->count());
         self::assertSame(0, DB::table('target_credentials')->count());
     }
@@ -841,7 +841,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
         self::assertTrue($observed);
         self::assertSame(TargetConnectionState::ReconnectRequired, $target->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
         self::assertSame(0, DB::table('target_credentials')->count());
         $this->loseCallbackResponse = false;
         $this->duringBridgeRequest = static function (): void {
@@ -867,7 +867,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('token_exchange_failed', $exception->reason);
         }
-        self::assertSame(0, DB::table('wp_ai_bridge_oauth_flows')->count());
+        self::assertSame(0, DB::table('downstream_oauth_flows')->count());
         $target->refresh();
         $failureAt = $target->getRawOriginal('last_failure_at');
         $owner = $this->user('owner', 'all');
@@ -961,13 +961,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $target = $this->target('alpha');
         $service = app(WpAiBridgeTargetConnectionService::class);
         parse_str((string) parse_url($service->begin($target), PHP_URL_QUERY), $args);
-        $flow = (array) DB::table('wp_ai_bridge_oauth_flows')->sole();
+        $flow = (array) DB::table('downstream_oauth_flows')->sole();
         $this->failMetadataCheck($target);
         self::assertSame(TargetConnectionState::Pending, $target->refresh()->connection_state);
         self::assertNull($target->last_error_code);
-        self::assertSame($flow, (array) DB::table('wp_ai_bridge_oauth_flows')->sole());
+        self::assertSame($flow, (array) DB::table('downstream_oauth_flows')->sole());
         $service->testConnection($target->fresh());
-        self::assertSame($flow, (array) DB::table('wp_ai_bridge_oauth_flows')->sole());
+        self::assertSame($flow, (array) DB::table('downstream_oauth_flows')->sole());
         self::assertSame(TargetConnectionState::Pending, $target->refresh()->connection_state);
         $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
@@ -1008,11 +1008,11 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $this->refreshCalls);
         self::assertSame($authority, $this->credential($alpha)->authorityFingerprint());
         self::assertNotSame($material, $this->credential($alpha)->materialFingerprint());
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($alpha)->getKey())->value('generation'));
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($beta)->getKey())->value('generation'));
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame('alpha-rotated-refresh', app(WpAiBridgeTargetVault::class)
             ->openCredential($alpha, $this->credential($alpha))['refresh_token']);
 
@@ -1053,8 +1053,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Sleep::fake();
         Sleep::whenFakingSleep(function () use ($target, &$authorized, &$armed, &$originalId, $change): void {
             $authorized = false;
-            $originalId = (string) DB::table('wp_ai_bridge_refresh_intents')->value('id');
-            DB::table('wp_ai_bridge_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
+            $originalId = (string) DB::table('downstream_oauth_refresh_intents')->value('id');
+            DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
             // Simulate another lifecycle operation returning the Target to
             // Connected. Its intent/material change occurs at locked claim.
             if (in_array($change, ['missing', 'successor', 'expired_successor'], true)) {
@@ -1071,7 +1071,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             $changed = true;
             $armed = false;
             if ($change === 'replacement') {
-                DB::table('wp_ai_bridge_refresh_intents')->update(['id' => $replacementId]);
+                DB::table('downstream_oauth_refresh_intents')->update(['id' => $replacementId]);
             } elseif ($change === 'grant') {
                 $this->credential($target)->supersedeAuthority();
             } elseif ($change === 'material') {
@@ -1086,10 +1086,10 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                         $target, $prior['client_id'], $prior['resource_url'],
                         'alpha-concurrent-access', 'alpha-concurrent-refresh', $expiry, $prior['scopes'],
                     )])->save();
-                    DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())
+                    DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->getKey())
                         ->update(['generation' => 2, 'access_expires_at' => $expiry, 'refresh_due_at' => now()->subMinute()]);
                 }
-                DB::table('wp_ai_bridge_refresh_intents')->delete();
+                DB::table('downstream_oauth_refresh_intents')->delete();
             }
         });
 
@@ -1111,15 +1111,15 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertFalse($authorized);
         self::assertSame($change === 'exact' ? 2 : 1, $this->refreshCalls);
         if (in_array($change, ['exact', 'successor'], true)) {
-            self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
-            self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+            self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+            self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
         } else {
             // The deterministic SQLite barrier injects the competing state
             // inside the claim transaction; its rejection rolls the injected
             // mutation back as well. No extra claim or token send survives.
-            $this->assertDatabaseHas('wp_ai_bridge_refresh_intents', ['id' => $originalId, 'attempts' => 1]);
+            $this->assertDatabaseHas('downstream_oauth_refresh_intents', ['id' => $originalId, 'attempts' => 1]);
             self::assertSame($initialFingerprint, $this->credential($target)->dispatchFingerprint());
-            self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+            self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
         }
     }
 
@@ -1135,7 +1135,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         Sleep::fake();
         Sleep::whenFakingSleep(function () use ($target, $relay, $bindings): void {
-            DB::table('wp_ai_bridge_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
+            DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
             self::assertTrue($bindings->change($target->fresh(), $bindings->revision($target->fresh()), $relay->relay_id));
         });
         try {
@@ -1148,8 +1148,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
         self::assertSame(1, $target->fresh()->transport_revision);
     }
 
@@ -1180,7 +1180,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                     'alpha-concurrent-access', 'alpha-concurrent-refresh',
                     now()->addHour(), $prior['scopes'],
                 )])->save();
-                DB::table('wp_ai_bridge_credential_metadata')
+                DB::table('downstream_oauth_credential_metadata')
                     ->where('credential_id', $credential->getKey())
                     ->update([
                         'generation' => 2,
@@ -1188,7 +1188,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                         'refresh_expires_at' => now()->addMonth(),
                         'refresh_due_at' => now()->addWeeks(2),
                     ]);
-                DB::table('wp_ai_bridge_refresh_intents')
+                DB::table('downstream_oauth_refresh_intents')
                     ->where('target_record_id', $target->getKey())->delete();
             });
         });
@@ -1199,7 +1199,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                     ->routingContextWithRecovery($target)['access_token']);
             self::assertSame(1, $sleeps);
             self::assertSame(0, $this->refreshCalls);
-            self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         } finally {
             Sleep::fake(false);
         }
@@ -1234,7 +1234,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             // Unlike the locked-claim barrier, this state is committed before
             // the waiting reader reacquires its Target lock.
             if ($change === 'replacement') {
-                DB::table('wp_ai_bridge_refresh_intents')->update([
+                DB::table('downstream_oauth_refresh_intents')->update([
                     'id' => $replacementId, 'created_at' => now()->subSeconds(20),
                 ]);
 
@@ -1253,9 +1253,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                 if ($change === 'grant') {
                     $credential->supersedeAuthority();
                 }
-                DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())
+                DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->getKey())
                     ->update(['generation' => 2, 'access_expires_at' => $expiry, 'refresh_due_at' => now()->subSecond()]);
-                DB::table('wp_ai_bridge_refresh_intents')->delete();
+                DB::table('downstream_oauth_refresh_intents')->delete();
             });
         });
 
@@ -1272,14 +1272,14 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $sleeps);
         self::assertSame(0, $this->refreshCalls);
         if ($change === 'replacement') {
-            $this->assertDatabaseHas('wp_ai_bridge_refresh_intents', ['id' => $replacementId, 'attempts' => 1]);
-            self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+            $this->assertDatabaseHas('downstream_oauth_refresh_intents', ['id' => $replacementId, 'attempts' => 1]);
+            self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
 
             return;
         }
 
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
         if ($change === 'expired') {
             try {
                 $service->routingContext($target, authorize: static fn (): bool => false);
@@ -1288,7 +1288,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                 self::assertSame('forbidden', $exception->reason);
             }
             self::assertSame(0, $this->refreshCalls);
-            self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
             self::assertSame('alpha-rotated-access',
                 $service->routingContext($target, authorize: static fn (): bool => true)['access_token']);
             self::assertSame(1, $this->refreshCalls);
@@ -1304,7 +1304,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         Sleep::fake();
         Sleep::whenFakingSleep(static function () use ($target): void {
-            DB::table('wp_ai_bridge_refresh_intents')
+            DB::table('downstream_oauth_refresh_intents')
                 ->where('target_record_id', $target->getKey())->delete();
         });
 
@@ -1318,7 +1318,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             Sleep::fake(false);
         }
         self::assertSame(0, $this->refreshCalls);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
     }
 
     public function test_old_ambiguous_refresh_does_not_wait_or_replay_from_another_reader(): void
@@ -1375,7 +1375,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         self::assertSame(1, $this->refreshCalls);
         self::assertSame(0, $this->refreshHandledByBridge);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame('refresh_ambiguous', $target->last_error_code);
         self::assertSame(1, DB::table('target_credentials')->count());
@@ -1403,7 +1403,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
 
-        DB::table('wp_ai_bridge_refresh_intents')
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['created_at' => now()->subSeconds(20)]);
         $this->refreshTransportFailure = 'connect';
 
@@ -1416,7 +1416,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         self::assertSame(2, $this->refreshCalls);
         self::assertSame(1, $this->refreshHandledByBridge);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame(1, DB::table('target_credentials')->count());
         $this->refreshTransportFailure = null;
@@ -1471,7 +1471,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(1, $this->refreshCalls);
         self::assertSame(1, $this->refreshHandledByBridge);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_unavailable_signing_key_on_first_refresh_preserves_grant_and_retries_after_repair(): void
@@ -1499,7 +1499,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->makeRefreshDueNow($target);
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(1, $this->refreshHandledByBridge);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_mismatched_signing_key_on_first_refresh_is_unconsumed_and_recoverable(): void
@@ -1538,7 +1538,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->makeRefreshDueNow($target);
         self::assertSame('alpha-rotated-access', app(WpAiBridgeTargetConnectionService::class)->accessToken($target));
         self::assertSame(1, $this->refreshHandledByBridge);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_weak_but_matching_rsa_key_jwt_domain_exception_does_not_orphan_first_refresh(): void
@@ -1598,7 +1598,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(1, $this->refreshCalls);
         self::assertSame(1, $this->refreshHandledByBridge);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
     }
 
@@ -1621,10 +1621,10 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
 
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->first();
+        $intent = DB::table('downstream_oauth_refresh_intents')->first();
         self::assertNotNull($intent);
         self::assertSame(1, (int) $intent->attempts);
-        DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)
+        DB::table('downstream_oauth_refresh_intents')->where('id', $intent->id)
             ->update(['created_at' => now()->subSeconds(20)]);
         Log::spy();
 
@@ -1641,7 +1641,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         self::assertSame(1, $this->refreshCalls, 'A local signing failure cannot issue the second HTTP POST.');
         self::assertSame(1, $this->refreshHandledByBridge);
-        $after = DB::table('wp_ai_bridge_refresh_intents')->first();
+        $after = DB::table('downstream_oauth_refresh_intents')->first();
         self::assertNotNull($after);
         self::assertSame((string) $intent->id, (string) $after->id);
         self::assertSame(2, (int) $after->attempts);
@@ -1672,7 +1672,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_pending', $exception->reason);
         }
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
     }
 
     public function test_mixed_dns_policy_during_recovery_keeps_prior_unknown_rotation_fenced(): void
@@ -1689,7 +1689,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
         $this->failRefreshOnce = false;
-        DB::table('wp_ai_bridge_refresh_intents')
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['created_at' => now()->subSeconds(20)]);
 
         $dns = $this->installSwitchablePrivateDnsFixture();
@@ -1718,7 +1718,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         })->once();
 
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame(1, DB::table('target_credentials')->count());
         $dns->reject = false;
@@ -1744,7 +1744,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
-        DB::table('wp_ai_bridge_refresh_intents')
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['created_at' => now()->subSeconds(20)]);
 
         $original = (string) config('bridge.keys.private');
@@ -1759,7 +1759,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame(1, DB::table('target_credentials')->count());
         try {
@@ -1804,7 +1804,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(0, $this->refreshCalls, 'Pre-dispatch DNS failure must not reach the token endpoint.');
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertSame('refresh_unavailable', $target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame($before['refresh_token'], app(WpAiBridgeTargetVault::class)
             ->openCredential($target, $this->credential($target))['refresh_token']);
@@ -1819,13 +1819,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         // Restore the disposable DNS fixture after the server-side bounded backoff.
         $dns->fail = false;
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subSecond()]);
 
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
     }
 
@@ -1858,7 +1858,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
         self::assertSame(1, $this->refreshCalls);
-        DB::table('wp_ai_bridge_refresh_intents')
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['created_at' => now()->subSeconds(20)]);
 
         $dns->fail = true;
@@ -1870,7 +1870,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame('refresh_ambiguous', $target->last_error_code);
         self::assertSame(1, DB::table('target_credentials')->count());
@@ -1907,10 +1907,10 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
-        self::assertSame(30, (int) DB::table('wp_ai_bridge_refresh_intents')
+        self::assertSame(30, (int) DB::table('downstream_oauth_refresh_intents')
             ->value('request_timeout_seconds'));
         self::assertSame(35, $service->refreshRecoveryMinimumAge(
-            DB::table('wp_ai_bridge_refresh_intents')->first()));
+            DB::table('downstream_oauth_refresh_intents')->first()));
 
         // A new Owner edit may shorten *subsequent* HTTP requests, never
         // the admission fence of the already-possibly-sent refresh.
@@ -1923,7 +1923,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(['connect' => 1, 'request' => 2],
             (new OperationalSettings)->httpTimeoutsSeconds());
 
-        DB::table('wp_ai_bridge_refresh_intents')
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['created_at' => now()->subSeconds(20)]);
         try {
             $service->accessToken($alpha);
@@ -1932,13 +1932,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_pending', $exception->reason);
         }
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
-        DB::table('wp_ai_bridge_refresh_intents')
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['created_at' => now()->subSeconds(38)]);
         $this->failRefresh = false;
         self::assertSame('alpha-rotated-access', $service->accessToken($alpha));
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
 
         // Pre-upgrade nullable rows must not let a later Owner override
         // shorten the original source-config request fence.
@@ -1968,9 +1968,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(15, (int) DB::table('wp_ai_bridge_refresh_intents')
+        self::assertSame(15, (int) DB::table('downstream_oauth_refresh_intents')
             ->value('request_timeout_seconds'));
-        DB::table('wp_ai_bridge_refresh_intents')
+        DB::table('downstream_oauth_refresh_intents')
             ->update(['request_timeout_seconds' => null]);
 
         $settings = app(OperationalSettings::class);
@@ -1981,13 +1981,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             'wp_request_timeout_seconds' => 2,
         ], 0);
         self::assertSame(['connect' => 1, 'request' => 2], $settings->httpTimeoutsSeconds());
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->first();
+        $intent = DB::table('downstream_oauth_refresh_intents')->first();
         self::assertNotNull($intent);
         self::assertNull($intent->request_timeout_seconds);
         self::assertSame(20, $service->refreshRecoveryMinimumAge($intent));
 
         foreach ([12, 19] as $ageSeconds) {
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'created_at' => now()->subSeconds($ageSeconds),
             ]);
             try {
@@ -1997,18 +1997,18 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                 self::assertSame('refresh_pending', $exception->reason);
             }
             self::assertSame(1, $this->refreshCalls);
-            self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+            self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         }
 
         // No additional remote request is dispatched until after the full
         // legacy effective deadline, still inside the existing 45s window.
-        DB::table('wp_ai_bridge_refresh_intents')->update([
+        DB::table('downstream_oauth_refresh_intents')->update([
             'created_at' => now()->subSeconds(24),
         ]);
         $this->failRefresh = false;
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(2, $this->refreshCalls, 'A third old-token recovery request is forbidden.');
     }
@@ -2028,7 +2028,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
-        DB::table('wp_ai_bridge_refresh_intents')->update([
+        DB::table('downstream_oauth_refresh_intents')->update([
             'request_timeout_seconds' => null,
             'created_at' => now()->subSeconds(85),
         ]);
@@ -2039,7 +2039,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             'wp_connect_timeout_seconds' => 1,
             'wp_request_timeout_seconds' => 2,
         ], 0);
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->first();
+        $intent = DB::table('downstream_oauth_refresh_intents')->first();
         self::assertNotNull($intent);
         self::assertSame(20, $service->refreshRecoveryMinimumAge($intent));
         $auditRecorded = false;
@@ -2052,18 +2052,18 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_settling', $exception->reason);
         }
         self::assertFalse($auditRecorded);
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame(1, $this->refreshCalls);
 
-        DB::table('wp_ai_bridge_refresh_intents')->update([
+        DB::table('downstream_oauth_refresh_intents')->update([
             'created_at' => now()->subSeconds(96),
         ]);
         $service->reconcileRevokedRefresh($target, (string) $intent->id, static function () use (&$auditRecorded): void {
             $auditRecorded = true;
         }, static fn (): bool => true);
         self::assertTrue($auditRecorded);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(0, DB::table('target_credentials')->count());
         self::assertSame(TargetConnectionState::Disconnected, $target->refresh()->connection_state);
         self::assertSame(1, $this->refreshCalls);
@@ -2081,8 +2081,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
-        self::assertNotNull(DB::table('wp_ai_bridge_refresh_intents')->value('request_timeout_seconds'));
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertNotNull(DB::table('downstream_oauth_refresh_intents')->value('request_timeout_seconds'));
         $migration = require database_path('migrations/0001_01_01_000001_create_gateway_v3_schema.php');
         try {
             $migration->down();
@@ -2090,9 +2090,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (\RuntimeException $exception) {
             self::assertStringContainsString('Do not roll back the Gateway v3 baseline', $exception->getMessage());
         }
-        self::assertTrue(Schema::hasColumn('wp_ai_bridge_refresh_intents', 'request_timeout_seconds'));
+        self::assertTrue(Schema::hasColumn('downstream_oauth_refresh_intents', 'request_timeout_seconds'));
         self::assertTrue(Schema::hasColumn('operational_settings', 'wp_request_timeout_seconds'));
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, $this->refreshCalls);
     }
 
@@ -2111,7 +2111,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $alpha->refresh()->connection_state);
 
         try {
@@ -2120,11 +2120,11 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_pending', $exception->reason);
         }
-        $intentBefore = (array) DB::table('wp_ai_bridge_refresh_intents')->sole();
+        $intentBefore = (array) DB::table('downstream_oauth_refresh_intents')->sole();
         $failureAt = $alpha->getRawOriginal('last_failure_at');
         $this->failMetadataCheck($alpha);
         $service->testConnection($alpha);
-        self::assertSame($intentBefore, (array) DB::table('wp_ai_bridge_refresh_intents')->sole());
+        self::assertSame($intentBefore, (array) DB::table('downstream_oauth_refresh_intents')->sole());
         self::assertSame($failureAt, $alpha->refresh()->getRawOriginal('last_failure_at'));
         self::assertSame('refresh_ambiguous', $alpha->last_failure_code);
         self::assertSame('refresh_ambiguous', $alpha->last_error_code);
@@ -2138,11 +2138,11 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         // Simulate passage of the configured request timeout, still inside
         // WordPress's fixed 60-second one-shot recovery envelope.
-        DB::table('wp_ai_bridge_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
+        DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
         $this->failRefresh = false;
         self::assertSame('alpha-rotated-access', $service->accessToken($alpha));
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(TargetConnectionState::Connected, $alpha->refresh()->connection_state);
     }
 
@@ -2161,8 +2161,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_rejected', $exception->reason);
         }
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
-        DB::table('wp_ai_bridge_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+        DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
         try {
             $service->accessToken($alpha);
             self::fail('Rejected refresh was automatically replayed.');
@@ -2190,7 +2190,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         for ($attempt = 1; $attempt <= 2; $attempt++) {
             if ($attempt === 2) {
-                DB::table('wp_ai_bridge_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
+                DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
             }
             try {
                 $service->accessToken($alpha);
@@ -2200,7 +2200,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             }
         }
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
 
         $this->failRefresh = false;
         try {
@@ -2220,9 +2220,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->pair($healthy);
         $credential = $this->credential($healthy);
         $original = (array) DB::table('target_credentials')->where('id', $credential->getKey())->first();
-        $metadata = (array) DB::table('wp_ai_bridge_credential_metadata')
+        $metadata = (array) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->first();
-        DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())
+        DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->getKey())
             ->update(['refresh_due_at' => now()->subDay()]);
 
         // Intentionally orphaned connector config: no usable endpoint, and the
@@ -2239,19 +2239,19 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             DB::table('target_credentials')->insert([
                 ...$original, 'id' => $credId, 'target_record_id' => $target->getKey(),
             ]);
-            DB::table('wp_ai_bridge_credential_metadata')->insert([
+            DB::table('downstream_oauth_credential_metadata')->insert([
                 ...$metadata, 'credential_id' => $credId,
                 'refresh_due_at' => now()->subDays(3),
             ]);
         }
-        self::assertSame(221, DB::table('wp_ai_bridge_credential_metadata')->count());
+        self::assertSame(221, DB::table('downstream_oauth_credential_metadata')->count());
         for ($run = 0; $run < 5; $run++) {
             Artisan::call('gateway:wordpress-credentials-maintain', ['--limit' => '50']);
             self::assertSame(0, $this->refreshCalls - ($run === 4 ? 1 : 0),
                 'Unusable earlier credentials must not dispatch a remote refresh.');
         }
         self::assertSame(1, $this->refreshCalls, 'Healthy later Target must get a turn.');
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->value('generation'));
         self::assertNotNull(DB::table('wp_credential_maintenance_progress')->where('id', 1)
             ->value('last_target_id'));
@@ -2263,11 +2263,11 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $beta = $this->target('beta');
         $this->pair($alpha);
         $this->pair($beta);
-        $due = DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())->first();
+        $due = DB::table('downstream_oauth_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())->first();
         self::assertNotNull($due);
         self::assertGreaterThan(time() + 3000, strtotime((string) $due->refresh_expires_at));
         self::assertGreaterThan(time() + 1000, strtotime((string) $due->refresh_due_at));
-        DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())
+        DB::table('downstream_oauth_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())
             ->update(['refresh_due_at' => now()->subMinute()]);
 
         $baseline = DB::transactionLevel();
@@ -2278,11 +2278,11 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('beta-access',
             app(WpAiBridgeTargetConnectionService::class)->accessToken($beta));
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())->value('generation'));
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $this->credential($beta)->getKey())->value('generation'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())->value('generation'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->where('credential_id', $this->credential($beta)->getKey())->value('generation'));
         self::assertGreaterThan(time() + 1000,
-            strtotime((string) DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())->value('refresh_due_at')));
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+            strtotime((string) DB::table('downstream_oauth_credential_metadata')->where('credential_id', $this->credential($alpha)->getKey())->value('refresh_due_at')));
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         foreach ($this->outboundTransactionLevels as $level) {
             self::assertSame($baseline, $level, 'Idle refresh performed remote I/O under a database lock.');
         }
@@ -2314,13 +2314,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertSame('refresh_unavailable', $target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         $after = app(WpAiBridgeTargetVault::class)->openCredential($target, $this->credential($target));
         self::assertSame($before['refresh_token'], $after['refresh_token']);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->value('generation'));
-        $retryAt = strtotime((string) DB::table('wp_ai_bridge_credential_metadata')
+        $retryAt = strtotime((string) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->value('refresh_due_at'));
         self::assertGreaterThan(time(), $retryAt);
         self::assertLessThanOrEqual(time() + 60, $retryAt);
@@ -2337,16 +2337,16 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         // Dependency restored; time advances to the scheduled bounded retry.
         $this->failClientAuthentication = false;
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())
             ->update(['refresh_due_at' => now()->subSecond()]);
         self::assertSame('alpha-rotated-access', $service->routingContextWithRecovery($target)['access_token']);
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->value('generation'));
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertNull($target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_idle_maintenance_http_400_invalid_client_defers_without_revoking_or_recovery_replay(): void
@@ -2354,7 +2354,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $target = $this->target('alpha');
         $this->pair($target);
         $credential = $this->credential($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())
             ->update(['refresh_due_at' => now()->subSecond()]);
         $this->failClientAuthentication = true;
@@ -2369,8 +2369,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertSame('refresh_unavailable', $target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->value('generation'));
         self::assertSame('alpha-access',
             app(WpAiBridgeTargetConnectionService::class)->accessToken($target));
@@ -2378,7 +2378,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $this->refreshCalls);
 
         $this->failClientAuthentication = false;
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())
             ->update(['refresh_due_at' => now()->subSecond()]);
         self::assertSame(0, Artisan::call('gateway:wordpress-credentials-maintain'));
@@ -2401,7 +2401,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
 
-        DB::table('wp_ai_bridge_refresh_intents')->update([
+        DB::table('downstream_oauth_refresh_intents')->update([
             'created_at' => now()->subSeconds(20),
         ]);
         $this->failClientAuthentication = true;
@@ -2412,7 +2412,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
 
@@ -2435,7 +2435,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         Sleep::fake();
         Sleep::whenFakingSleep(static function (): void {
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'created_at' => now()->subSeconds(20),
             ]);
         });
@@ -2450,7 +2450,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('alpha-rotated-access', $response['access_token']);
         self::assertSame(2, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_lost_refresh_successor_expiry_is_anchored_to_first_request(): void
@@ -2467,12 +2467,12 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
         $issuedAt = time() - 20;
-        DB::table('wp_ai_bridge_refresh_intents')->update([
+        DB::table('downstream_oauth_refresh_intents')->update([
             'created_at' => now()->subSeconds(20),
         ]);
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
 
-        $meta = DB::table('wp_ai_bridge_credential_metadata')
+        $meta = DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())->first();
         self::assertNotNull($meta);
         self::assertEqualsWithDelta($issuedAt + 3600,
@@ -2489,7 +2489,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->refreshTokenTtl = 2592000; // WordPress's currently advertised 30-day lifetime.
         $this->pair($target);
 
-        $metadata = DB::table('wp_ai_bridge_credential_metadata')
+        $metadata = DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())->first();
         self::assertNotNull($metadata);
         $refreshDue = strtotime((string) $metadata->refresh_due_at);
@@ -2512,7 +2512,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                 ->routingContextWithRecovery($target)['access_token']);
         self::assertSame(1, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_on_demand_access_refresh_recovers_single_transient_503_without_reauthorization(): void
@@ -2524,7 +2524,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         Sleep::fake();
         Sleep::whenFakingSleep(static function (): void {
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'created_at' => now()->subSeconds(20),
             ]);
         });
@@ -2539,7 +2539,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('alpha-rotated-access', $response['access_token']);
         self::assertSame(2, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertNull($target->last_error_code);
     }
@@ -2565,7 +2565,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             Sleep::fake(false);
         }
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
     }
 
     public function test_on_demand_refresh_never_replays_outside_the_one_shot_window(): void
@@ -2581,7 +2581,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
-        DB::table('wp_ai_bridge_refresh_intents')->update([
+        DB::table('downstream_oauth_refresh_intents')->update([
             'created_at' => now()->subSeconds(50),
         ]);
 
@@ -2599,14 +2599,14 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             Sleep::fake(false);
         }
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
     }
 
     public function test_ambiguous_idle_maintenance_uses_only_one_bounded_recovery_then_fails_closed(): void
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subMinute()]);
         $this->failRefresh = true;
@@ -2615,7 +2615,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Sleep::whenFakingSleep(static function (): void {
             // Simulate waiting inside the single-use WordPress window without
             // introducing a real 12-second pause in the feature suite.
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'created_at' => now()->subSeconds(20),
             ]);
         });
@@ -2627,8 +2627,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         self::assertSame(2, $this->refreshCalls);
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame('refresh_ambiguous', $target->last_error_code);
         // A later cron tick must never replay the same old token a third time.
@@ -2640,14 +2640,14 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subMinute()]);
         $this->failRefreshOnce = true;
 
         Sleep::fake();
         Sleep::whenFakingSleep(static function (): void {
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'created_at' => now()->subSeconds(20),
             ]);
         });
@@ -2661,8 +2661,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(2, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertNull($target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())->value('generation'));
         self::assertSame('alpha-rotated-access',
             app(WpAiBridgeTargetConnectionService::class)->accessToken($target));
@@ -2672,14 +2672,14 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $this->credential($target)->getKey())
+        DB::table('downstream_oauth_credential_metadata')->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subMinute()]);
         $this->failRefreshOnce = true;
         $replacementId = (string) Str::ulid();
 
         Sleep::fake();
         Sleep::whenFakingSleep(static function () use ($replacementId): void {
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'id' => $replacementId, 'created_at' => now()->subSeconds(20),
             ]);
         });
@@ -2691,15 +2691,15 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         self::assertSame(1, $this->refreshCalls);
-        $this->assertDatabaseHas('wp_ai_bridge_refresh_intents', ['id' => $replacementId, 'attempts' => 1]);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+        $this->assertDatabaseHas('downstream_oauth_refresh_intents', ['id' => $replacementId, 'attempts' => 1]);
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
     }
 
     public function test_idle_refresh_terminal_rejection_never_queues_automatic_recovery(): void
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subMinute()]);
         $this->rejectRefresh = true;
@@ -2713,14 +2713,14 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
         self::assertSame(1, $this->refreshCalls);
         self::assertSame('refresh_rejected', $target->refresh()->last_error_code);
-        self::assertSame(2, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
     }
 
     public function test_idle_refresh_abandons_replay_when_settling_would_exceed_recovery_window(): void
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subMinute()]);
         $this->failRefreshOnce = true;
@@ -2728,7 +2728,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Sleep::fake();
         Sleep::whenFakingSleep(static function (): void {
             // Simulate a delayed CLI wakeup; no replay after the short window.
-            DB::table('wp_ai_bridge_refresh_intents')->update([
+            DB::table('downstream_oauth_refresh_intents')->update([
                 'created_at' => now()->subSeconds(60),
             ]);
         });
@@ -2740,7 +2740,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
 
         self::assertSame(1, $this->refreshCalls);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_refresh_intents')->value('attempts'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
     }
 
@@ -2748,7 +2748,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update([
                 'refresh_due_at' => now()->subMinutes(5),
@@ -2759,7 +2759,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(0, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame('refresh_expired', $target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
     }
 
     public function test_encrypted_oauth_flow_expiry_cannot_be_extended_by_editing_database_timestamp(): void
@@ -2772,7 +2772,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         // The encrypted state binds its original expiration. Changing only
         // the database row must not extend the authorization window.
-        DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $target->getKey())
+        DB::table('downstream_oauth_flows')->where('target_record_id', $target->getKey())
             ->update(['expires_at' => now()->addDays(2)]);
         try {
             $service->completeCallback($params['state'], 'alpha-code', 'https://alpha.example.test', null);
@@ -2806,7 +2806,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $this->refreshCalls);
         self::assertSame($ciphertextBeforeRefresh, $this->credential($target)->encrypted_payload);
         self::assertNotSame($originalCiphertext, $ciphertextBeforeRefresh);
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         try {
             $service->disconnect($target);
@@ -2833,7 +2833,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
 
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $alpha->getKey())->first();
+        $intent = DB::table('downstream_oauth_refresh_intents')->where('target_record_id', $alpha->getKey())->first();
         self::assertNotNull($intent);
         $payload = [
             'intent_id' => $intent->id,
@@ -2856,7 +2856,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ->assertSee('Manual WordPress refresh recovery')
             ->assertSee('other non-ChatGPT OAuth clients');
 
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(2, DB::table('target_credentials')->count());
 
         // The remote one-shot recovery window must expire first.
@@ -2867,7 +2867,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         // Purely test a simulated human-confirmed WordPress-side client
         // approval-revision change; this cannot prove a real remote revocation.
-        DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)
+        DB::table('downstream_oauth_refresh_intents')->where('id', $intent->id)
             ->update(['created_at' => now()->subMinutes(3)]);
         $refreshCallsBefore = $this->refreshCalls;
         $this->post('/admin/targets/alpha/reconcile-refresh', $payload)
@@ -2877,7 +2877,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame($refreshCallsBefore, $this->refreshCalls);
         self::assertSame(TargetConnectionState::Disconnected, $alpha->refresh()->connection_state);
         self::assertSame('manual_revocation_attested', $alpha->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(0, DB::table('target_credentials')->where('target_record_id', $alpha->getKey())->count());
         self::assertSame(1, DB::table('target_credentials')->where('target_record_id', $beta->getKey())->count());
         self::assertSame('beta-access', $service->accessToken($beta));
@@ -2905,9 +2905,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
 
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->first();
+        $intent = DB::table('downstream_oauth_refresh_intents')->first();
         self::assertNotNull($intent);
-        DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)
+        DB::table('downstream_oauth_refresh_intents')->where('id', $intent->id)
             ->update(['created_at' => now()->subMinutes(3)]);
 
         $this->actingAs($this->user('owner', 'all'));
@@ -2924,7 +2924,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ...$payload, 'confirm_target_id' => 'alpha', 'intent_id' => (string) Str::ulid(),
         ])->assertSessionHasErrors('target');
 
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame(0, DB::table('activity_events')
             ->where('operation', 'wordpress-refresh-remote-revocation-attested')->count());
@@ -2943,9 +2943,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_ambiguous', $exception->reason);
         }
 
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->first();
+        $intent = DB::table('downstream_oauth_refresh_intents')->first();
         self::assertNotNull($intent);
-        DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)
+        DB::table('downstream_oauth_refresh_intents')->where('id', $intent->id)
             ->update(['created_at' => now()->subMinutes(3)]);
         $credentialId = (string) $this->credential($target)->getKey();
 
@@ -2958,9 +2958,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('Synthetic mandatory audit database failure.', $exception->getMessage());
         }
 
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->where('id', $intent->id)->count());
         self::assertSame(1, DB::table('target_credentials')->where('id', $credentialId)->count());
-        self::assertSame(1, DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credentialId)->count());
+        self::assertSame(1, DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credentialId)->count());
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame('refresh_ambiguous', $target->last_error_code);
     }
@@ -3046,7 +3046,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame('alpha-rotated-access', $service->accessToken($target));
         self::assertSame(2, $this->refreshCalls);
         self::assertSame(1, $this->refreshHandledByBridge);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
     }
 
@@ -3054,13 +3054,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     {
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertSame('refresh_unavailable', $target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame($refreshToken, app(WpAiBridgeTargetVault::class)
             ->openCredential($target, $this->credential($target))['refresh_token']);
-        self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())->value('generation'));
-        $dueAt = strtotime((string) DB::table('wp_ai_bridge_credential_metadata')
+        $dueAt = strtotime((string) DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())->value('refresh_due_at'));
         self::assertGreaterThan(time(), $dueAt);
         self::assertLessThanOrEqual(time() + 60, $dueAt);
@@ -3068,7 +3068,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
     private function makeRefreshDueNow(Target $target): void
     {
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['refresh_due_at' => now()->subSecond()]);
     }
@@ -3223,7 +3223,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         self::assertSame($requestCount + $confirmed, Http::recorded()->count());
         self::assertSame(array_slice(['alpha-refresh'], 0, $confirmed), $this->revocationTokenAttempts);
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame('retryable', $intent->phase);
         self::assertSame($confirmed, (int) $intent->token_confirmed);
         self::assertSame($credentialId, $this->credential($target)->getKey());
@@ -3244,12 +3244,12 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('forbidden', $exception->reason);
         }
         self::assertSame($requestCount + $confirmed, Http::recorded()->count());
-        self::assertSame('retryable', DB::table('wp_ai_bridge_revocation_intents')->value('phase'));
+        self::assertSame('retryable', DB::table('downstream_oauth_revocation_intents')->value('phase'));
         self::assertTrue($service->disconnect($target, (string) $intent->id));
         self::assertSame(['alpha-refresh', 'alpha-access'], $this->revocationTokenAttempts);
         self::assertSame($requestCount + 2, Http::recorded()->count());
         self::assertSame(0, DB::table('target_credentials')->count());
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(TargetConnectionState::Disconnected, $target->refresh()->connection_state);
     }
 
@@ -3265,7 +3265,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('network_failure', $exception->reason);
             self::assertTrue($exception->diagnostics['pre_dispatch']);
         }
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame('retryable', $intent->phase);
         self::assertSame(0, (int) $intent->token_confirmed);
         $this->actingAs($this->user('owner', 'all'))->get('/admin/targets/alpha')
@@ -3291,7 +3291,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('network_failure', $exception->reason);
         }
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame('retryable', $intent->phase);
 
         $owner = $this->user('owner', 'all');
@@ -3300,7 +3300,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         // The recorded metadata and encrypted credential both become expired.
         $this->expire($target);
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['access_expires_at' => now()->subMinute()]);
 
@@ -3311,7 +3311,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ->assertSee('Finish disconnect');
 
         // The same UI refusal also covers tokens expiring within 30 seconds.
-        DB::table('wp_ai_bridge_credential_metadata')
+        DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $this->credential($target)->getKey())
             ->update(['access_expires_at' => now()->addSeconds(25)]);
         $this->get('/admin/targets/alpha')
@@ -3325,7 +3325,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             'current_password' => 'CorrectHorse!234',
         ])->assertSessionHasErrors('target')
             ->assertSessionHas('diagnostic_code', 'cancel_verification_unavailable');
-        self::assertSame('retryable', DB::table('wp_ai_bridge_revocation_intents')->value('phase'));
+        self::assertSame('retryable', DB::table('downstream_oauth_revocation_intents')->value('phase'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame(0, $this->catalogProbeCalls);
     }
@@ -3341,7 +3341,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('network_failure', $exception->reason);
         }
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame('retryable', $intent->phase);
         self::assertSame(1, (int) $intent->token_confirmed);
         $this->revokeFailureMode = null;
@@ -3362,7 +3362,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('network_failure', $exception->reason);
             self::assertFalse($exception->diagnostics['pre_dispatch']);
         }
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame('unknown', $intent->phase);
         $this->revokeFailureMode = null;
         app(WpAiBridgeTargetConnectionService::class)->testConnection($target);
@@ -3405,7 +3405,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         app(WpAiBridgeTargetConnectionService::class)->disconnect($target);
         self::assertTrue($this->concurrentRevokeBlocked);
         self::assertSame(['alpha-refresh', 'alpha-access'], $this->revocationTokenAttempts);
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
     }
 
     public function test_owner_cancel_requires_authenticated_catalog_and_audits_only_verified_success(): void
@@ -3419,7 +3419,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::fail('Expected refusal before remote dispatch.');
         } catch (WpAiBridgeTargetConnectionException) {
         }
-        $id = (string) DB::table('wp_ai_bridge_revocation_intents')->value('id');
+        $id = (string) DB::table('downstream_oauth_revocation_intents')->value('id');
         $this->revokeFailureMode = null;
         $this->allowProtectedCatalogProbe = true;
         $this->rejectProtectedCatalogProbe = true;
@@ -3431,7 +3431,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         $this->actingAs($owner)->post('/admin/targets/alpha/cancel-disconnect', $payload)
             ->assertSessionHasErrors('target')->assertSessionHas('diagnostic_code', 'cancel_verification_failed');
-        self::assertSame('retryable', DB::table('wp_ai_bridge_revocation_intents')->value('phase'));
+        self::assertSame('retryable', DB::table('downstream_oauth_revocation_intents')->value('phase'));
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
         self::assertSame(1, DB::table('target_credentials')->count());
 
@@ -3441,7 +3441,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $this->catalogProbeCalls);
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertNull($target->last_error_code);
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         $this->assertDatabaseHas('activity_events', [
             'target_id' => 'alpha', 'operation' => 'wordpress-disconnect-cancel-verified',
@@ -3478,7 +3478,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('network_failure', $exception->reason);
         }
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->sole();
+        $intent = DB::table('downstream_oauth_revocation_intents')->sole();
         $before = $this->credential($target)->dispatchFingerprint();
         $this->allowProtectedCatalogProbe = true;
         $this->revokeFailureMode = null;
@@ -3499,7 +3499,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->actingAs($admin)->post('/admin/targets/alpha/cancel-disconnect', $payload)
             ->assertSessionHasErrors('target')->assertSessionHas('diagnostic_code', 'forbidden');
         self::assertSame(1, $this->catalogProbeCalls);
-        $this->assertDatabaseHas('wp_ai_bridge_revocation_intents', [
+        $this->assertDatabaseHas('downstream_oauth_revocation_intents', [
             'id' => $intent->id, 'phase' => 'retryable', 'token_confirmed' => 0,
         ]);
         self::assertSame(TargetConnectionState::Error, $target->refresh()->connection_state);
@@ -3512,7 +3512,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->actingAs($this->user('owner', 'all'))->post('/admin/targets/alpha/cancel-disconnect', $payload)
             ->assertAdminRedirect('/admin/targets/alpha')->assertSessionHas('status');
         self::assertSame(2, $this->catalogProbeCalls);
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertSame($before, $this->credential($target)->dispatchFingerprint());
         self::assertSame(['alpha-refresh'], $this->revocationTokenAttempts);
@@ -3531,7 +3531,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             } catch (WpAiBridgeTargetConnectionException) {
             }
         }
-        $alphaId = (string) DB::table('wp_ai_bridge_revocation_intents')
+        $alphaId = (string) DB::table('downstream_oauth_revocation_intents')
             ->where('target_record_id', $alpha->getKey())->value('id');
         $payload = [
             'intent_id' => $alphaId,
@@ -3553,7 +3553,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             [...$payload, 'intent_id' => (string) Str::ulid()])->assertSessionHasErrors('target');
         $this->post('/admin/targets/beta/finish-disconnect', ['intent_id' => $alphaId])
             ->assertSessionHasErrors('target');
-        self::assertSame(2, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(2, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(2, DB::table('target_credentials')->count());
         self::assertSame(['alpha-refresh', 'beta-refresh'], $this->revocationTokenAttempts);
     }
@@ -3563,11 +3563,11 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $target = $this->target('alpha');
         $this->pair($target);
         $id = (string) Str::ulid();
-        DB::table('wp_ai_bridge_revocation_intents')->insert([
+        DB::table('downstream_oauth_revocation_intents')->insert([
             'id' => $id, 'target_record_id' => $target->getKey(),
             'kind' => 'disconnect', 'created_at' => now()->subHour(), 'updated_at' => now()->subHour(),
         ]);
-        self::assertSame('legacy_unknown', DB::table('wp_ai_bridge_revocation_intents')->value('phase'));
+        self::assertSame('legacy_unknown', DB::table('downstream_oauth_revocation_intents')->value('phase'));
         try {
             app(WpAiBridgeTargetConnectionService::class)->disconnect($target, $id);
             self::fail('Legacy intent was replayed.');
@@ -3589,7 +3589,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             app(WpAiBridgeTargetConnectionService::class)->disconnect($target);
         } catch (WpAiBridgeTargetConnectionException) {
         }
-        $id = (string) DB::table('wp_ai_bridge_revocation_intents')->value('id');
+        $id = (string) DB::table('downstream_oauth_revocation_intents')->value('id');
         $payload = [
             'intent_id' => $id,
             'confirm_target_id' => 'alpha',
@@ -3602,7 +3602,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ->assertSessionHasErrors('target')->assertSessionHas('diagnostic_code', 'refresh_settling');
         self::assertSame(1, DB::table('target_credentials')->count());
 
-        DB::table('wp_ai_bridge_revocation_intents')->where('id', $id)
+        DB::table('downstream_oauth_revocation_intents')->where('id', $id)
             ->update(['updated_at' => now()->subMinutes(3)]);
         try {
             app(WpAiBridgeTargetConnectionService::class)->reconcileRevokedDisconnect(
@@ -3616,7 +3616,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('Audit storage unavailable', $exception->getMessage());
         }
         self::assertSame(1, DB::table('target_credentials')->count());
-        self::assertSame(1, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_revocation_intents')->count());
         $this->post('/admin/targets/alpha/reconcile-disconnect', $payload)
             ->assertAdminRedirect('/admin/targets/alpha')->assertSessionHas('status');
         $this->assertDatabaseHas('activity_events', [
@@ -3646,7 +3646,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         if ($operation === 'refresh') {
             $this->expire($target);
             $this->failRefreshOnce = true;
-            $table = 'wp_ai_bridge_refresh_intents';
+            $table = 'downstream_oauth_refresh_intents';
             try {
                 $service->accessToken($target);
                 self::fail('Expected ambiguous refresh.');
@@ -3656,7 +3656,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             DB::table($table)->update(['created_at' => now()->subMinutes(3)]);
         } else {
             $this->failRevocation = true;
-            $table = 'wp_ai_bridge_revocation_intents';
+            $table = 'downstream_oauth_revocation_intents';
             try {
                 $service->disconnect($target);
                 self::fail('Expected unresolved revocation.');
@@ -3706,7 +3706,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     {
         $target = $this->target('alpha');
         $this->pair($target);
-        DB::table('wp_ai_bridge_revocation_intents')->insert([
+        DB::table('downstream_oauth_revocation_intents')->insert([
             'id' => (string) Str::ulid(), 'target_record_id' => $target->getKey(),
             'kind' => 'disconnect', 'created_at' => now(), 'updated_at' => now(),
         ]);
@@ -3717,7 +3717,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (\RuntimeException $exception) {
             self::assertStringContainsString('Do not roll back the Gateway v3 baseline', $exception->getMessage());
         }
-        self::assertTrue(Schema::hasColumn('wp_ai_bridge_revocation_intents', 'phase'));
+        self::assertTrue(Schema::hasColumn('downstream_oauth_revocation_intents', 'phase'));
     }
 
     public function test_db_audit_failure_after_all_remote_acks_preserves_confirmed_intent_without_revoke_replay(): void
@@ -3731,7 +3731,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ->post('/admin/targets/alpha/disconnect')
             ->assertAdminRedirect('/admin/targets/alpha')
             ->assertSessionHas('diagnostic_code', 'operation_unconfirmed');
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame('confirmed', $intent->phase);
         self::assertSame(2, (int) $intent->token_confirmed);
         self::assertSame(1, DB::table('target_credentials')->count());
@@ -3760,7 +3760,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ->post('/admin/targets/alpha/disconnect')
             ->assertAdminRedirect('/admin/targets/alpha')
             ->assertSessionHas('diagnostic_code', 'operation_unconfirmed');
-        self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+        self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
         self::assertSame(1, DB::table('target_credentials')->count());
         self::assertSame(TargetConnectionState::Connected, $target->refresh()->connection_state);
         self::assertSame([], $this->revocationTokenAttempts);
@@ -3830,7 +3830,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                     self::assertNull($target->fresh()->last_tested_at);
                     self::assertNull($target->fresh()->last_error_code);
                     self::assertSame(TargetConnectionState::Disconnected, $target->fresh()->connection_state);
-                    self::assertFalse(DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $target->getKey())->exists());
+                    self::assertFalse(DB::table('downstream_oauth_flows')->where('target_record_id', $target->getKey())->exists());
                 }
                 if ($scenario === 'disabled') {
                     self::assertTrue($admin->setEnabled($first, $first->fresh()->lifecycle_revision, true));
@@ -3901,10 +3901,10 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         parse_str((string) parse_url($url, PHP_URL_QUERY), $args);
         $bindings = app(TargetTransportBinding::class);
         $target->refresh();
-        $flowId = DB::table('wp_ai_bridge_oauth_flows')->value('id');
+        $flowId = DB::table('downstream_oauth_flows')->value('id');
         self::assertTrue($bindings->change($target, $bindings->revision($target), $relay->relay_id));
         $this->get($handoff)->assertOk();
-        self::assertSame($flowId, DB::table('wp_ai_bridge_oauth_flows')->value('id'));
+        self::assertSame($flowId, DB::table('downstream_oauth_flows')->value('id'));
         self::assertSame(TargetConnectionState::Pending, $target->fresh()->connection_state);
         $service->completeCallback($args['state'], 'code', 'https://alpha.example.test', null);
         self::assertSame('alpha-access', $service->accessToken($target->fresh()));
@@ -3919,7 +3919,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $service = app(WpAiBridgeTargetConnectionService::class);
         $url = $service->begin($target->fresh());
         parse_str((string) parse_url($url, PHP_URL_QUERY), $args);
-        $flowId = DB::table('wp_ai_bridge_oauth_flows')->value('id');
+        $flowId = DB::table('downstream_oauth_flows')->value('id');
         self::assertTrue(app(ConnectionRelayAdministration::class)->setEnabled($relay->fresh(), 1, false));
         try {
             $service->completeCallback($args['state'], 'code', 'https://alpha.example.test', null);
@@ -3927,8 +3927,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('network_failure', $exception->reason);
         }
-        self::assertSame($flowId, DB::table('wp_ai_bridge_oauth_flows')->value('id'));
-        self::assertNull(DB::table('wp_ai_bridge_oauth_flows')->value('consumed_at'));
+        self::assertSame($flowId, DB::table('downstream_oauth_flows')->value('id'));
+        self::assertNull(DB::table('downstream_oauth_flows')->value('consumed_at'));
         self::assertSame(TargetConnectionState::Pending, $target->fresh()->connection_state);
         $target->refresh();
         self::assertTrue($bindings->change($target, $bindings->revision($target), null));
@@ -3972,16 +3972,16 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                     self::assertTrue($exception->preDispatch);
                 }
                 self::assertSame($credentialId, $this->credential($target)->getKey());
-                self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credentialId)->value('generation'));
+                self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credentialId)->value('generation'));
                 self::assertSame('refresh-rotated-access', $service->accessToken($target->fresh()));
             } else {
                 self::assertTrue($service->disconnect($target));
                 $this->assertDatabaseMissing('target_credentials', ['target_record_id' => $target->getKey()]);
                 self::assertSame(TargetConnectionState::Disconnected, $target->fresh()->connection_state);
             }
-            $this->assertDatabaseMissing('wp_ai_bridge_refresh_intents', ['target_record_id' => $target->getKey()]);
-            $this->assertDatabaseMissing('wp_ai_bridge_revocation_intents', ['target_record_id' => $target->getKey()]);
-            $this->assertDatabaseMissing('wp_ai_bridge_oauth_flows', ['target_record_id' => $target->getKey()]);
+            $this->assertDatabaseMissing('downstream_oauth_refresh_intents', ['target_record_id' => $target->getKey()]);
+            $this->assertDatabaseMissing('downstream_oauth_revocation_intents', ['target_record_id' => $target->getKey()]);
+            $this->assertDatabaseMissing('downstream_oauth_flows', ['target_record_id' => $target->getKey()]);
         }
         self::assertCount(2, $this->revocationTokenAttempts);
     }
@@ -4002,16 +4002,16 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         } catch (WpAiBridgeTargetConnectionException $exception) {
             self::assertSame('network_failure', $exception->reason);
         }
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->first();
+        $intent = DB::table('downstream_oauth_revocation_intents')->first();
         self::assertSame(1, (int) $intent->token_confirmed);
         $target->refresh();
         $count = Http::recorded()->count();
         self::assertTrue($bindings->change($target, $bindings->revision($target), null));
         self::assertSame($count, Http::recorded()->count());
-        $this->assertDatabaseHas('wp_ai_bridge_revocation_intents', ['id' => $intent->id, 'token_confirmed' => 1]);
+        $this->assertDatabaseHas('downstream_oauth_revocation_intents', ['id' => $intent->id, 'token_confirmed' => 1]);
         $this->revokeFailureMode = null;
         self::assertTrue($service->disconnect($target->fresh(), (string) $intent->id));
-        $this->assertDatabaseMissing('wp_ai_bridge_revocation_intents', ['id' => $intent->id]);
+        $this->assertDatabaseMissing('downstream_oauth_revocation_intents', ['id' => $intent->id]);
         $this->assertDatabaseMissing('target_credentials', ['target_record_id' => $target->getKey()]);
     }
 
@@ -4041,7 +4041,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame($credentialId, $this->credential($target)->getKey());
         self::assertNull($target->fresh()->relay_record_id);
         self::assertSame(0, $target->fresh()->transport_revision);
-        $this->assertDatabaseHas('wp_ai_bridge_refresh_intents', ['credential_id' => $credentialId]);
+        $this->assertDatabaseHas('downstream_oauth_refresh_intents', ['credential_id' => $credentialId]);
         self::assertSame([], $this->revocationTokenAttempts);
     }
 
@@ -4088,9 +4088,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     private function seedPendingRefresh(Target $target, int $ageSeconds = 0, int $attempts = 1): void
     {
         $credential = $this->credential($target);
-        $generation = DB::table('wp_ai_bridge_credential_metadata')
+        $generation = DB::table('downstream_oauth_credential_metadata')
             ->where('credential_id', $credential->getKey())->value('generation');
-        DB::table('wp_ai_bridge_refresh_intents')->insert([
+        DB::table('downstream_oauth_refresh_intents')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $target->getKey(),
             'credential_id' => $credential->getKey(),
@@ -4298,7 +4298,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             if ($this->tryConcurrentRevoke) {
                 $this->tryConcurrentRevoke = false;
                 $target = Target::query()->where('target_id', explode('.', $host)[0])->firstOrFail();
-                $intentId = (string) DB::table('wp_ai_bridge_revocation_intents')
+                $intentId = (string) DB::table('downstream_oauth_revocation_intents')
                     ->where('target_record_id', $target->getKey())->value('id');
                 try {
                     app(WpAiBridgeTargetConnectionService::class)->disconnect($target, $intentId);

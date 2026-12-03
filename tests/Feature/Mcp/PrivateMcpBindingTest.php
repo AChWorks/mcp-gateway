@@ -9,11 +9,14 @@ use App\Application\Targets\SshTargetRegistration;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpService;
+use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
+use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
 use App\Models\User;
 use App\Support\OperationDiagnostics;
@@ -90,6 +93,30 @@ final class PrivateMcpBindingTest extends TestCase
         $result = app(GenericMcpOperations::class)->catalog($owner, $child->target_id);
         self::assertSame('not_executed', $result['outcome']);
         self::assertSame('private_mcp_binding_changed', $result['error']);
+    }
+
+    public function test_private_parent_eligibility_requires_target_owned_ssh_credential(): void
+    {
+        $owner = $this->owner();
+        $other = app(UserAccessManager::class)->create([
+            'name' => 'Other fixture user', 'email' => 'other@example.test', 'password' => 'FixturePassword!234',
+            'role' => 'viewer', 'target_scope_mode' => 'all', 'access_enabled' => true,
+        ], []);
+        $parent = $this->parent();
+        $credential = $parent->credentials()->targetOwned()->sole();
+        TargetCredential::query()->create([
+            'target_record_id' => $parent->id, 'connector_type' => 'ssh_direct',
+            'purpose' => SshTargetVault::PURPOSE, 'owner_user_id' => $other->id,
+            'encrypted_payload' => 'synthetic-personal-material',
+        ]);
+        $binding = app(PrivateMcpBinding::class);
+        self::assertTrue($binding->eligibleTargets($owner)->contains($parent));
+        self::assertTrue($binding->eligibleTargets($other)->isEmpty());
+        self::assertSame($credential->id, DB::transaction(fn () => $binding->enroll($owner, $parent->target_id))->credential->id);
+        $credential->delete();
+        self::assertFalse($binding->eligibleTargets($owner)->contains($parent));
+        $this->expectException(OutboundMcpFailure::class);
+        DB::transaction(fn () => $binding->enroll($owner, $parent->target_id));
     }
 
     public function test_paused_disconnected_and_deleted_parent_never_admit_an_operation(): void

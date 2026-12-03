@@ -172,7 +172,7 @@ final class IntegratedSafeguardsTest extends TestCase
             'purpose' => 'wordpress_oauth',
             'encrypted_payload' => $encrypted,
         ]);
-        DB::table('wp_ai_bridge_credential_metadata')->insert([
+        DB::table('downstream_oauth_credential_metadata')->insert([
             'credential_id' => $credential->getKey(),
             'client_id' => $clientId,
             'resource_url' => $resource,

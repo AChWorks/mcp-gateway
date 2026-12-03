@@ -190,7 +190,7 @@ final readonly class WpAiBridgeTargetReconfiguration
 
     private function credential(Target $target, bool $lock = false): ?TargetCredential
     {
-        $query = TargetCredential::query()->where('target_record_id', $target->getKey())
+        $query = TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', 'wp_ai_bridge')->where('purpose', WpAiBridgeTargetVault::PURPOSE);
 
         return ($lock ? $query->lockForUpdate() : $query)->first();
@@ -199,9 +199,9 @@ final readonly class WpAiBridgeTargetReconfiguration
     private function hasPendingOauth(Target $target): bool
     {
         foreach ([
-            'wp_ai_bridge_oauth_flows', 'wp_ai_bridge_refresh_intents', 'wp_ai_bridge_revocation_intents',
+            'downstream_oauth_flows', 'downstream_oauth_refresh_intents', 'downstream_oauth_revocation_intents',
         ] as $table) {
-            if (DB::table($table)->where('target_record_id', $target->getKey())->exists()) {
+            if (DB::table($table)->where('target_record_id', $target->getKey())->whereNull('owner_user_id')->where('owner_slot', 0)->exists()) {
                 return true;
             }
         }

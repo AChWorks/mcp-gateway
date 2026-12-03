@@ -51,7 +51,7 @@ final class AdminDashboardOverviewTest extends TestCase
         $this->revocationIntent($failure);
         $this->refreshIntent($blocked);
         // Ordinary pending OAuth enrollment is not a recovery blocker.
-        DB::table('wp_ai_bridge_oauth_flows')->insert([
+        DB::table('downstream_oauth_flows')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $pending->getKey(),
             'state_hash' => hash('sha256', 'synthetic-pending-state'),
@@ -442,7 +442,7 @@ final class AdminDashboardOverviewTest extends TestCase
             'target_record_id' => $target->getKey(), 'connector_type' => 'wp_ai_bridge',
             'purpose' => 'wordpress_oauth', 'encrypted_payload' => 'opaque-test-only',
         ]);
-        DB::table('wp_ai_bridge_refresh_intents')->insert([
+        DB::table('downstream_oauth_refresh_intents')->insert([
             'id' => (string) Str::ulid(), 'target_record_id' => $target->getKey(),
             'credential_id' => $credential->getKey(), 'generation' => 1, 'attempts' => 1,
             'created_at' => now(), 'updated_at' => now(),
@@ -451,7 +451,7 @@ final class AdminDashboardOverviewTest extends TestCase
 
     private function revocationIntent(Target $target): void
     {
-        DB::table('wp_ai_bridge_revocation_intents')->insert([
+        DB::table('downstream_oauth_revocation_intents')->insert([
             'id' => (string) Str::ulid(), 'target_record_id' => $target->getKey(),
             'kind' => 'disconnect', 'phase' => 'unknown', 'created_at' => now(), 'updated_at' => now(),
         ]);

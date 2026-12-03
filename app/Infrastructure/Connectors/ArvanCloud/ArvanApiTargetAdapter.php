@@ -237,7 +237,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             // lock used for conditional probe settlement, never across I/O.
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             $this->assertControlAuthority($authorize);
-            TargetCredential::query()->where('target_record_id', $locked->getKey())
+            TargetCredential::query()->targetOwned()->where('target_record_id', $locked->getKey())
                 ->where('connector_type', $this->type())
                 ->where('purpose', ArvanApiTargetVault::PURPOSE)->delete();
             TargetCheckEvidence::invalidateLocked($locked, TargetCheckEvidence::ARVAN_AUTH);
@@ -509,7 +509,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
 
     private function credential(Target $target): ?TargetCredential
     {
-        return TargetCredential::query()->where('target_record_id', $target->getKey())
+        return TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', $this->type())
             ->where('purpose', ArvanApiTargetVault::PURPOSE)->first();
     }

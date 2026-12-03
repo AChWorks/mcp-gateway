@@ -56,7 +56,7 @@ final class SshTargetAdminPresenter implements TargetConnectorAdminPresenter
             'sshFingerprint' => $config instanceof SshTargetConfig
                 ? SshHostKeyPin::fromLine($config->pinned_host_key)->fingerprint()
                 : null,
-            'sshHasCredential' => TargetCredential::query()
+            'sshHasCredential' => TargetCredential::query()->targetOwned()
                 ->where('target_record_id', $id)->where('connector_type', 'ssh_direct')
                 ->where('purpose', SshTargetVault::PURPOSE)->exists(),
         ];

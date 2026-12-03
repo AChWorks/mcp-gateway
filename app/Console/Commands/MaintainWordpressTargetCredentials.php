@@ -2,12 +2,13 @@
 
 namespace App\Console\Commands;
 
-use App\Application\Targets\WpAiBridgeRefreshIdentity;
 use App\Application\Targets\WpAiBridgeTargetConnectionException;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
+use App\Infrastructure\OAuth\DownstreamOAuthRefreshIdentity;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -37,18 +38,20 @@ final class MaintainWordpressTargetCredentials extends Command
             throw new \RuntimeException('WordPress credential maintenance migration is missing.');
         }
         $query = static function (?object $after) use ($option) {
-            return DB::table('wp_ai_bridge_credential_metadata as metadata')
+            return DB::table('downstream_oauth_credential_metadata as metadata')
                 ->join('target_credentials as credentials', 'metadata.credential_id', '=', 'credentials.id')
                 ->join('targets', 'credentials.target_record_id', '=', 'targets.id')
                 ->where('targets.connector_type', 'wp_ai_bridge')
                 ->where('targets.connection_state', TargetConnectionState::Connected->value)
+                ->whereNull('credentials.owner_user_id')->where('credentials.owner_slot', 0)
                 ->where('credentials.connector_type', 'wp_ai_bridge')
                 ->where('credentials.purpose', WpAiBridgeTargetVault::PURPOSE)
                 ->whereNotNull('metadata.refresh_due_at')
                 ->where('metadata.refresh_due_at', '<=', now())
                 ->whereNotExists(static function ($q): void {
-                    $q->selectRaw('1')->from('wp_ai_bridge_refresh_intents as intents')
-                        ->whereColumn('intents.target_record_id', 'targets.id');
+                    $q->selectRaw('1')->from('downstream_oauth_refresh_intents as intents')
+                        ->whereColumn('intents.target_record_id', 'targets.id')
+                        ->whereNull('intents.owner_user_id')->where('intents.owner_slot', 0);
                 })
                 ->when($after !== null && $after->last_due_at !== null && $after->last_target_id !== null,
                     static fn ($q) => $q->where(static function ($position) use ($after): void {
@@ -72,7 +75,7 @@ final class MaintainWordpressTargetCredentials extends Command
         $success = 0;
         $failures = 0;
         $recovered = 0;
-        /** @var list<array{identity:WpAiBridgeRefreshIdentity,target_id:string}> $recoveries */
+        /** @var list<array{identity:DownstreamOAuthRefreshIdentity,target_id:string}> $recoveries */
         $recoveries = [];
         $last = null;
         foreach ($due as $selected) {
@@ -135,7 +138,7 @@ final class MaintainWordpressTargetCredentials extends Command
      * invocation. No workers, retrying stale/terminal refresh, or replay
      * past the single-use WordPress recovery window.
      *
-     * @param  list<array{identity:WpAiBridgeRefreshIdentity,target_id:string}>  $pending
+     * @param  list<array{identity:DownstreamOAuthRefreshIdentity,target_id:string}>  $pending
      */
     private function recoverPending(
         array &$pending,
@@ -148,7 +151,7 @@ final class MaintainWordpressTargetCredentials extends Command
         while ($pending !== []) {
             $current = $pending[0];
             $identity = $current['identity'];
-            $intent = DB::table('wp_ai_bridge_refresh_intents')
+            $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $identity->targetId)->first();
             // Scheduling is only an optimization. The service rechecks this
             // exact identity under lock and never creates new refresh work.

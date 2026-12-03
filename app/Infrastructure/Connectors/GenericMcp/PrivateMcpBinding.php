@@ -38,7 +38,7 @@ final readonly class PrivateMcpBinding
 
         return $this->access->scopeTargets($query, $actor, GatewayPermission::TargetsConfigure)
             ->whereHas('sshConfig')
-            ->whereHas('credentials', static fn ($query) => $query->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE))
+            ->whereHas('credentials', static fn ($query) => $query->targetOwned()->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE))
             ->orderBy('display_name')->orderBy('target_id')->get();
     }
 
@@ -94,7 +94,7 @@ final readonly class PrivateMcpBinding
     private function resolve(Target $target): PrivateMcpParent
     {
         $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->first();
-        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())
+        $credential = TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE)->first();
         if (! $config instanceof SshTargetConfig || ! $credential instanceof TargetCredential) {
             $this->reject('private_mcp_binding_unavailable');

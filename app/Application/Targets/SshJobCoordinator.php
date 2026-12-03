@@ -99,7 +99,7 @@ final readonly class SshJobCoordinator
         }
         $original = $this->originalIdentity($target);
         $binding = $original['target_binding_hash'];
-        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())
+        $credential = TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE)->first();
         if (! $credential instanceof TargetCredential) {
             throw new SshTargetConnectionException('credential_unavailable');

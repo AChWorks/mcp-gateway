@@ -276,7 +276,7 @@ final readonly class SshTargetReconfiguration
 
     private function credential(Target $target, bool $lock = false): ?TargetCredential
     {
-        $query = TargetCredential::query()
+        $query = TargetCredential::query()->targetOwned()
             ->where('target_record_id', $target->getKey())
             ->where('connector_type', 'ssh_direct')
             ->where('purpose', SshTargetVault::PURPOSE);

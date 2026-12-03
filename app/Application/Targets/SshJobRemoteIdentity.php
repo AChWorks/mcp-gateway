@@ -37,7 +37,7 @@ final readonly class SshJobRemoteIdentity
             throw new SshTargetConnectionException('target_unavailable');
         }
         $config = SshTargetConfig::query()->where('target_record_id', $fresh->getKey())->first();
-        $credential = TargetCredential::query()->where('target_record_id', $fresh->getKey())
+        $credential = TargetCredential::query()->targetOwned()->where('target_record_id', $fresh->getKey())
             ->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE)->first();
         if (! $config instanceof SshTargetConfig || ! $credential instanceof TargetCredential) {
             throw new SshTargetConnectionException('credential_unavailable');

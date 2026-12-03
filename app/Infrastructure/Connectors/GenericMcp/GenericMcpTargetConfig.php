@@ -73,7 +73,7 @@ final class GenericMcpTargetConfig extends Model
 
     public static function credential(Target $target): ?TargetCredential
     {
-        return TargetCredential::query()->where('target_record_id', $target->getKey())
+        return TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', self::TYPE)->where('purpose', self::PURPOSE)->first();
     }
 }

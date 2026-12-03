@@ -22,7 +22,7 @@ return new class extends Migration
         DB::table('target_credentials')->where('connector_type', 'wp_ai_bridge')
             ->where('authority_revision', 0)
             ->whereExists(static function ($query): void {
-                $query->selectRaw('1')->from('wp_ai_bridge_revocation_intents')
+                $query->selectRaw('1')->from((Schema::hasTable('downstream_oauth_revocation_intents') ? 'downstream_oauth_revocation_intents' : 'wp_ai_bridge_revocation_intents'))
                     ->whereColumn('target_record_id', 'target_credentials.target_record_id')
                     ->where('kind', 'disconnect');
             })->update(['authority_revision' => 1]);

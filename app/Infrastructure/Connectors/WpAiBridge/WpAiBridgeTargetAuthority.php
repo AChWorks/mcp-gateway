@@ -4,7 +4,7 @@ namespace App\Infrastructure\Connectors\WpAiBridge;
 
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
-use Illuminate\Support\Facades\DB;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 
 /** OAuth consent/client binding survives legitimate access/refresh rotation. */
 final class WpAiBridgeTargetAuthority
@@ -19,10 +19,11 @@ final class WpAiBridgeTargetAuthority
         }
         $ids = array_map(static fn (Target $target): string => (string) $target->getKey(), $targets);
         $configs = WpAiBridgeTargetConfig::query()->whereIn('target_record_id', $ids)->get()->keyBy('target_record_id');
-        $credentials = TargetCredential::query()->whereIn('target_record_id', $ids)
+        $credentials = TargetCredential::query()->targetOwned()->whereIn('target_record_id', $ids)
             ->whereNotExists(static function ($query): void {
-                $query->selectRaw('1')->from('wp_ai_bridge_revocation_intents')
-                    ->whereColumn('wp_ai_bridge_revocation_intents.target_record_id', 'target_credentials.target_record_id');
+                $query->selectRaw('1')->from('downstream_oauth_revocation_intents')
+                    ->whereColumn('downstream_oauth_revocation_intents.target_record_id', 'target_credentials.target_record_id')
+                    ->whereNull('downstream_oauth_revocation_intents.owner_user_id')->where('downstream_oauth_revocation_intents.owner_slot', 0);
             })
             ->where('connector_type', 'wp_ai_bridge')->where('purpose', WpAiBridgeTargetVault::PURPOSE)
             ->get(['id', 'target_record_id', 'purpose', 'authority_revision'])
@@ -30,7 +31,7 @@ final class WpAiBridgeTargetAuthority
         $credentialIds = $credentials->pluck('id')->all();
         $metadata = collect();
         foreach (array_chunk($credentialIds, 250) as $page) {
-            foreach (DB::table('wp_ai_bridge_credential_metadata')->whereIn('credential_id', $page)->get() as $row) {
+            foreach (DownstreamOAuthStore::metadata()->whereIn('credential_id', $page)->get() as $row) {
                 $metadata->put($row->credential_id, $row);
             }
         }

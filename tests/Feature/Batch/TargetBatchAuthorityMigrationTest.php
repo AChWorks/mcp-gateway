@@ -49,7 +49,7 @@ final class TargetBatchAuthorityMigrationTest extends TestCase
             if ($target->is($pending)) {
                 // A legacy disconnect intent is an independent negative
                 // authority witness, even if its saved health is Connected.
-                DB::table('wp_ai_bridge_revocation_intents')->insert([
+                DB::table('downstream_oauth_revocation_intents')->insert([
                     'id' => (string) Str::ulid(), 'target_record_id' => $target->getKey(),
                     'kind' => 'disconnect', 'created_at' => now(), 'updated_at' => now(),
                 ]);
@@ -80,7 +80,7 @@ final class TargetBatchAuthorityMigrationTest extends TestCase
             }
         }
         $credentials = DB::table('target_credentials')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all();
-        $intents = DB::table('wp_ai_bridge_revocation_intents')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all();
+        $intents = DB::table('downstream_oauth_revocation_intents')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all();
         $parents = DB::table('target_batches')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all();
         $migration = require database_path('migrations/0001_01_01_000007_bind_queued_batches_to_credential_authority.php');
         for ($run = 0; $run < 2; $run++) {
@@ -89,7 +89,7 @@ final class TargetBatchAuthorityMigrationTest extends TestCase
                 self::assertSame($row, (array) DB::table('target_batch_items')->where('id', $id)->sole());
             }
             self::assertSame($credentials, DB::table('target_credentials')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all());
-            self::assertSame($intents, DB::table('wp_ai_bridge_revocation_intents')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all());
+            self::assertSame($intents, DB::table('downstream_oauth_revocation_intents')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all());
             self::assertSame($parents, DB::table('target_batches')->orderBy('id')->get()->map(fn ($row) => (array) $row)->all());
         }
     }
@@ -151,7 +151,7 @@ final class TargetBatchAuthorityMigrationTest extends TestCase
             'purpose' => 'wordpress_oauth', 'encrypted_payload' => Crypt::encryptString('fixture-material'),
         ]);
         $client = 'https://gateway.example.test/oauth/client.json';
-        DB::table('wp_ai_bridge_credential_metadata')->insert([
+        DB::table('downstream_oauth_credential_metadata')->insert([
             'credential_id' => $credential->getKey(), 'client_id' => $client,
             'resource_url' => $resource, 'binding_hash' => hash('sha256', $target->getKey()."\0".$target->target_id."\0".$client."\0".$resource),
             'generation' => 7,
@@ -170,7 +170,7 @@ final class TargetBatchAuthorityMigrationTest extends TestCase
                 (string) $credential->getKey(), $credential->purpose, hash('sha256', $credential->encrypted_payload)];
         } else {
             $config = DB::table('wp_ai_bridge_target_configs')->where('target_record_id', $target->getKey())->sole();
-            $metadata = DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->sole();
+            $metadata = DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->getKey())->sole();
             $parts = [...$parts, $config->base_url, $config->mcp_resource_url, $config->oauth_issuer_url, $config->oauth_token_url,
                 (string) $credential->getKey(), $credential->purpose, $metadata->client_id, $metadata->resource_url, $metadata->binding_hash];
         }

@@ -606,7 +606,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
                         $target, $material['client_id'], $material['resource_url'], 'alpha-access-'.$generation,
                         'alpha-refresh-'.$generation, $material['access_expires_at'], $material['scopes'],
                     )])->save();
-                    DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->increment('generation');
+                    DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->getKey())->increment('generation');
                     $fresh = $target->fresh();
                     self::assertTrue($bindings->change($fresh, $bindings->revision($fresh), $generation % 2 === 0 ? null : 'observation-route'));
                 }
@@ -964,6 +964,30 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         self::assertFalse($blocked['ok']);
         self::assertSame('forbidden', $blocked['error']['code']);
         self::assertSame(['plugin/new-ability'], $executed);
+    }
+
+    public function test_file_tool_availability_requires_target_owned_wordpress_credential(): void
+    {
+        config()->set('bridge.file_input.enabled', true);
+        $owner = $this->user('owner');
+        $other = $this->user('viewer');
+        $target = $this->pair('ownership-fixture');
+        $availability = app(ChatGptFileToolAvailability::class);
+        $credential = $target->credentials()->targetOwned()->sole();
+        TargetCredential::query()->create([
+            'target_record_id' => $target->id, 'connector_type' => 'wp_ai_bridge',
+            'purpose' => WpAiBridgeTargetVault::PURPOSE, 'owner_user_id' => $other->id,
+            'encrypted_payload' => 'synthetic-personal-material',
+        ]);
+        self::assertTrue($availability->modes($owner, 'chatgpt')['wordpress']);
+        self::assertFalse($availability->modes($other, 'chatgpt')['wordpress']);
+        $credential->delete();
+        self::assertFalse($availability->modes($owner, 'chatgpt')['wordpress']);
+        TargetCredential::query()->create([
+            'target_record_id' => $target->id, 'connector_type' => 'wp_ai_bridge',
+            'purpose' => 'unrelated-fixture', 'encrypted_payload' => 'synthetic-other-purpose',
+        ]);
+        self::assertFalse($availability->modes($owner, 'chatgpt')['wordpress']);
     }
 
     public function test_public_gateway_tool_manifest_contains_wp_and_ssh_without_unsupported_connectors(): void

@@ -20,12 +20,12 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use App\Models\User;
 use App\Support\OperationDiagnostics;
 use Closure;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 /** WordPress-specific work stays behind the common Target lifecycle boundary. */
@@ -156,9 +156,9 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
 
     public function ownsOAuthState(string $stateHash): bool
     {
-        return DB::table('wp_ai_bridge_oauth_flows')
-            ->join('targets', 'targets.id', '=', 'wp_ai_bridge_oauth_flows.target_record_id')
-            ->where('wp_ai_bridge_oauth_flows.state_hash', $stateHash)
+        return DownstreamOAuthStore::targetFlows()
+            ->join('targets', 'targets.id', '=', 'downstream_oauth_flows.target_record_id')
+            ->where('downstream_oauth_flows.state_hash', $stateHash)
             ->where('targets.connector_type', $this->type())
             ->exists();
     }
@@ -223,9 +223,9 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
     {
         $id = $target->getKey();
 
-        return DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $id)->exists()
-            || DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $id)->exists()
-            || DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $id)->exists();
+        return DownstreamOAuthStore::targetFlows()->where('target_record_id', $id)->exists()
+            || DownstreamOAuthStore::targetRefreshIntents()->where('target_record_id', $id)->exists()
+            || DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $id)->exists();
     }
 
     /** Used by the WordPress-only attested refresh-reconciliation workflow. */

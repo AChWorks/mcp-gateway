@@ -120,11 +120,11 @@ function qualifyInstalledWordpressOAuth(string $root, array $state, Closure $sav
         $target = Target::query()->where('target_id', $state['wp_target'])->sole();
         $credential = TargetCredential::query()->where('target_record_id', $target->id)
             ->where('purpose', WpAiBridgeTargetVault::PURPOSE)->sole();
-        $meta = DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->id)->sole();
+        $meta = DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->id)->sole();
 
         return ['target' => $target, 'credential' => $credential, 'meta' => $meta,
             'secret' => app(WpAiBridgeTargetVault::class)->openCredential($target, $credential),
-            'intent' => DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $target->id)->first()];
+            'intent' => DB::table('downstream_oauth_refresh_intents')->where('target_record_id', $target->id)->first()];
     };
     $identity = static function (array $s): array {
         $scopes = $s['secret']['scopes'];
@@ -191,7 +191,7 @@ function qualifyInstalledWordpressOAuth(string $root, array $state, Closure $sav
                 $before['target'], $secret['client_id'], $secret['resource_url'], $secret['access_token'],
                 $secret['refresh_token'], new DateTimeImmutable('@'.($access - $seconds)), $secret['scopes'],
             )])->save();
-            DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $before['credential']->id)->update([
+            DB::table('downstream_oauth_credential_metadata')->where('credential_id', $before['credential']->id)->update([
                 'access_expires_at' => now()->setTimestamp($access - $seconds),
                 'refresh_expires_at' => now()->setTimestamp($refresh - $seconds),
                 'refresh_due_at' => now()->setTimestamp($nextDue - $seconds),

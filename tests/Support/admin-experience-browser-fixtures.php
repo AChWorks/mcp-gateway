@@ -286,7 +286,7 @@ Route::middleware(['web', 'auth'])->get('/__browser__/wordpress-route/{mode}', s
                 'synthetic-route-access', 'synthetic-route-refresh', now()->addHour(), ['mcp:use'],
             ),
         ]);
-        DB::table('wp_ai_bridge_credential_metadata')->insert([
+        DB::table('downstream_oauth_credential_metadata')->insert([
             'credential_id' => $credential->getKey(), 'client_id' => $client, 'resource_url' => $resource,
             'binding_hash' => hash('sha256', $target->getKey()."\0".$target->target_id."\0".$client."\0".$resource),
             'access_expires_at' => now()->addHour(), 'refresh_expires_at' => now()->addHours(2),

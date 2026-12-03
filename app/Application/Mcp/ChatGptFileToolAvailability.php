@@ -6,6 +6,8 @@ use App\Application\Access\AccessControl;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
+use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
+use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Models\User;
 
 /**
@@ -33,7 +35,7 @@ final readonly class ChatGptFileToolAvailability
             $user, GatewayPermission::WordpressAbilitiesExecuteDestructive)
             ->where('connection_state', TargetConnectionState::Connected->value)
             ->where('operations_paused', false)
-            ->whereHas('credentials', static fn ($query) => $query->where('connector_type', 'wp_ai_bridge'));
+            ->whereHas('credentials', static fn ($query) => $query->targetOwned()->where('connector_type', 'wp_ai_bridge')->where('purpose', WpAiBridgeTargetVault::PURPOSE));
 
         // Both destructive (private lease) and readonly (purpose-grant preflight)
         // permissions must hold on the SAME currently connected WordPress Target.
@@ -50,7 +52,7 @@ final readonly class ChatGptFileToolAvailability
                 ->where('connection_state', TargetConnectionState::Connected->value)
                 ->where('operations_paused', false)
                 ->whereHas('sshConfig')
-                ->whereHas('credentials', static fn ($query) => $query->where('connector_type', 'ssh_direct'))
+                ->whereHas('credentials', static fn ($query) => $query->targetOwned()->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE))
                 ->exists();
         }
 

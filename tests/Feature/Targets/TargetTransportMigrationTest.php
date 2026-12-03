@@ -10,6 +10,7 @@ use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
+use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\OutboundRequestException;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -152,6 +153,8 @@ final class TargetTransportMigrationTest extends TestCase
         (require database_path('migrations/0001_01_01_000006_add_credential_authority_revision.php'))->up();
         $migration = require database_path('migrations/0001_01_01_000007_bind_queued_batches_to_credential_authority.php');
         $migration->up();
+        // The current runtime reads the current grant-scoped schema.
+        (require database_path('migrations/0001_01_01_000014_scope_downstream_oauth_grants.php'))->up();
         $current = app(TargetBatchBinding::class)->hash($target->fresh());
         self::assertIsString($current);
         self::assertNotSame($p0, $current);
@@ -215,6 +218,108 @@ final class TargetTransportMigrationTest extends TestCase
             self::assertSame($state === 'error' ? 1 : 0, (int) $row->authority_revision);
         }
         self::assertSame($intent, (array) DB::table('wp_ai_bridge_revocation_intents')->sole());
+    }
+
+    public function test_shared_oauth_migration_preserves_populated_credentials_and_unresolved_intents(): void
+    {
+        $this->upgrade();
+        (require database_path('migrations/0001_01_01_000006_add_credential_authority_revision.php'))->up();
+        $client = 'https://gateway.example.test/client.json';
+        $resource = 'https://bridge.example.test/mcp';
+        $vault = app(WpAiBridgeTargetVault::class);
+        $fixtures = [];
+        foreach (['flow', 'refresh', 'revoke'] as $kind) {
+            $targetId = (string) Str::ulid();
+            DB::table('targets')->insert([
+                'id' => $targetId, 'target_id' => 'oauth-'.$kind, 'display_name' => 'OAuth migration fixture',
+                'connector_type' => 'wp_ai_bridge', 'connection_state' => 'pending',
+            ]);
+            if ($kind === 'flow') {
+                $stateHash = hash('sha256', 'migration-state');
+                $expires = now()->addHour();
+                $payload = Crypt::encryptString(json_encode([
+                    'v' => 1, 'target_record_id' => $targetId, 'target_id' => 'oauth-flow', 'connector_type' => 'wp_ai_bridge',
+                    'state_hash' => $stateHash, 'expires_at' => $expires->getTimestamp(), 'client_id' => $client,
+                    'resource_url' => $resource, 'redirect_uri' => 'https://gateway.example.test/callback',
+                    'issuer_url' => 'https://bridge.example.test', 'token_url' => 'https://bridge.example.test/token',
+                    'revocation_url' => 'https://bridge.example.test/revoke', 'code_verifier' => 'fixture-verifier',
+                ], JSON_THROW_ON_ERROR));
+                DB::table('wp_ai_bridge_oauth_flows')->insert([
+                    'id' => (string) Str::ulid(), 'target_record_id' => $targetId, 'state_hash' => $stateHash,
+                    'encrypted_context' => $payload, 'expires_at' => $expires, 'consumed_at' => now(),
+                ]);
+                $fixtures[$kind] = $targetId;
+
+                continue;
+            }
+            $credentialId = (string) Str::ulid();
+            $expires = now()->addHour();
+            $cipher = Crypt::encryptString(json_encode([
+                'v' => 1, 'target_record_id' => $targetId, 'target_id' => 'oauth-'.$kind, 'connector_type' => 'wp_ai_bridge',
+                'purpose' => 'wordpress_oauth', 'client_id' => $client, 'resource_url' => $resource,
+                'access_token' => 'fixture-access-'.$kind, 'refresh_token' => 'fixture-refresh-'.$kind,
+                'access_expires_at' => $expires->format(DATE_ATOM), 'scopes' => ['mcp:use', 'offline_access'],
+            ], JSON_THROW_ON_ERROR));
+            DB::table('target_credentials')->insert([
+                'id' => $credentialId, 'target_record_id' => $targetId, 'connector_type' => 'wp_ai_bridge',
+                'purpose' => 'wordpress_oauth', 'encrypted_payload' => $cipher, 'authority_revision' => $kind === 'revoke' ? 1 : 0,
+            ]);
+            DB::table('wp_ai_bridge_credential_metadata')->insert([
+                'credential_id' => $credentialId, 'client_id' => $client, 'resource_url' => $resource,
+                'binding_hash' => hash('sha256', $targetId."\0oauth-".$kind."\0".$client."\0".$resource),
+                'access_expires_at' => $expires, 'refresh_expires_at' => now()->addDay(), 'generation' => 7,
+            ]);
+            if ($kind === 'refresh') {
+                DB::table('wp_ai_bridge_refresh_intents')->insert([
+                    'id' => (string) Str::ulid(), 'target_record_id' => $targetId, 'credential_id' => $credentialId,
+                    'generation' => 7, 'attempts' => 2, 'request_timeout_seconds' => 25,
+                ]);
+            } else {
+                DB::table('wp_ai_bridge_revocation_intents')->insert([
+                    'id' => (string) Str::ulid(), 'target_record_id' => $targetId, 'credential_id' => $credentialId,
+                    'generation' => 7, 'kind' => 'disconnect', 'phase' => 'uncertain', 'token_total' => 2, 'token_confirmed' => 1,
+                ]);
+            }
+            $fixtures[$kind] = $credentialId;
+        }
+
+        $tableMap = [
+            'target_credentials' => 'target_credentials',
+            'wp_ai_bridge_credential_metadata' => 'downstream_oauth_credential_metadata',
+            'wp_ai_bridge_oauth_flows' => 'downstream_oauth_flows',
+            'wp_ai_bridge_refresh_intents' => 'downstream_oauth_refresh_intents',
+            'wp_ai_bridge_revocation_intents' => 'downstream_oauth_revocation_intents',
+        ];
+        $snapshots = [];
+        foreach ($tableMap as $old => $new) {
+            $snapshots[$old] = DB::table($old)->get()->map(static fn ($row) => (array) $row)->all();
+        }
+        $migration = require database_path('migrations/0001_01_01_000014_scope_downstream_oauth_grants.php');
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $migration->up();
+            foreach ($tableMap as $old => $new) {
+                if ($old !== $new) {
+                    self::assertFalse(Schema::hasTable($old));
+                }
+                $after = DB::table($new)->get()->map(static function ($row): array {
+                    $row = (array) $row;
+                    if (array_key_exists('owner_user_id', $row)) {
+                        self::assertNull($row['owner_user_id']);
+                        self::assertSame(0, (int) $row['owner_slot']);
+                        unset($row['owner_user_id'], $row['owner_slot']);
+                    }
+
+                    return $row;
+                })->all();
+                self::assertSame($snapshots[$old], $after, $new.' lost persisted evidence');
+            }
+        }
+        $flow = DB::table('downstream_oauth_flows')->sole();
+        self::assertSame('fixture-verifier', $vault->openFlow(Target::query()->findOrFail($fixtures['flow']), $flow)['code_verifier']);
+        foreach (['refresh', 'revoke'] as $kind) {
+            $credential = TargetCredential::query()->findOrFail($fixtures[$kind]);
+            self::assertSame('fixture-refresh-'.$kind, $vault->openCredential($credential->target, $credential)['refresh_token']);
+        }
     }
 
     public function test_fixed_reverse_path_does_not_silently_fall_back_for_an_http_connector(): void

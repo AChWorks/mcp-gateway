@@ -436,6 +436,32 @@ final class SshFileMcpTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_file_tool_availability_requires_target_owned_ssh_credential(): void
+    {
+        config()->set('bridge.file_input.enabled', true);
+        config()->set('ssh.file_transfer.enabled', true);
+        $owner = $this->user('owner');
+        $other = $this->user('viewer');
+        $target = $this->target();
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+        $availability = app(ChatGptFileToolAvailability::class);
+        $credential = $target->credentials()->targetOwned()->sole();
+        TargetCredential::query()->create([
+            'target_record_id' => $target->id, 'connector_type' => 'ssh_direct',
+            'purpose' => SshTargetVault::PURPOSE, 'owner_user_id' => $other->id,
+            'encrypted_payload' => 'synthetic-personal-material',
+        ]);
+        self::assertTrue($availability->modes($owner, 'chatgpt')['ssh']);
+        self::assertFalse($availability->modes($other, 'chatgpt')['ssh']);
+        $credential->delete();
+        self::assertFalse($availability->modes($owner, 'chatgpt')['ssh']);
+        TargetCredential::query()->create([
+            'target_record_id' => $target->id, 'connector_type' => 'ssh_direct',
+            'purpose' => 'unrelated-fixture', 'encrypted_payload' => 'synthetic-other-purpose',
+        ]);
+        self::assertFalse($availability->modes($owner, 'chatgpt')['ssh']);
+    }
+
     public function test_chatgpt_selected_ssh_target_must_be_connected_and_have_verified_local_credentials_before_signed_get(): void
     {
         // This legacy FileParams implementation regression intentionally

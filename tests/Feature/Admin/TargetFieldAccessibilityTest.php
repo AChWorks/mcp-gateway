@@ -167,7 +167,7 @@ final class TargetFieldAccessibilityTest extends TestCase
             'purpose' => 'wordpress_oauth', 'encrypted_payload' => 'opaque-isolated-fixture',
         ]);
         $intent = (string) Str::ulid();
-        DB::table('wp_ai_bridge_refresh_intents')->insert([
+        DB::table('downstream_oauth_refresh_intents')->insert([
             'id' => $intent, 'target_record_id' => $target->getKey(),
             'credential_id' => $credential->getKey(), 'generation' => 1, 'attempts' => 1,
             'created_at' => now(), 'updated_at' => now(),
@@ -184,7 +184,7 @@ final class TargetFieldAccessibilityTest extends TestCase
         $this->assertFieldError($xpath, 'reconcile_refresh_password');
         $this->assertFieldError($xpath, 'forget_owner_password');
         self::assertSame(2, (int) $xpath->evaluate('count(//input[@name="current_password"])'));
-        self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
         self::assertSame(1, TargetCredential::query()->count());
         Http::assertNothingSent();
     }

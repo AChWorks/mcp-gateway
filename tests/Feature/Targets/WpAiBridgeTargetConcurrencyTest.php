@@ -72,7 +72,7 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
         try {
             $processes[] = $this->startWorker($directory, 'refresh', 'first', true);
             $this->waitFor($directory.'/remote-first');
-            self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
 
             $processes[] = $this->startWorker($directory, 'refresh', 'second', false);
             $processes[] = $this->startWorker($directory, 'disconnect', 'third', false);
@@ -86,15 +86,15 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
 
             self::assertFileDoesNotExist($directory.'/remote-second');
             self::assertFileDoesNotExist($directory.'/remote-third');
-            self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
-            self::assertSame(1, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
+            self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
+            self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
 
             touch($directory.'/release');
             self::assertSame(['status' => 'ok', 'result' => 'race-rotated-access'],
                 $this->completeWorker($processes[0]));
 
-            self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
-            self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+            self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
             $credential = TargetCredential::query()->firstOrFail();
             $secret = app(WpAiBridgeTargetVault::class)->openCredential(Target::query()->firstOrFail(), $credential);
             self::assertSame('race-rotated-refresh', $secret['refresh_token']);
@@ -106,7 +106,7 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
                 $this->completeWorker($processes[3]));
             self::assertFileExists($directory.'/remote-fourth');
             self::assertSame(0, DB::table('target_credentials')->count());
-            self::assertSame(0, DB::table('wp_ai_bridge_revocation_intents')->count());
+            self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
             self::assertSame('disconnected', Target::query()->firstOrFail()->connection_state->value);
         } finally {
             touch($directory.'/release');
@@ -146,19 +146,19 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
             DB::table('connection_relays')->where('id', $relay->getKey())->update(['enabled' => true]);
             $processes[] = $this->startWorker($directory, 'refresh', 'first', true);
             $this->waitFor($directory.'/remote-first');
-            self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
 
             $target = Target::query()->where('target_id', 'race')->firstOrFail();
             $bindings = app(TargetTransportBinding::class);
             self::assertTrue($bindings->change($target, $bindings->revision($target), $relay->relay_id));
             self::assertSame(1, DB::table('target_credentials')->count());
-            self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
             touch($directory.'/release');
             self::assertSame(['status' => 'blocked', 'reason' => 'network_failure'],
                 $this->completeWorker($processes[0]));
             self::assertSame(1, DB::table('target_credentials')->count());
-            self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
-            self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+            self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
             self::assertSame('connected', $target->fresh()->connection_state->value);
             self::assertSame(1, $target->fresh()->transport_revision);
         } finally {
@@ -192,7 +192,7 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
         try {
             $processes[] = $this->startWorker($directory, 'refresh', 'first', true);
             $this->waitFor($directory.'/remote-first');
-            self::assertSame(1, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
 
             // Simulate two close MCP requests: the first owns the actual
             // remote rotation, while the second must wait for its DB commit.
@@ -207,8 +207,8 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
             self::assertSame(['status' => 'ok', 'result' => 'race-rotated-access'],
                 $this->completeWorker($processes[1]));
             self::assertFileDoesNotExist($directory.'/remote-second');
-            self::assertSame(2, (int) DB::table('wp_ai_bridge_credential_metadata')->value('generation'));
-            self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->count());
+            self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+            self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
         } finally {
             touch($directory.'/release');
             foreach ($processes as $worker) {
@@ -311,7 +311,7 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
                 now()->subMinute(), ['mcp:use', 'offline_access'],
             ),
         ]);
-        DB::table('wp_ai_bridge_credential_metadata')->insert([
+        DB::table('downstream_oauth_credential_metadata')->insert([
             'credential_id' => $credential->getKey(),
             'client_id' => $client,
             'resource_url' => $resource,

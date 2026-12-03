@@ -13,19 +13,20 @@ use App\Infrastructure\Connectors\WpAiBridge\BridgeDiscoveryException;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeDiscovery;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\OutboundRequestException;
-use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
-use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Infrastructure\OAuth\DownstreamOAuthExchange;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthPkce;
+use App\Infrastructure\OAuth\DownstreamOAuthRefreshIdentity;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use App\Support\CorrelationId;
 use App\Support\OperationDiagnostics;
 use Closure;
 use DateTimeImmutable;
-use Exception;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
-use Illuminate\Support\Str;
 use RuntimeException;
 
 /** @phpstan-type RoutingSnapshot array{resource_url:string,access_token:string,relay:?LocalSocks5Route,target_record_id:string,transport_revision:int,credential_dispatch:string,revocation_intent_id:?string} */
@@ -41,7 +42,7 @@ final readonly class WpAiBridgeTargetConnectionService
 
     public function __construct(
         private WpAiBridgeDiscovery $discovery,
-        private SafeHttpClient $http,
+        private DownstreamOAuthExchange $oauthExchange,
         private GatewayBridgeClientIdentity $identity,
         private WpAiBridgeTargetVault $vault,
         private OperationalSettings $settings,
@@ -74,10 +75,11 @@ final readonly class WpAiBridgeTargetConnectionService
 
         $clientId = $this->identity->clientId();
         $redirect = $this->identity->redirectUri();
-        $state = $this->randomBase64Url(32);
+        $pkce = DownstreamOAuthPkce::generate();
+        $state = $pkce->state;
         $stateHash = hash('sha256', $state);
-        $verifier = $this->randomBase64Url(64);
-        $challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
+        $verifier = $pkce->verifier;
+        $challenge = $pkce->challenge;
         $expiresAt = now()->addSeconds(max(60, (int) config('bridge.oauth.flow_ttl_seconds', 600)));
 
         $this->withLockedTarget((string) $target->getKey(), function (Target $locked) use (
@@ -110,32 +112,19 @@ final readonly class WpAiBridgeTargetConnectionService
                 TargetCheckEvidence::recordLocked($locked, TargetCheckEvidence::WORDPRESS_METADATA);
             }
 
-            $existing = DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->first();
-            // A consumed callback may have an in-flight remote token exchange.
-            // Do not silently replace that claim, even on another browser request.
-            if ($existing !== null && $existing->consumed_at !== null) {
+            $scope = DownstreamOAuthGrantScope::forTarget($locked);
+            $sealedFlow = $this->vault->sealFlow($locked, $stateHash, [
+                'client_id' => $clientId,
+                'redirect_uri' => $redirect,
+                'resource_url' => $discovery->resourceUrl,
+                'issuer_url' => $discovery->issuerUrl,
+                'token_url' => $discovery->tokenUrl,
+                'revocation_url' => $discovery->revocationUrl,
+                'code_verifier' => $verifier,
+            ], $expiresAt->getTimestamp());
+            if (! DownstreamOAuthStore::replaceFlow($scope, $stateHash, $sealedFlow, $expiresAt)) {
                 throw new WpAiBridgeTargetConnectionException('callback_pending', 'An OAuth callback is still being reconciled.');
             }
-
-            DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->delete();
-            DB::table('wp_ai_bridge_oauth_flows')->insert([
-                'id' => (string) Str::ulid(),
-                'target_record_id' => $locked->getKey(),
-                'state_hash' => $stateHash,
-                'encrypted_context' => $this->vault->sealFlow($locked, $stateHash, [
-                    'client_id' => $clientId,
-                    'redirect_uri' => $redirect,
-                    'resource_url' => $discovery->resourceUrl,
-                    'issuer_url' => $discovery->issuerUrl,
-                    'token_url' => $discovery->tokenUrl,
-                    'revocation_url' => $discovery->revocationUrl,
-                    'code_verifier' => $verifier,
-                ], $expiresAt->getTimestamp()),
-                'expires_at' => $expiresAt,
-                'consumed_at' => null,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Pending,
                 'last_error_code' => null,
@@ -163,7 +152,7 @@ final readonly class WpAiBridgeTargetConnectionService
         }
 
         $stateHash = hash('sha256', $state);
-        $flow = DB::table('wp_ai_bridge_oauth_flows')->where('state_hash', $stateHash)->first();
+        $flow = DownstreamOAuthStore::targetFlows()->where('state_hash', $stateHash)->first();
         if ($flow === null || $flow->consumed_at !== null || now()->greaterThanOrEqualTo($flow->expires_at)) {
             throw new WpAiBridgeTargetConnectionException('invalid_state', 'The OAuth callback state has expired or was used.');
         }
@@ -171,7 +160,7 @@ final readonly class WpAiBridgeTargetConnectionService
 
         /** @var array{context:array{client_id:string,redirect_uri:string,resource_url:string,issuer_url:string,token_url:string,revocation_url:string,code_verifier:string},denied:bool,route_epoch?:int,flow_id?:string} $claim */
         $claim = $this->withLockedTarget($recordId, function (Target $locked) use ($stateHash, $issuer, $error, $code): array {
-            $pending = DB::table('wp_ai_bridge_oauth_flows')
+            $pending = DownstreamOAuthStore::targetFlows()
                 ->where('target_record_id', $locked->getKey())
                 ->where('state_hash', $stateHash)
                 ->lockForUpdate()->first();
@@ -196,11 +185,12 @@ final readonly class WpAiBridgeTargetConnectionService
                 throw new WpAiBridgeTargetConnectionException('issuer_mismatch', 'OAuth callback issuer or stored connection metadata does not match.');
             }
 
-            DB::table('wp_ai_bridge_oauth_flows')
-                ->where('id', $pending->id)->update(['consumed_at' => now(), 'updated_at' => now()]);
+            if (! DownstreamOAuthStore::claimFlow(DownstreamOAuthGrantScope::forTarget($locked), $pending)) {
+                throw new WpAiBridgeTargetConnectionException('invalid_state', 'The OAuth flow is no longer active.');
+            }
 
             if (($error !== null && $error !== '') || ! is_string($code) || $code === '' || strlen($code) > 1024) {
-                DB::table('wp_ai_bridge_oauth_flows')->where('id', $pending->id)->delete();
+                DownstreamOAuthStore::targetFlows()->where('id', $pending->id)->delete();
                 $reason = $error !== null && $error !== '' ? 'oauth_'.$this->safeError($error) : 'invalid_callback';
                 $this->setFailure($locked, $reason, TargetConnectionState::Disconnected);
 
@@ -228,7 +218,7 @@ final readonly class WpAiBridgeTargetConnectionService
             ], relay: $relay, beforeDispatch: function () use ($recordId, $stateHash, $claim, $relay): void {
                 $this->relays->httpRouteAtEpoch($recordId, $claim['route_epoch'], $relay, true);
                 $current = Target::query()->find($recordId);
-                $pending = DB::table('wp_ai_bridge_oauth_flows')->where('id', $claim['flow_id'])
+                $pending = DownstreamOAuthStore::targetFlows()->where('id', $claim['flow_id'])
                     ->where('state_hash', $stateHash)->where('target_record_id', $recordId)->first();
                 if (! $current instanceof Target || $current->getAttribute('connection_state') !== TargetConnectionState::Pending
                     || $pending === null || $pending->consumed_at === null || now()->gte($pending->expires_at)
@@ -257,7 +247,7 @@ final readonly class WpAiBridgeTargetConnectionService
         }
 
         return $this->withLockedTarget($recordId, function (Target $locked) use ($stateHash, $claim, $token): Target {
-            $pending = DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())
+            $pending = DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())
                 ->where('state_hash', $stateHash)->lockForUpdate()->first();
             $config = $this->configuration((string) $locked->getKey());
             if ($pending === null || $pending->consumed_at === null
@@ -282,23 +272,17 @@ final readonly class WpAiBridgeTargetConnectionService
                 $token['scopes'],
             );
 
-            $credential = TargetCredential::query()->create([
-                'target_record_id' => $locked->getKey(),
-                'connector_type' => 'wp_ai_bridge',
-                'purpose' => WpAiBridgeTargetVault::PURPOSE,
-                'encrypted_payload' => $encrypted,
-            ]);
-            DB::table('wp_ai_bridge_credential_metadata')->insert([
-                'credential_id' => $credential->getKey(),
-                'client_id' => $claim['context']['client_id'],
-                'resource_url' => $claim['context']['resource_url'],
-                'binding_hash' => hash('sha256', (string) $locked->getKey()."\0".$locked->target_id."\0".$claim['context']['client_id']."\0".$claim['context']['resource_url']),
-                'access_expires_at' => $token['expires_at'],
-                'refresh_expires_at' => $token['refresh_expires_at'],
-                'refresh_due_at' => $token['refresh_due_at'],
-            ]);
+            DownstreamOAuthStore::createCredential(DownstreamOAuthGrantScope::forTarget($locked),
+                WpAiBridgeTargetVault::PURPOSE, $encrypted, [
+                    'client_id' => $claim['context']['client_id'],
+                    'resource_url' => $claim['context']['resource_url'],
+                    'binding_hash' => hash('sha256', (string) $locked->getKey()."\0".$locked->target_id."\0".$claim['context']['client_id']."\0".$claim['context']['resource_url']),
+                    'access_expires_at' => $token['expires_at'],
+                    'refresh_expires_at' => $token['refresh_expires_at'],
+                    'refresh_due_at' => $token['refresh_due_at'],
+                ]);
 
-            DB::table('wp_ai_bridge_oauth_flows')->where('id', $pending->id)->delete();
+            DownstreamOAuthStore::targetFlows()->where('id', $pending->id)->delete();
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Connected,
                 'last_error_code' => null,
@@ -330,7 +314,7 @@ final readonly class WpAiBridgeTargetConnectionService
      * @return RoutingSnapshot
      */
     private function resolveRoutingContext(Target $target, bool $renewIfDue, ?Closure $authorize,
-        ?WpAiBridgeRefreshIdentity $expected = null, bool $successorOnly = false, ?Closure $admitRemoteEffect = null): array
+        ?DownstreamOAuthRefreshIdentity $expected = null, bool $successorOnly = false, ?Closure $admitRemoteEffect = null): array
     {
         $recordId = (string) $target->getKey();
         /** @var array<string,mixed> $plan */
@@ -357,12 +341,12 @@ final readonly class WpAiBridgeTargetConnectionService
             $this->assertStoredSameOrigin($secret['resource_url'], (string) $config->base_url);
             $this->assertStoredSameOrigin((string) $config->oauth_token_url, (string) $config->base_url);
 
-            $metadata = DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->first();
+            $metadata = DownstreamOAuthStore::metadata()->where('credential_id', $credential->getKey())->first();
             if ($metadata === null) {
                 throw new WpAiBridgeTargetConnectionException('credential_unavailable', 'WordPress credential metadata is unavailable.');
             }
             $generation = (int) $metadata->generation;
-            $intent = DB::table('wp_ai_bridge_refresh_intents')
+            $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
 
             // A read of an independently committed successor is not new
@@ -430,20 +414,9 @@ final readonly class WpAiBridgeTargetConnectionService
                 ? time()
                 : (new DateTimeImmutable((string) $intent->created_at))->getTimestamp();
             if ($intent === null) {
-                $intentId = (string) Str::ulid();
-                DB::table('wp_ai_bridge_refresh_intents')->insert([
-                    'id' => $intentId,
-                    'target_record_id' => $locked->getKey(),
-                    'credential_id' => $credential->getKey(),
-                    'generation' => $generation,
-                    'attempts' => 1,
-                    // Freeze the total HTTP deadline at intent creation. Owner
-                    // changes after a lost response must never allow an
-                    // overlapping second use of a rotating refresh token.
-                    'request_timeout_seconds' => $this->settings->httpTimeoutsSeconds()['request'],
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+                // Freeze the request deadline when claiming a rotating token.
+                $intentId = DownstreamOAuthStore::beginRefresh(DownstreamOAuthGrantScope::forTarget($locked),
+                    $credential, $generation, $this->settings->httpTimeoutsSeconds()['request']);
             } else {
                 if ((string) $intent->credential_id !== (string) $credential->getKey()
                     || (int) $intent->generation !== $generation) {
@@ -458,19 +431,19 @@ final readonly class WpAiBridgeTargetConnectionService
                     throw new WpAiBridgeTargetConnectionException(
                         'refresh_pending',
                         'The prior WordPress refresh is unresolved; do not reuse its credentials.',
-                        refreshIdentity: new WpAiBridgeRefreshIdentity($locked, $credential, (string) $intent->id, $generation),
+                        refreshIdentity: new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, (string) $intent->id, $generation),
                     );
                 }
                 $intentId = (string) $intent->id;
-                DB::table('wp_ai_bridge_refresh_intents')->where('id', $intentId)->update([
-                    'attempts' => 2,
-                    'updated_at' => now(),
-                ]);
+                $identity = new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation);
+                if (! DownstreamOAuthStore::claimRefreshRecovery($identity, $credential, 1)) {
+                    throw new WpAiBridgeTargetConnectionException('refresh_pending', 'The original refresh intent changed.');
+                }
             }
 
             return [
                 'ready' => false,
-                'identity' => new WpAiBridgeRefreshIdentity($locked, $credential, $intentId, $generation),
+                'identity' => new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation),
                 'resource_url' => $secret['resource_url'],
                 'refresh_token' => $secret['refresh_token'],
                 'client_id' => $secret['client_id'],
@@ -516,12 +489,16 @@ final readonly class WpAiBridgeTargetConnectionService
      */
     public function assertCurrentMcpCredential(array $routing, bool $cleanup = false): void
     {
-        $credential = TargetCredential::query()
+        $credential = TargetCredential::query()->targetOwned()
             ->join('targets as t', 't.id', '=', 'target_credentials.target_record_id')
             ->join('wp_ai_bridge_target_configs as config', 'config.target_record_id', '=', 't.id')
-            ->join('wp_ai_bridge_credential_metadata as meta', 'meta.credential_id', '=', 'target_credentials.id')
-            ->leftJoin('wp_ai_bridge_revocation_intents as revoke', 'revoke.target_record_id', '=', 't.id')
-            ->leftJoin('wp_ai_bridge_refresh_intents as refresh', 'refresh.target_record_id', '=', 't.id')
+            ->join('downstream_oauth_credential_metadata as meta', 'meta.credential_id', '=', 'target_credentials.id')
+            ->leftJoin('downstream_oauth_revocation_intents as revoke', static function ($join): void {
+                $join->on('revoke.target_record_id', '=', 't.id')->whereNull('revoke.owner_user_id')->where('revoke.owner_slot', 0);
+            })
+            ->leftJoin('downstream_oauth_refresh_intents as refresh', static function ($join): void {
+                $join->on('refresh.target_record_id', '=', 't.id')->whereNull('refresh.owner_user_id')->where('refresh.owner_slot', 0);
+            })
             ->where('target_credentials.target_record_id', $routing['target_record_id'])
             ->where('target_credentials.connector_type', 'wp_ai_bridge')
             ->where('target_credentials.purpose', WpAiBridgeTargetVault::PURPOSE)
@@ -589,7 +566,7 @@ final readonly class WpAiBridgeTargetConnectionService
      *
      * @return RoutingSnapshot
      */
-    private function awaitCommittedConcurrentRefresh(Target $target, WpAiBridgeRefreshIdentity $identity): array
+    private function awaitCommittedConcurrentRefresh(Target $target, DownstreamOAuthRefreshIdentity $identity): array
     {
         $intent = $this->currentRefreshIntent($identity);
         if ($intent === null) {
@@ -611,9 +588,9 @@ final readonly class WpAiBridgeTargetConnectionService
     }
 
     /** Exact wait scheduling only; the locked selection is authoritative. */
-    private function currentRefreshIntent(WpAiBridgeRefreshIdentity $identity): ?object
+    private function currentRefreshIntent(DownstreamOAuthRefreshIdentity $identity): ?object
     {
-        $intent = DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $identity->targetId)->first();
+        $intent = DownstreamOAuthStore::targetRefreshIntents()->where('target_record_id', $identity->targetId)->first();
         if ($intent !== null && ! $identity->matchesIntent($intent)) {
             throw new WpAiBridgeTargetConnectionException('refresh_pending', 'The original WordPress refresh intent changed.');
         }
@@ -627,7 +604,7 @@ final readonly class WpAiBridgeTargetConnectionService
      *
      * @return RoutingSnapshot
      */
-    public function recoverAmbiguousRefresh(Target $target, WpAiBridgeRefreshIdentity $identity): array
+    public function recoverAmbiguousRefresh(Target $target, DownstreamOAuthRefreshIdentity $identity): array
     {
         $intent = $this->currentRefreshIntent($identity);
         if ($intent !== null) {
@@ -689,7 +666,7 @@ final readonly class WpAiBridgeTargetConnectionService
     }
 
     /**
-     * @param  array{identity:WpAiBridgeRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int}  $plan
+     * @param  array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int}  $plan
      * @return array{resource_url:string,access_token:string,credential_dispatch:string}
      */
     private function exchangeRefresh(string $recordId, array $plan, ?Closure $authorize, ?Closure $admitRemoteEffect): array
@@ -710,14 +687,14 @@ final readonly class WpAiBridgeTargetConnectionService
                     }
                     $this->relays->httpRouteAtEpoch($recordId, $plan['identity']->routeEpoch, $relay, true);
                     $current = Target::query()->find($recordId);
-                    $intent = DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $recordId)->first();
+                    $intent = DownstreamOAuthStore::targetRefreshIntents()->where('target_record_id', $recordId)->first();
                     $credential = $current instanceof Target ? $this->credential($current) : null;
                     if (! $current instanceof Target || ! $credential instanceof TargetCredential
                         || $intent === null || ! $plan['identity']->matchesIntent($intent)
                         || (int) $intent->attempts !== ($plan['is_recovery'] ? 2 : 1)
                         || ! $plan['identity']->matchesGrant($current, $credential)
                         || ! $plan['identity']->matchesMaterial($credential)
-                        || (int) DB::table('wp_ai_bridge_credential_metadata')
+                        || (int) DownstreamOAuthStore::metadata()
                             ->where('credential_id', $credential->getKey())->value('generation') !== $plan['identity']->generation
                         || $this->hasRevocationIntent($current)
                         || ! hash_equals((string) $this->configuration($recordId)->oauth_token_url, $plan['token_url'])) {
@@ -856,11 +833,11 @@ final readonly class WpAiBridgeTargetConnectionService
         $this->assertDatabaseSessionId($plan['database_session_id']);
 
         return $this->withLockedTarget($recordId, function (Target $locked) use ($plan, $token): array {
-            $intent = DB::table('wp_ai_bridge_refresh_intents')
+            $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
             $credential = $this->credential($locked);
             $metadata = $credential instanceof TargetCredential
-                ? DB::table('wp_ai_bridge_credential_metadata')
+                ? DownstreamOAuthStore::metadata()
                     ->where('credential_id', $credential->getKey())->first()
                 : null;
             $config = $this->configuration((string) $locked->getKey());
@@ -887,24 +864,17 @@ final readonly class WpAiBridgeTargetConnectionService
                     'WordPress credential changed during the rotating refresh.');
             }
 
-            $credential->forceFill([
-                'encrypted_payload' => $this->vault->sealCredential(
-                    $locked,
-                    $plan['client_id'],
-                    $plan['resource_url'],
-                    $token['access_token'],
-                    $token['refresh_token'],
-                    $token['expires_at'],
-                    $token['scopes'],
-                ),
-            ])->save();
-            DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->update([
-                'access_expires_at' => $token['expires_at'],
-                'refresh_expires_at' => $token['refresh_expires_at'],
+            $ciphertext = $this->vault->sealCredential(
+                $locked, $plan['client_id'], $plan['resource_url'],
+                $token['access_token'], $token['refresh_token'], $token['expires_at'], $token['scopes'],
+            );
+            if (! DownstreamOAuthStore::settleRefresh($plan['identity'], $credential, $ciphertext, [
+                'access_expires_at' => $token['expires_at'], 'refresh_expires_at' => $token['refresh_expires_at'],
                 'refresh_due_at' => $token['refresh_due_at'],
-                'generation' => $plan['identity']->generation + 1,
-            ]);
-            DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)->delete();
+            ])) {
+                throw new WpAiBridgeTargetConnectionException('refresh_conflict',
+                    'WordPress Target or credential changed during refresh; reconciliation is required.');
+            }
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Connected,
                 'last_error_code' => null,
@@ -923,17 +893,17 @@ final readonly class WpAiBridgeTargetConnectionService
      * BEFORE any refresh exchange, including temporary JWKS/metadata outages.
      * Recheck every live binding before clearing only this unconsumed intent.
      *
-     * @param  array{identity:WpAiBridgeRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int}  $plan
+     * @param  array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int}  $plan
      */
     private function deferUnconsumedRefresh(string $recordId, array $plan, bool $authorityDenied = false): void
     {
         $this->assertDatabaseSessionId($plan['database_session_id']);
         $this->withLockedTarget($recordId, function (Target $locked) use ($plan, $authorityDenied): void {
-            $intent = DB::table('wp_ai_bridge_refresh_intents')
+            $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
             $credential = $this->credential($locked);
             $metadata = $credential instanceof TargetCredential
-                ? DB::table('wp_ai_bridge_credential_metadata')
+                ? DownstreamOAuthStore::metadata()
                     ->where('credential_id', $credential->getKey())->first()
                 : null;
             $config = $this->configuration((string) $locked->getKey());
@@ -965,7 +935,7 @@ final readonly class WpAiBridgeTargetConnectionService
             }
 
             if ($authorityDenied) {
-                DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)->delete();
+                DownstreamOAuthStore::targetRefreshIntents()->where('id', $intent->id)->delete();
 
                 return;
             }
@@ -978,10 +948,10 @@ final readonly class WpAiBridgeTargetConnectionService
                 $remaining = strtotime((string) $metadata->refresh_expires_at) - time();
                 $delay = min($delay, max(1, $remaining - 5));
             }
-            DB::table('wp_ai_bridge_credential_metadata')
+            DownstreamOAuthStore::metadata()
                 ->where('credential_id', $credential->getKey())
                 ->update(['refresh_due_at' => now()->addSeconds($delay)]);
-            DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)->delete();
+            DownstreamOAuthStore::targetRefreshIntents()->where('id', $intent->id)->delete();
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Connected,
                 'last_error_code' => 'refresh_unavailable',
@@ -992,17 +962,17 @@ final readonly class WpAiBridgeTargetConnectionService
         });
     }
 
-    /** @param array{identity:WpAiBridgeRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int} $plan */
+    /** @param array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int} $plan */
     private function recordRefreshFailure(string $recordId, array $plan, string $reason, bool $terminal = false): void
     {
         $this->withLockedTarget($recordId, function (Target $locked) use ($plan, $reason, $terminal): void {
-            $intent = DB::table('wp_ai_bridge_refresh_intents')
+            $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
             if ($intent === null || ! $plan['identity']->matchesIntent($intent)) {
                 return;
             }
             if ($terminal) {
-                DB::table('wp_ai_bridge_refresh_intents')->where('id', $intent->id)
+                DownstreamOAuthStore::targetRefreshIntents()->where('id', $intent->id)
                     ->update(['attempts' => 2, 'updated_at' => now()]);
             }
             $locked->forceFill([
@@ -1030,11 +1000,11 @@ final readonly class WpAiBridgeTargetConnectionService
             if (! $authorize()) {
                 throw new WpAiBridgeTargetConnectionException('forbidden', 'WordPress control authority changed.');
             }
-            $intent = DB::table('wp_ai_bridge_refresh_intents')
+            $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
             $credential = $this->credential($locked);
             $metadata = $credential instanceof TargetCredential
-                ? DB::table('wp_ai_bridge_credential_metadata')
+                ? DownstreamOAuthStore::metadata()
                     ->where('credential_id', $credential->getKey())->first()
                 : null;
 
@@ -1043,7 +1013,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 || (string) $intent->credential_id !== (string) $credential->getKey()
                 || (int) $intent->generation !== (int) $metadata->generation
                 || $this->hasRevocationIntent($locked)
-                || DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->exists()) {
+                || DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->exists()) {
                 throw new WpAiBridgeTargetConnectionException('refresh_conflict',
                     'The unresolved WordPress refresh changed. Review current state before reconciling.');
             }
@@ -1091,7 +1061,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 throw new WpAiBridgeTargetConnectionException('refresh_pending',
                     'Reconcile the possibly rotated WordPress token at WordPress before disconnecting.');
             }
-            $flow = DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->first();
+            $flow = DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->first();
             if ($flow !== null && $flow->consumed_at !== null) {
                 throw new WpAiBridgeTargetConnectionException('callback_pending', 'An OAuth token exchange may still be running.');
             }
@@ -1114,14 +1084,14 @@ final readonly class WpAiBridgeTargetConnectionService
                 $url = (string) $config->oauth_revocation_url;
                 $this->assertStoredSameOrigin($url, (string) $config->base_url);
                 $tokens = array_values(array_unique([$secret['refresh_token'], $secret['access_token']]));
-                $metadata = DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->first();
+                $metadata = DownstreamOAuthStore::metadata()->where('credential_id', $credential->getKey())->first();
                 if ($metadata === null) {
                     throw new WpAiBridgeTargetConnectionException('credential_unavailable', 'WordPress credential generation is missing.');
                 }
                 $generation = (int) $metadata->generation;
             }
 
-            $intent = DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $locked->getKey())->first();
+            $intent = DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $locked->getKey())->first();
             if ($intent === null && $expectedIntentId !== null) {
                 throw new WpAiBridgeTargetConnectionException('revocation_conflict', 'The pending disconnect changed; reload Target details.');
             }
@@ -1144,13 +1114,13 @@ final readonly class WpAiBridgeTargetConnectionService
                     throw new WpAiBridgeTargetConnectionException('revocation_conflict', 'Invalid persisted revocation progress.');
                 }
                 if ($intent->phase === 'retryable') {
-                    DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)
+                    DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)
                         ->update(['phase' => 'in_flight', 'updated_at' => now()]);
                 }
             } elseif ($tokens === []) {
                 // Unconsumed OAuth flow: no stored token can have been sent for
                 // remote revocation. A consumed callback was fenced above.
-                DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->delete();
+                DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->delete();
                 $locked->forceFill([
                     'connection_state' => TargetConnectionState::Disconnected,
                     'last_error_code' => null,
@@ -1164,23 +1134,10 @@ final readonly class WpAiBridgeTargetConnectionService
                     'session_id' => null,
                 ];
             } else {
-                $intentId = (string) Str::ulid();
-                // Local disconnect intent supersedes ordinary new-work
-                // authority even if revocation later needs reconciliation.
-                // Material generation stays intact for exact intent recovery.
-                $credential->supersedeAuthority();
-                DB::table('wp_ai_bridge_revocation_intents')->insert([
-                    'id' => $intentId,
-                    'target_record_id' => $locked->getKey(),
-                    'kind' => 'disconnect',
-                    'phase' => 'in_flight',
-                    'credential_id' => $credential->getKey(),
-                    'generation' => $generation,
-                    'token_total' => count($tokens),
-                    'token_confirmed' => 0,
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+                // A committed local disconnect closes only this grant's
+                // ordinary new-work authority; remote effect is not asserted.
+                $intentId = DownstreamOAuthStore::beginRevocation(DownstreamOAuthGrantScope::forTarget($locked),
+                    $credential, $generation, count($tokens));
                 $intent = (object) ['id' => $intentId, 'token_confirmed' => 0];
                 $confirmed = 0;
                 // A failed required audit rolls back the intent before any
@@ -1190,7 +1147,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 );
             }
 
-            DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->delete();
+            DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->delete();
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Error,
                 'last_error_code' => 'disconnect_pending',
@@ -1284,7 +1241,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 throw new WpAiBridgeTargetConnectionException('revocation_conflict', 'Another operation changed revocation progress.');
             }
             $next = $result === 'acknowledged' ? $index + 1 : $index;
-            DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)->update([
+            DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)->update([
                 'phase' => $result === 'acknowledged'
                     ? ($next === (int) $intent->token_total ? 'confirmed' : 'in_flight')
                     : $result,
@@ -1302,9 +1259,9 @@ final readonly class WpAiBridgeTargetConnectionService
     /** @param array{intent_id:?string,credential_id:?string,generation:?int,credential_dispatch:?string,tokens:list<string>,revocation_url:?string,confirmed:int,session_id:?int} $plan */
     private function matchingDisconnectIntent(Target $locked, array $plan): object
     {
-        $intent = DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $locked->getKey())->first();
+        $intent = DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $locked->getKey())->first();
         $credential = $this->credential($locked);
-        $metadata = $credential === null ? null : DB::table('wp_ai_bridge_credential_metadata')
+        $metadata = $credential === null ? null : DownstreamOAuthStore::metadata()
             ->where('credential_id', $credential->getKey())->first();
         if ($intent === null || $intent->kind !== 'disconnect'
             || ! hash_equals((string) $intent->id, (string) $plan['intent_id'])
@@ -1314,7 +1271,7 @@ final readonly class WpAiBridgeTargetConnectionService
             || (int) $intent->generation !== $plan['generation']
             || (int) $intent->token_total !== count($plan['tokens'])
             || $this->hasRefreshIntent($locked)
-            || DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->exists()) {
+            || DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->exists()) {
             throw new WpAiBridgeTargetConnectionException('revocation_conflict', 'Credential or revocation intent changed.');
         }
 
@@ -1336,7 +1293,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 CorrelationId::current(), 'wordpress-disconnect-confirmed', 'success', $locked,
             );
             $this->credential($locked)?->delete();
-            DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)->delete();
+            DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)->delete();
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Disconnected,
                 'last_error_code' => null,
@@ -1362,9 +1319,9 @@ final readonly class WpAiBridgeTargetConnectionService
             if (! $authorize()) {
                 throw new WpAiBridgeTargetConnectionException('forbidden', 'WordPress control authority changed.');
             }
-            $intent = DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $locked->getKey())->first();
+            $intent = DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $locked->getKey())->first();
             $credential = $this->credential($locked);
-            $metadata = $credential === null ? null : DB::table('wp_ai_bridge_credential_metadata')
+            $metadata = $credential === null ? null : DownstreamOAuthStore::metadata()
                 ->where('credential_id', $credential->getKey())->first();
             if ($intent === null || $intent->kind !== 'disconnect'
                 || ! hash_equals((string) $intent->id, $intentId)
@@ -1374,7 +1331,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 || (string) $intent->credential_id !== (string) $credential->getKey()
                 || (int) $intent->generation !== (int) $metadata->generation
                 || $this->hasRefreshIntent($locked)
-                || DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->exists()) {
+                || DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->exists()) {
                 throw new WpAiBridgeTargetConnectionException('cancel_not_safe',
                     'Cancellation is only possible when every revoke is durably proven never sent.');
             }
@@ -1393,7 +1350,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 throw new WpAiBridgeTargetConnectionException('cancel_verification_unavailable',
                     'The stored access token expired; finish disconnect and authorize again.');
             }
-            DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)
+            DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)
                 ->update(['phase' => 'verify_in_flight', 'updated_at' => now()]);
 
             return [
@@ -1417,7 +1374,7 @@ final readonly class WpAiBridgeTargetConnectionService
             ]);
         } catch (\Throwable $exception) {
             $this->withLockedTarget($id, function (Target $locked) use ($intentId): void {
-                DB::table('wp_ai_bridge_revocation_intents')
+                DownstreamOAuthStore::targetRevocationIntents()
                     ->where('target_record_id', $locked->getKey())->where('id', $intentId)
                     ->where('phase', 'verify_in_flight')
                     ->update(['phase' => 'retryable', 'updated_at' => now()]);
@@ -1428,9 +1385,9 @@ final readonly class WpAiBridgeTargetConnectionService
 
         $restored = $this->withLockedTarget($id, function (Target $locked) use ($intentId, $snapshot, $audit, $authorize): bool {
             $authorized = $authorize();
-            $intent = DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $locked->getKey())->first();
+            $intent = DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $locked->getKey())->first();
             $credential = $this->credential($locked);
-            $meta = $credential === null ? null : DB::table('wp_ai_bridge_credential_metadata')
+            $meta = $credential === null ? null : DownstreamOAuthStore::metadata()
                 ->where('credential_id', $credential->getKey())->first();
             if ($intent === null || (string) $intent->id !== $intentId
                 || $intent->phase !== 'verify_in_flight' || (int) $intent->token_confirmed !== 0
@@ -1446,14 +1403,14 @@ final readonly class WpAiBridgeTargetConnectionService
                 // Catalog succeeded, but reopening local new-work authority
                 // is a new protected effect. Preserve the original never-sent
                 // proof and make this exact cancellation safely retryable.
-                DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)
+                DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)
                     ->update(['phase' => 'retryable', 'updated_at' => now()]);
 
                 return false;
             }
 
             $audit($locked); // Mandatory write; failed transaction leaves durable safety fence.
-            DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)->delete();
+            DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)->delete();
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Connected,
                 'connected_at' => now(),
@@ -1484,9 +1441,9 @@ final readonly class WpAiBridgeTargetConnectionService
             if (! $authorize()) {
                 throw new WpAiBridgeTargetConnectionException('forbidden', 'WordPress control authority changed.');
             }
-            $intent = DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $locked->getKey())->first();
+            $intent = DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $locked->getKey())->first();
             $credential = $this->credential($locked);
-            $metadata = $credential === null ? null : DB::table('wp_ai_bridge_credential_metadata')
+            $metadata = $credential === null ? null : DownstreamOAuthStore::metadata()
                 ->where('credential_id', $credential->getKey())->first();
             if ($intent === null || $intent->kind !== 'disconnect'
                 || ! hash_equals((string) $intent->id, $intentId)
@@ -1494,7 +1451,7 @@ final readonly class WpAiBridgeTargetConnectionService
                     $credential === null || (string) $intent->credential_id !== (string) $credential->getKey()
                     || $metadata === null || (int) $intent->generation !== (int) $metadata->generation))
                 || $this->hasRefreshIntent($locked)
-                || DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())->exists()) {
+                || DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())->exists()) {
                 throw new WpAiBridgeTargetConnectionException('revocation_conflict', 'Pending disconnect changed.');
             }
             // Old/snapshot-free attempts may have used a longer previous timeout.
@@ -1505,7 +1462,7 @@ final readonly class WpAiBridgeTargetConnectionService
             }
             $audit($locked);
             $this->credential($locked)?->delete();
-            DB::table('wp_ai_bridge_revocation_intents')->where('id', $intent->id)->delete();
+            DownstreamOAuthStore::targetRevocationIntents()->where('id', $intent->id)->delete();
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Disconnected,
                 'connected_at' => null,
@@ -1616,21 +1573,18 @@ final readonly class WpAiBridgeTargetConnectionService
 
     private function hasRefreshIntent(Target $target): bool
     {
-        return DB::table('wp_ai_bridge_refresh_intents')
+        return DownstreamOAuthStore::targetRefreshIntents()
             ->where('target_record_id', $target->getKey())->exists();
     }
 
     private function hasRevocationIntent(Target $target): bool
     {
-        return DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $target->getKey())->exists();
+        return DownstreamOAuthStore::targetRevocationIntents()->where('target_record_id', $target->getKey())->exists();
     }
 
     private function credential(Target $target): ?TargetCredential
     {
-        return TargetCredential::query()
-            ->where('target_record_id', $target->getKey())
-            ->where('connector_type', 'wp_ai_bridge')
-            ->where('purpose', WpAiBridgeTargetVault::PURPOSE)->first();
+        return DownstreamOAuthGrantScope::forTarget($target)->credentials(WpAiBridgeTargetVault::PURPOSE)->first();
     }
 
     private function configuration(string $targetRecordId): object
@@ -1675,19 +1629,17 @@ final readonly class WpAiBridgeTargetConnectionService
     private function failClaim(string $targetRecordId, string $stateHash, string $reason, bool $notSent = false): void
     {
         $this->withLockedTarget($targetRecordId, function (Target $locked) use ($stateHash, $reason, $notSent): void {
-            $flow = DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $locked->getKey())
+            $flow = DownstreamOAuthStore::targetFlows()->where('target_record_id', $locked->getKey())
                 ->where('state_hash', $stateHash)->first();
             if ($flow === null || $flow->consumed_at === null) {
                 return;
             }
-            if ($notSent && now()->lessThan($flow->expires_at)) {
-                DB::table('wp_ai_bridge_oauth_flows')->where('id', $flow->id)
-                    ->update(['consumed_at' => null, 'updated_at' => now()]);
+            if ($notSent && DownstreamOAuthStore::reopenUnsentFlow(DownstreamOAuthGrantScope::forTarget($locked), $flow)) {
                 $this->setFailure($locked, $reason, TargetConnectionState::Pending);
 
                 return;
             }
-            DB::table('wp_ai_bridge_oauth_flows')->where('id', $flow->id)->delete();
+            DownstreamOAuthStore::targetFlows()->where('id', $flow->id)->delete();
             $this->setFailure($locked, $reason, TargetConnectionState::ReconnectRequired);
         });
     }
@@ -1761,7 +1713,7 @@ final readonly class WpAiBridgeTargetConnectionService
 
         return ! $this->credential($target) instanceof TargetCredential
             && ! $this->hasRevocationIntent($target) && ! $this->hasRefreshIntent($target)
-            && ! DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $target->getKey())->exists();
+            && ! DownstreamOAuthStore::targetFlows()->where('target_record_id', $target->getKey())->exists();
     }
 
     private function setFailure(Target $target, string $reason, TargetConnectionState $state): void
@@ -1788,26 +1740,15 @@ final readonly class WpAiBridgeTargetConnectionService
      */
     private function postOAuthForm(string $url, array $form, ?LocalSocks5Route $relay, Closure $beforeDispatch): SafeHttpResponse
     {
-        try {
-            $assertion = $this->identity->assertion($url);
-        } catch (Exception) {
-            throw new OutboundRequestException('client_assertion_unavailable',
-                'WordPress OAuth client assertion could not be prepared.', [
-                    'failure_origin' => 'gateway_admission',
-                    'failure_stage' => 'admission',
-                ], true);
-        }
-
-        try {
-            return $this->http->postForm($url, [
-                ...$form,
+        return $this->oauthExchange->postForm($url, $form, fn (): array => [
+            'form' => [
                 'client_assertion_type' => GatewayBridgeClientIdentity::ASSERTION_TYPE,
-                'client_assertion' => $assertion,
-            ], relay: $relay, beforeDispatch: $beforeDispatch);
-        } catch (UnsafeOutboundTarget $exception) {
-            throw new OutboundRequestException('unsafe_target',
-                'WordPress OAuth endpoint failed outbound security policy.', $exception->diagnostics(), true);
-        }
+                'client_assertion' => $this->identity->assertion($url),
+            ],
+            'headers' => [],
+        ], $relay, $beforeDispatch,
+            'WordPress OAuth client assertion could not be prepared.',
+            'WordPress OAuth endpoint failed outbound security policy.');
     }
 
     /** @param array<string,mixed> $document
@@ -1892,11 +1833,6 @@ final readonly class WpAiBridgeTargetConnectionService
         $safe = strtolower(preg_replace('/[^A-Za-z0-9_.-]+/', '_', $value) ?? 'error');
 
         return trim($safe, '_') !== '' ? trim($safe, '_') : 'error';
-    }
-
-    private function randomBase64Url(int $bytes): string
-    {
-        return rtrim(strtr(base64_encode(random_bytes($bytes)), '+/', '-_'), '=');
     }
 
     private function databaseSessionId(): ?int
