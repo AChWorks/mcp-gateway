@@ -29,7 +29,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixt
             await page.getByRole('link',{name:'Browse capabilities'}).click();
             await page.getByText('ssh-command-run',{exact:true}).first().waitFor();
             await assertLayout();
-            await page.getByRole('row').filter({hasText:'ssh-command-run'}).getByRole('link',{name:'Details'}).click();
+            await page.getByRole('row').filter({has:page.getByText('ssh-command-run',{exact:true})}).getByRole('link',{name:'Details'}).click();
             await page.getByRole('heading',{name:'ssh-command-run',exact:true}).waitFor();
             await assertLayout();
             await page.getByRole('link',{name:'Back to results'}).click();
