@@ -42,7 +42,8 @@ final class OpenApiOperationCatalog
         if ($offset < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Invalid API catalog pagination.');
         }
-        $matches = [];
+        $items = [];
+        $total = 0;
         foreach ($spec['paths'] as $path => $definitions) {
             if (! is_string($path) || ! is_array($definitions)) {
                 continue;
@@ -58,6 +59,12 @@ final class OpenApiOperationCatalog
                 $tags = array_values(array_filter((array) ($operation['tags'] ?? []), 'is_string'));
                 if ($search !== null && $search !== ''
                     && stripos($path.' '.$method.' '.$summary.' '.$operationId.' '.implode(' ', $tags), $search) === false) {
+                    continue;
+                }
+                // Search/count uses metadata only. Resolve schema references
+                // only for the requested page, not every matching operation.
+                $position = $total++;
+                if ($position < $offset || count($items) >= $limit) {
                     continue;
                 }
                 $parameterEntries = array_merge(
@@ -88,7 +95,7 @@ final class OpenApiOperationCatalog
                         }
                     }
                 }
-                $matches[] = [
+                $items[] = [
                     'method' => strtoupper($method),
                     'path' => $path,
                     'operation_id' => $operationId !== '' ? $operationId : null,
@@ -102,10 +109,9 @@ final class OpenApiOperationCatalog
                 ];
             }
         }
-        $total = count($matches);
 
         return [
-            'operations' => array_slice($matches, $offset, $limit),
+            'operations' => $items,
             'next_offset' => $total > $offset + $limit ? $offset + $limit : null,
             'total' => $total,
         ];

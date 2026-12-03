@@ -145,6 +145,60 @@ JSON;
         self::assertSame('object', $catalog['operations'][2]['request_body']['content']['application/json']['schema']['type']);
     }
 
+    public function test_large_catalog_pagination_preserves_filtered_order_counts_and_resolved_schemas(): void
+    {
+        $catalog = new OpenApiOperationCatalog;
+        $spec = [
+            'openapi' => '3.1.0',
+            'paths' => [],
+            'components' => [
+                'schemas' => ['Payload' => ['type' => 'object', 'properties' => ['value' => ['type' => 'string']]]],
+                'parameters' => ['Tenant' => ['name' => 'tenant', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']]],
+            ],
+        ];
+        $expected = [];
+        for ($i = 0; $i < 137; $i++) {
+            $path = '/items/'.$i.'/{tenant}';
+            $spec['paths'][$path] = [
+                'parameters' => [['$ref' => '#/components/parameters/Tenant']],
+                'get' => ['operationId' => 'read.'.$i, 'summary' => 'Read item '.$i, 'tags' => ['read']],
+                'post' => [
+                    'operationId' => 'write.'.$i, 'summary' => 'Write item '.$i,
+                    'tags' => [$i % 2 === 0 ? 'selected' : 'other'],
+                    'requestBody' => ['required' => true, 'content' => ['application/json' => ['schema' => ['$ref' => '#/components/schemas/Payload']]]],
+                ],
+            ];
+            if ($i % 2 === 0) {
+                $expected[] = 'write.'.$i;
+            }
+        }
+        $seen = [];
+        $offset = 0;
+        do {
+            $page = $catalog->page($spec, $offset, 11, 'selected');
+            self::assertSame(count($expected), $page['total']);
+            foreach ($page['operations'] as $entry) {
+                $seen[] = $entry['operation_id'];
+                self::assertSame('POST', $entry['method']);
+                self::assertSame('tenant', $entry['parameters'][0]['name']);
+                self::assertSame(['type' => 'string'], $entry['request_body']['content']['application/json']['schema']['properties']['value']);
+            }
+            $offset = $page['next_offset'];
+        } while ($offset !== null);
+        self::assertSame($expected, $seen);
+        self::assertSame([
+            'operations' => [], 'next_offset' => null, 'total' => count($expected),
+        ], $catalog->page($spec, 100, 20, 'selected'));
+        self::assertSame([
+            'operations' => [], 'next_offset' => null, 'total' => 0,
+        ], $catalog->page($spec, search: 'not-present'));
+
+        $boundary = $catalog->page($spec, 1, 2);
+        self::assertSame(274, $boundary['total']);
+        self::assertSame(['write.0', 'read.1'], array_column($boundary['operations'], 'operation_id'));
+        self::assertSame(3, $boundary['next_offset']);
+    }
+
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void
     {
         $catalog = new OpenApiOperationCatalog;
