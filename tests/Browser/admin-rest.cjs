@@ -1,6 +1,8 @@
 'use strict';
 // Existing disposable loopback fixture; all provider traffic is mocked.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {chromium} = require('playwright');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
@@ -23,6 +25,102 @@ async function confirm(page, selector) {
     await password.fill('isolated-browser-password');
     const approval = password.locator('xpath=ancestor::form[1]').locator('[data-admin-owner-approval-input]:visible');
     if (await approval.count()) await approval.check();
+}
+
+async function serviceWorkflow(page, variant) {
+    const id = 'browser-rest-service-' + variant;
+    const target = base + '/admin/targets/' + id;
+    const ledger = path.join(process.env.LARAVEL_STORAGE_PATH, 'rest-service-events');
+    const events = () => fs.existsSync(ledger) ? fs.readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean) : [];
+    let offset = events().length;
+    const expectEvents = expected => {
+        const now = events();
+        assert.deepEqual(now.slice(offset), expected, 'Unexpected service provider effects');
+        offset = now.length;
+    };
+    const absentSecrets = async () => {
+        const html = await page.content();
+        for (const value of ['browser-service-secret-first','browser-service-secret-second','browser-service-secret-bad',
+            'browser-service-token-first','browser-service-token-second']) assert.ok(!html.includes(value), 'Service credential appeared in HTML');
+    };
+    const atTarget = () => page.waitForURL(url => url.pathname === new URL(target).pathname);
+    const verify = async expected => {
+        await page.getByRole('button', {name: 'Verify configured GET request'}).click();
+        await page.getByText(expected, {exact: true}).first().waitFor();
+        await absentSecrets();
+    };
+    const configure = async (secret, discover, expected) => {
+        await page.getByRole('link', {name: 'OAuth provider settings'}).click();
+        if (discover) {
+            await page.locator('#rest-discovery-issuer').fill('https://provider.browser.test/rest-service');
+            await page.getByRole('button', {name: 'Discover provider', exact: true}).click();
+            await page.getByRole('heading', {name: 'Review discovered provider'}).waitFor();
+            expectEvents(['metadata']);
+        } else {
+            await page.locator('#rest-oauth-issuer').fill('https://provider.browser.test/rest-service');
+            await page.locator('#rest-oauth-token_endpoint').fill('https://provider.browser.test/rest-service/token');
+        }
+        assert.equal(await page.locator('#rest-oauth-oauth_client_secret').inputValue(), '');
+        assert.equal(await page.locator('#rest-oauth-authorization_endpoint').count(), 0);
+        await page.locator('#rest-oauth-client_id').fill('fixture-service');
+        await page.locator('#rest-oauth-client-auth').selectOption('client_secret_basic');
+        await page.locator('#rest-oauth-scopes').fill('read');
+        if (secret !== null) await page.locator('#rest-oauth-oauth_client_secret').fill(secret);
+        await confirm(page, '#rest-oauth-current_password');
+        await page.getByRole('button', {name: 'Save provider configuration'}).click();
+        await page.getByText(expected, {exact: true}).first().waitFor();
+        await absentSecrets();
+        expectEvents([]);
+    };
+    const saved = 'OAuth provider settings saved. This is not an API connection test.';
+    const success = 'Configured read-only GET verification succeeded (HTTP 200).';
+    await page.goto(base + '/admin/targets/create?connector_type=generic_rest');
+    const field = name => page.locator('#rest-create-' + name);
+    await page.locator('#target_id').fill(id);
+    await page.locator('#display_name').fill('Browser REST service ' + variant);
+    await field('rest_base_url').fill('https://rest.browser.test/service');
+    await field('rest_auth_mode').selectOption('client_credentials');
+    await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
+    await field('rest_probe_path').fill('/health');
+    await confirm(page, '#rest-create-current_password');
+    await page.getByRole('button', {name: 'Register Target', exact: true}).click();
+    await atTarget();
+    assert.equal(await page.getByRole('link',{name:'Your connection',exact:true}).count(),0);
+    assert.equal(await page.getByRole('button',{name:'Verify configured GET request'}).count(),0);
+    expectEvents([]);
+    // Missing secret is a real server-side validation failure. Saving does
+    // not acquire a token or execute a downstream GET.
+    await configure(null, false, 'OAuth provider setup could not complete. Review the settings and diagnostic reference.');
+    await page.goto(target);
+    await configure('browser-service-secret-first', true, saved);
+    await atTarget();
+    await verify(success);
+    expectEvents(['token-first','health-first']);
+    await verify(success);
+    expectEvents(['health-first']);
+    // Identical rediscovery with blank secret must retain the same grant.
+    await configure(null, true, saved);
+    await verify(success);
+    expectEvents(['health-first']);
+    // Replacement invalidates the prior grant. A rejected token request
+    // must not dispatch the protected GET or silently reuse the old token.
+    await configure('browser-service-secret-bad', true, saved);
+    await verify('REST connection check failed: oauth_invalid_client.');
+    expectEvents(['token-rejected']);
+    await configure('browser-service-secret-second', true, saved);
+    await verify(success);
+    expectEvents(['token-second','health-second']);
+    await layout(page, variant + ' service verified');
+    await page.getByText('Remove stored credentials (advanced)',{exact:true}).click();
+    await page.getByRole('button',{name:'Delete stored REST credentials'}).click();
+    await page.getByText(/Stored REST credentials were removed locally/).first().waitFor();
+    assert.equal(await page.getByRole('button',{name:'Verify configured GET request'}).count(),0);
+    await absentSecrets();
+    expectEvents([]);
+    await page.getByRole('link',{name:'OAuth provider settings'}).click();
+    assert.equal(await page.locator('#rest-oauth-oauth_client_secret').inputValue(),'');
+    await page.getByText('Not configured',{exact:true}).first().waitFor();
+    console.log('PASS: REST service ' + variant + ': server validation, discovery, blank retention, rotation, rejected token/no GET, recovery, local disconnect, no secret echo');
 }
 
 (async () => {
@@ -118,6 +216,7 @@ async function confirm(page, selector) {
             await page.getByLabel('Disconnect my personal account').check();
             await page.getByRole('button', {name: 'Disconnect', exact: true}).click();
             await page.getByText('Not linked', {exact: true}).first().waitFor();
+            await serviceWorkflow(page, variant);
             assert.deepEqual(errors, []);
             await context.close();
             console.log('PASS: REST ' + variant + ': enrollment, uploaded catalog, auth mode, provider review, denial/retry, personal disconnect, responsive themes');

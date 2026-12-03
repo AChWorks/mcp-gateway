@@ -102,6 +102,48 @@ $app->instance(DnsResolver::class, new class implements DnsResolver
 
 Http::preventStrayRequests();
 Http::fake(static function (OutboundRequest $request) {
+    // Service OAuth is independent of the existing personal provider. Record
+    // only synthetic event names, not credentials or request bodies.
+    $serviceIssuer = 'https://provider.browser.test/rest-service';
+    $serviceEvent = static function (string $event): void {
+        if (file_put_contents(storage_path('rest-service-events'), $event."\n", FILE_APPEND | LOCK_EX) === false) {
+            throw new RuntimeException('Service fixture event could not be recorded.');
+        }
+    };
+    if ($request->url() === 'https://provider.browser.test/.well-known/oauth-authorization-server/rest-service'
+        && $request->method() === 'GET' && ! $request->hasHeader('Authorization')) {
+        $serviceEvent('metadata');
+
+        return Http::response(['issuer' => $serviceIssuer, 'token_endpoint' => $serviceIssuer.'/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']]);
+    }
+    if ($request->url() === $serviceIssuer.'/token' && $request->method() === 'POST') {
+        parse_str($request->body(), $form);
+        if ($form !== ['grant_type' => 'client_credentials', 'scope' => 'read']) {
+            throw new RuntimeException('Unexpected service grant form.');
+        }
+        foreach (['first', 'second'] as $revision) {
+            if ($request->hasHeader('Authorization', 'Basic '.base64_encode('fixture-service:browser-service-secret-'.$revision))) {
+                $serviceEvent('token-'.$revision);
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'browser-service-token-'.$revision,
+                    'expires_in' => 3600, 'scope' => 'read']);
+            }
+        }
+        $serviceEvent('token-rejected');
+
+        return Http::response(['error' => 'invalid_client'], 401);
+    }
+    if ($request->url() === 'https://rest.browser.test/service/health' && $request->method() === 'GET') {
+        foreach (['first', 'second'] as $revision) {
+            if ($request->hasHeader('Authorization', 'Bearer browser-service-token-'.$revision)) {
+                $serviceEvent('health-'.$revision);
+
+                return Http::response(['status' => 'fixture']);
+            }
+        }
+        throw new RuntimeException('Unexpected service API credential.');
+    }
     if ($request->url() === 'https://rest.browser.test/v1' && $request->method() === 'HEAD') {
         return Http::response('', $request->hasHeader('Authorization') ? 500 : 401);
     }
