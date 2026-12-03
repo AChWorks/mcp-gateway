@@ -159,7 +159,7 @@ final readonly class GenericMcpOperations
 
                 return ['ok' => ! $failed, 'outcome' => $failed ? 'unknown' : 'completed',
                     ...($failed ? ['error' => 'downstream_tool_error', 'retry_safe' => false,
-                        '_diagnostics' => $connection->redactSecrets($this->transport->toolErrorEvidence($result, $connection->authorizationHeader() ?? ''))] : []),
+                        '_diagnostics' => $this->transport->toolErrorEvidence($result, $connection)] : []),
                     'result' => $projected['value'], 'projection' => $this->projectionEvidence($projected),
                     'protocol' => $connection->protocol->value];
             });

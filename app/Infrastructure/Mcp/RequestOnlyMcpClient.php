@@ -127,7 +127,7 @@ final readonly class RequestOnlyMcpClient
                 : new OutboundMcpFailure('downstream_tool_error', 'unknown', 'operation',
                     'Downstream MCP reported an application tool failure.', [
                         'mutation_risk' => $mutationRisk,
-                        ...$this->transport->toolErrorEvidence($result, $bound->authorizationHeader()),
+                        ...$this->transport->toolErrorEvidence($result, new OutboundMcpConnection($bound->resourceUrl, $bound->authorizationHeader(), $correlationId)),
                     ]);
         }
 

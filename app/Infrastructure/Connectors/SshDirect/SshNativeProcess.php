@@ -27,7 +27,14 @@ final class SshNativeProcess
 
     private int $stderrBytes = 0;
 
-    private string $stderrTail = '';
+    /** @var resource|null Independent, bounded local OpenSSH logging channel. */
+    private $nativeLog = null;
+
+    private int $nativeLogBytes = 0;
+
+    private string $nativeLogTail = '';
+
+    private bool $channelObserved = false;
 
     private ?int $exitCode = null;
 
@@ -40,8 +47,8 @@ final class SshNativeProcess
 
     private const CHUNK_BYTES = 8192;
 
-    // Diagnostic retention, not a limit on peer stderr output.
-    private const STDERR_TAIL_BYTES = 8192;
+    // Native client diagnostic retention, not a limit on peer stderr output.
+    private const NATIVE_LOG_TAIL_BYTES = 8192;
 
     /**
      * @param  list<string>  $argv
@@ -58,9 +65,19 @@ final class SshNativeProcess
         private readonly int $deadlineNs,
         private readonly int $stdoutBudget,
         private readonly string $directory,
+        private readonly string $loginIdentity,
     ) {
         $this->askpass = $askpass;
         try {
+            // OpenSSH -E uses its own logging descriptor rather than the
+            // remote process stderr stream. A private FIFO keeps this evidence
+            // bounded without storing raw logs or requiring an extra daemon.
+            // When the host lacks the optional FIFO capability, retain a
+            // truthful channel failure instead of guessing from mixed stderr.
+            $this->nativeLog = $this->openNativeLog();
+            if (is_resource($this->nativeLog)) {
+                array_splice($argv, 1, 0, ['-E', $this->directory.'/native.log']);
+            }
             $process = @proc_open($argv, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
                 $pipes, $directory, $environment, ['bypass_shell' => true]);
             if (! is_resource($process)) {
@@ -128,6 +145,7 @@ final class SshNativeProcess
             $stat = @lstat($path);
             if (is_array($stat) && ($stat['mode'] & 0170000) === 0140000
                 && ($stat['mode'] & 0077) === 0 && $this->running()) {
+                $this->channelObserved = true;
                 $this->forwardPath = $path;
                 $this->forwardIdentity = ['dev' => $stat['dev'], 'ino' => $stat['ino']];
 
@@ -141,6 +159,7 @@ final class SshNativeProcess
     {
         $this->assertDeadline();
         $this->drainStderr();
+        $this->drainNativeLog();
         $path = $this->forwardPath;
         if ($this->closed || $path === null || ! $this->running()) {
             $this->fail('native_ssh_forward_unavailable');
@@ -155,11 +174,12 @@ final class SshNativeProcess
         return $path;
     }
 
-    /** @return array{native_ssh_stderr_bytes:int,native_ssh_exit_code:?int} */
+    /** @return array{native_ssh_stderr_bytes:int,native_ssh_exit_code:?int,native_ssh_client_log_bytes:int,native_ssh_channel_observed:bool} */
     public function evidence(): array
     {
         // Never expose arbitrary stderr (it may contain remote secrets).
-        return ['native_ssh_stderr_bytes' => $this->stderrBytes, 'native_ssh_exit_code' => $this->exitCode];
+        return ['native_ssh_stderr_bytes' => $this->stderrBytes, 'native_ssh_exit_code' => $this->exitCode,
+            'native_ssh_client_log_bytes' => $this->nativeLogBytes, 'native_ssh_channel_observed' => $this->channelObserved];
     }
 
     /**
@@ -186,6 +206,7 @@ final class SshNativeProcess
         $until = hrtime(true) + 100_000_000;
         while (is_resource($this->process) && $this->running() && hrtime(true) < $until) {
             $this->drainStderr();
+            $this->drainNativeLog();
             usleep(1000);
         }
         if (is_resource($this->process) && $this->running()) {
@@ -193,6 +214,7 @@ final class SshNativeProcess
             $until = hrtime(true) + 100_000_000;
             while ($this->running() && hrtime(true) < $until) {
                 $this->drainStderr();
+                $this->drainNativeLog();
                 usleep(1000);
             }
             if ($this->running()) {
@@ -200,6 +222,12 @@ final class SshNativeProcess
             }
         }
         $this->drainStderr();
+        $this->drainNativeLog();
+        if (is_resource($this->nativeLog)) {
+            fclose($this->nativeLog);
+            $this->nativeLog = null;
+        }
+        $this->nativeLogTail = '';
         foreach ($this->pipes as $pipe) {
             if (is_resource($pipe)) {
                 fclose($pipe);
@@ -218,7 +246,7 @@ final class SshNativeProcess
 
     public static function cleanupDirectory(string $directory): void
     {
-        foreach (['askpass', 'askpass.sock', 'key', 'known_hosts', 'forward.sock'] as $name) {
+        foreach (['askpass', 'askpass.sock', 'key', 'known_hosts', 'forward.sock', 'native.log', 'relay.failed'] as $name) {
             $path = $directory.'/'.$name;
             if (file_exists($path) || is_link($path) || @filetype($path) === 'socket') {
                 @unlink($path);
@@ -247,8 +275,15 @@ final class SshNativeProcess
             $read[] = $this->askpass;
         }
         $write = $writing ? [$this->pipes[0]] : [];
-        if (! $this->running() && is_resource($this->askpass)) {
-            $read = array_values(array_filter($read, fn ($stream): bool => $stream !== $this->askpass));
+        if ($this->running()) {
+            if (is_resource($this->nativeLog)) {
+                $read[] = $this->nativeLog;
+            }
+        } else {
+            $this->drainNativeLog();
+            if (is_resource($this->askpass)) {
+                $read = array_values(array_filter($read, fn ($stream): bool => $stream !== $this->askpass));
+            }
         }
         $remaining = min($this->deadlineNs - hrtime(true), $pollNs ?? PHP_INT_MAX);
         if ($remaining <= 0) {
@@ -268,10 +303,15 @@ final class SshNativeProcess
                 $this->answerPrompt();
             } elseif ($stream === ($this->pipes[2] ?? null)) {
                 $this->drainStderr();
+            } elseif ($stream === $this->nativeLog) {
+                $this->drainNativeLog();
             } else {
                 $chunk = @fread($stream, self::CHUNK_BYTES);
                 if (! is_string($chunk)) {
                     $this->fail('native_ssh_read_failed');
+                }
+                if ($chunk !== '') {
+                    $this->channelObserved = true;
                 }
                 $this->stdout .= $chunk;
                 if (strlen($this->stdout) > $this->stdoutBudget + self::CHUNK_BYTES) {
@@ -325,7 +365,40 @@ final class SshNativeProcess
         $chunk = @fread($stderr, self::CHUNK_BYTES);
         if (is_string($chunk) && $chunk !== '') {
             $this->stderrBytes += strlen($chunk);
-            $this->stderrTail = substr($this->stderrTail.$chunk, -self::STDERR_TAIL_BYTES);
+        }
+    }
+
+    /** @return resource|null */
+    private function openNativeLog(): mixed
+    {
+        $path = $this->directory.'/native.log';
+        if (! function_exists('posix_mkfifo') || ! @posix_mkfifo($path, 0600)) {
+            return null;
+        }
+        // On the supported Linux host an O_RDWR FIFO open cannot wait for
+        // the child writer. Keep it open until the owned process retires.
+        $stream = @fopen($path, 'r+');
+        if (! is_resource($stream) || ! stream_set_blocking($stream, false)) {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+            @unlink($path);
+
+            return null;
+        }
+
+        return $stream;
+    }
+
+    private function drainNativeLog(): void
+    {
+        if (! is_resource($this->nativeLog)) {
+            return;
+        }
+        $chunk = @fread($this->nativeLog, self::CHUNK_BYTES);
+        if (is_string($chunk) && $chunk !== '') {
+            $this->nativeLogBytes += strlen($chunk);
+            $this->nativeLogTail = substr($this->nativeLogTail.$chunk, -self::NATIVE_LOG_TAIL_BYTES);
         }
     }
 
@@ -351,13 +424,22 @@ final class SshNativeProcess
 
     private function fail(string $reason): never
     {
-        if ($reason === 'native_ssh_channel_closed' || $reason === 'native_ssh_read_failed' || $reason === 'native_ssh_write_failed') {
-            $this->drainStderr();
+        $this->drainStderr();
+        $this->drainNativeLog();
+        $this->running();
+        if (! $this->channelObserved && in_array($reason, [
+            'native_ssh_channel_closed', 'native_ssh_read_failed', 'native_ssh_write_failed',
+            'native_ssh_forward_unavailable',
+        ], true)) {
+            // Only independently captured native client diagnostics and a
+            // local proxy helper's exact setup-failure marker are evidence
+            // of connection failure. Remote application stderr is never
+            // parsed, even if it arrives before the first MCP frame.
             $reason = match (true) {
-                str_contains($this->stderrTail, 'Host key verification failed'), str_contains($this->stderrTail, 'REMOTE HOST IDENTIFICATION HAS CHANGED') => 'host_key_mismatch',
-                str_contains($this->stderrTail, 'Permission denied') => 'authentication_failed',
-                str_contains($this->stderrTail, 'subsystem request failed') => 'native_ssh_subsystem_unavailable',
-                str_contains($this->stderrTail, 'Gateway SSH Relay proxy failed') => 'relay_unavailable',
+                is_file($this->directory.'/relay.failed') => 'relay_unavailable',
+                preg_match('/^Host key verification failed\.\r?$/m', $this->nativeLogTail) === 1 => 'host_key_mismatch',
+                preg_match('~^'.preg_quote($this->loginIdentity, '~').': Permission denied \([a-z0-9,-]+\)\.\r?$~m', $this->nativeLogTail) === 1 => 'authentication_failed',
+                preg_match('/^subsystem request failed on channel [0-9]+\r?$/m', $this->nativeLogTail) === 1 => 'native_ssh_subsystem_unavailable',
                 default => $reason,
             };
         }

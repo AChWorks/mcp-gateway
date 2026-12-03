@@ -630,12 +630,14 @@ final readonly class OutboundMcpTransport
      * @param  array<string,mixed>  $result
      * @return array<string,mixed>
      */
-    public function toolErrorEvidence(array $result, string $authorization): array
+    public function toolErrorEvidence(array $result, OutboundMcpConnection $connection): array
     {
         $texts = [];
         foreach ($result['content'] ?? [] as $block) {
             if ($block instanceof stdClass && ($block->type ?? null) === 'text' && is_string($block->text ?? null)) {
-                $texts[] = self::redactText($block->text, $authorization);
+                // Replace all known credentials on the original text before
+                // generic pattern processing or serialization/truncation.
+                $texts[] = DiagnosticRedactor::text($connection->redactSecrets($block->text));
             }
         }
 

@@ -13,7 +13,10 @@ use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpService;
+use App\Infrastructure\Mcp\OutboundMcpConnection;
+use App\Infrastructure\Mcp\OutboundMcpTransport;
 use App\Models\User;
+use App\Support\OperationDiagnostics;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -118,6 +121,41 @@ final class PrivateMcpBindingTest extends TestCase
         $configuration = GenericMcpTargetConfig::query()->sole();
         self::assertSame(['literal argument', '  leading spaces  '], $configuration->service()->arguments);
         $this->get('/admin/targets/private-service')->assertOk()->assertDontSee('literal argument');
+    }
+
+    public function test_connection_error_text_is_redacted_before_diagnostic_serialization_and_truncation(): void
+    {
+        config()->set('activity.diagnostic_details_max_bytes', 1024);
+        $secret = 'synthetic"ssh\\credential-tail';
+        $bearer = 'fixture-http-bearer';
+        foreach ([null, 'Bearer '.$bearer] as $authorization) {
+            $connection = new OutboundMcpConnection('fixture', $authorization, 'fixture',
+                extraSecrets: [$secret]);
+            $first = 'Useful diagnostic '.$secret.($authorization === null ? '' : ' '.$bearer);
+            $text = [$first, str_repeat('x', 1018 - strlen(json_encode([$first], JSON_THROW_ON_ERROR))).$secret.str_repeat('z', 128)];
+            $safe = array_map(static fn (string $value): string => str_replace([$secret, $bearer], '[redacted]', $value), $text);
+            $expected = OperationDiagnostics::safeContext(['source_error_details' => $safe]);
+            self::assertTrue($expected['source_error_details_truncated']);
+            // Demonstrate why redacting the already-normalized excerpt
+            // does not provide the same credential custody guarantee.
+            self::assertNotSame($expected, $connection->redactSecrets(OperationDiagnostics::safeContext(['source_error_details' => $text])));
+            $wire = ['isError' => true, 'content' => array_map(static fn (string $value): object => (object) ['type' => 'text', 'text' => $value], $text)];
+            self::assertSame($expected, app(OutboundMcpTransport::class)->toolErrorEvidence($wire, $connection));
+        }
+    }
+
+    public function test_optional_native_runtime_failure_preserves_private_ssh_stage(): void
+    {
+        $owner = $this->owner();
+        $this->parent();
+        $child = app(GenericMcpTargetAdapter::class)->register($this->fields(), $owner);
+        $child->forceFill(['connection_state' => 'connected'])->save();
+        config()->set('generic_mcp.openssh_binary', '/nonexistent-fixture-openssh');
+        $result = app(GenericMcpOperations::class)->catalog($owner, $child->target_id);
+        self::assertSame('native_ssh_unavailable', $result['error']);
+        self::assertSame('not_executed', $result['outcome']);
+        self::assertSame('private_mcp_ssh', $result['diagnostics']['failure_stage']);
+        self::assertTrue($result['diagnostics']['request_not_sent']);
     }
 
     public function test_independent_relay_is_rejected_for_a_private_service(): void

@@ -46,6 +46,13 @@ stop_fixture() {
     sudo userdel -r "${fixture_user}" >/dev/null 2>&1 || true
   fi
 
+  if [[ -f "${root}/private-mcp-state-dir" ]]; then
+    state_dir="$(cat "${root}/private-mcp-state-dir")"
+    if [[ "${state_dir}" =~ ^/tmp/mcp-gateway-private-state\.[a-zA-Z0-9]{8}$ ]]; then
+      sudo rm -f -- "${state_dir}/events"
+      sudo rmdir -- "${state_dir}"
+    fi
+  fi
   rm -rf "${root}"
 }
 
@@ -244,6 +251,19 @@ EOF_CONFIG
 
 sudo install -m 755 -o root -g root "tests/Support/sftp-hostile-fixture.py" "/home/${fixture_user}/.mcp-hostile-sftp.py"
 sudo install -m 755 -o root -g root "tests/Support/private-mcp-fixture.py" "/home/${fixture_user}/.mcp-private-service.py"
+# A fixture-only effect ledger is observable by the runner and writable by
+# the disposable SSH login. It records only catalog/effect labels.
+private_mcp_state="$(mktemp -d /tmp/mcp-gateway-private-state.XXXXXXXX)"
+printf '%s\n' "${private_mcp_state}" > "${root}/private-mcp-state-dir"
+# The runner workspace may not be traversable by the isolated OS login.
+# Use only this separate, group-accessible fixture directory for the ledger.
+sudo chown "${fixture_user}:$(id -gn)" "${private_mcp_state}"
+sudo chmod 0750 "${private_mcp_state}"
+private_mcp_events="${private_mcp_state}/events"
+sudo install -m 0660 -o "${fixture_user}" -g "$(id -gn)" /dev/null "${private_mcp_events}"
+sudo -u "${fixture_user}" test -w "${private_mcp_events}"
+test -r "${private_mcp_events}"
+test -w "${private_mcp_events}"
 # The ordinary modern fixture still has TCP forwarding disabled. The private
 # MCP endpoint has its own narrowly configured loopback test daemon.
 start_daemon modern "${ports[0]}" "ListenAddress ::1" "Subsystem sftp internal-sftp" \
@@ -258,13 +278,13 @@ start_daemon private-mcp 46259 "AllowStreamLocalForwarding local" \
 # TCP forwarding enabled here too. Only the ephemeral fixture login is valid.
 start_daemon private-mcp-unix 46260 "AllowStreamLocalForwarding local" \
   "Match User ${fixture_user}" "AllowTcpForwarding local" "PermitOpen any"
-python3 tests/Support/private-mcp-fixture.py tcp 46258 > "${root}/private-mcp-tcp.log" 2>&1 &
+python3 tests/Support/private-mcp-fixture.py tcp 46258 "--events=${private_mcp_events}" > "${root}/private-mcp-tcp.log" 2>&1 &
 printf '%s\n' "$!" > "${root}/private-mcp-tcp.pid"
 # The SSH channel opens the remote socket as the authenticated OS user,
 # not as the CI runner. Put it inside that user's existing private directory,
 # and run the peer under that identity rather than granting global access.
 private_mcp_socket="/home/${fixture_user}/.mcp-stream-private/private-mcp.sock"
-sudo -u "${fixture_user}" /usr/bin/python3 "/home/${fixture_user}/.mcp-private-service.py" unix "${private_mcp_socket}" > "${root}/private-mcp-unix.log" 2>&1 &
+sudo -u "${fixture_user}" /usr/bin/python3 "/home/${fixture_user}/.mcp-private-service.py" unix "${private_mcp_socket}" "--events=${private_mcp_events}" > "${root}/private-mcp-unix.log" 2>&1 &
 printf '%s\n' "$!" > "${root}/private-mcp-unix.pid"
 for _ in $(seq 1 50); do
   if sudo -u "${fixture_user}" test -S "${private_mcp_socket}" && timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/46258' 2>/dev/null; then
@@ -481,6 +501,7 @@ SSH_FIXTURE_PRIVATE_MCP_UNIX_PORT=46260
 SSH_FIXTURE_PRIVATE_MCP_HTTP_PORT=46258
 SSH_FIXTURE_PRIVATE_MCP_SOCKET=${private_mcp_socket}
 SSH_FIXTURE_PRIVATE_MCP_SCRIPT=/home/${fixture_user}/.mcp-private-service.py
+SSH_FIXTURE_PRIVATE_MCP_EVENTS=${private_mcp_events}
 SSH_FIXTURE_REVERSE_PORT=46250
 SSH_FIXTURE_REVERSE_CONTROL_PORT=${ports[11]}
 SSH_FIXTURE_RELAY_SOCKS_PORT=46251

@@ -4,6 +4,8 @@ namespace Tests\Feature\Targets;
 
 use App\Application\Access\AccessControl;
 use App\Application\Access\UserAccessManager;
+use App\Application\Access\VerifiedExecutionContext;
+use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Targets\ConnectionRelayAdministration;
 use App\Application\Targets\GenericMcpOperations;
 use App\Application\Targets\SshTargetRegistration;
@@ -15,7 +17,13 @@ use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Models\User;
+use App\Support\CorrelationId;
+use App\Support\OperationDiagnostics;
+use Closure;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use phpseclib4\Crypt\PublicKeyLoader;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -59,7 +67,7 @@ final class SshPrivateMcpFixtureTest extends TestCase
         return $value;
     }
 
-    private function parentTarget(string $auth, string $route = 'direct', ?string $http = null, bool $wrongPin = false): Target
+    private function parentTarget(string $auth, string $route = 'direct', ?string $http = null, bool $wrongPin = false, ?string $loginSecret = null, ?string $keyPassphrase = null, ?int $relayPort = null): Target
     {
         $this->actingAs($this->owner);
         $relay = null;
@@ -69,7 +77,7 @@ final class SshPrivateMcpFixtureTest extends TestCase
                 'control_host' => 'primary-relay.example.test', 'control_port' => (int) $this->env('SSH_FIXTURE_RELAY_CONTROL_PORT'),
                 'control_user' => $this->env('SSH_FIXTURE_USER'),
                 'control_host_key' => trim((string) file_get_contents($this->env('SSH_FIXTURE_REVERSE_CONTROL_HOST_PUB'))),
-                'local_socks_port' => (int) $this->env('SSH_FIXTURE_RELAY_SOCKS_PORT'),
+                'local_socks_port' => $relayPort ?? (int) $this->env('SSH_FIXTURE_RELAY_SOCKS_PORT'),
             ]);
             self::assertTrue(app(ConnectionRelayAdministration::class)->setEnabled($relay, 1, true));
         }
@@ -82,6 +90,12 @@ final class SshPrivateMcpFixtureTest extends TestCase
                 'parent' => ['port' => $reversePort, 'tunnel_identity' => $identity],
             ], JSON_THROW_ON_ERROR));
         }
+        $secret = $loginSecret ?? ($auth === 'password' ? $this->env('SSH_FIXTURE_PASSWORD') : (string) file_get_contents($this->env($auth === 'encrypted' ? 'SSH_FIXTURE_RSA_LOGIN_KEY' : 'SSH_FIXTURE_RSA_LOGIN_KEY_PLAIN')));
+        $passphrase = $auth === 'encrypted' ? $this->env('SSH_FIXTURE_KEY_PASSPHRASE') : null;
+        if ($keyPassphrase !== null) {
+            $secret = PublicKeyLoader::loadPrivateKey($secret, $passphrase)->withPassword($keyPassphrase)->toString('OpenSSH');
+            $passphrase = $keyPassphrase;
+        }
         $target = app(SshTargetRegistration::class)->register('parent', 'Parent SSH', 'fixture.example.test',
             (int) $this->env(match ($http) {
                 'unix' => 'SSH_FIXTURE_PRIVATE_MCP_UNIX_PORT',
@@ -91,8 +105,7 @@ final class SshPrivateMcpFixtureTest extends TestCase
             $this->env('SSH_FIXTURE_USER'),
             trim((string) file_get_contents($this->env($wrongPin ? 'SSH_FIXTURE_WRONG_ED25519_HOST_PUB' : 'SSH_FIXTURE_ED25519_HOST_PUB'))),
             $auth === 'password' ? 'password' : 'private_key',
-            $auth === 'password' ? $this->env('SSH_FIXTURE_PASSWORD') : (string) file_get_contents($this->env($auth === 'encrypted' ? 'SSH_FIXTURE_RSA_LOGIN_KEY' : 'SSH_FIXTURE_RSA_LOGIN_KEY_PLAIN')),
-            $auth === 'encrypted' ? $this->env('SSH_FIXTURE_KEY_PASSPHRASE') : null,
+            $secret, $passphrase,
             routeMode: $route === 'reverse' ? 'reverse' : 'direct', reversePort: $reversePort, tunnelIdentity: $identity,
             connectionRelayId: $relay?->relay_id);
         // Qualification concerns the private connector's independent pin and
@@ -199,6 +212,374 @@ final class SshPrivateMcpFixtureTest extends TestCase
         }
     }
 
+    /** @return array<string,mixed> */
+    private function scenarioFields(Target $parent, string $mode = 'stdio'): array
+    {
+        return ['target_id' => 'scenario-service', 'display_name' => 'Private MCP scenario',
+            'mcp_transport' => 'ssh_stdio', 'mcp_ssh_target' => $parent->target_id,
+            'mcp_executable' => '/usr/bin/python3', 'mcp_arguments' => implode("\n", [
+                $this->env('SSH_FIXTURE_PRIVATE_MCP_SCRIPT'), $mode, '--events='.$this->env('SSH_FIXTURE_PRIVATE_MCP_EVENTS'),
+            ])];
+    }
+
+    private function httpScenario(Target $parent, bool $bearer): Target
+    {
+        return app(GenericMcpTargetAdapter::class)->register([
+            'target_id' => 'scenario-service', 'display_name' => 'Private HTTP scenario',
+            'mcp_transport' => 'ssh_http', 'mcp_ssh_target' => $parent->target_id,
+            'mcp_auth_mode' => $bearer ? 'bearer' : 'none',
+            'mcp_bearer_token' => $bearer ? 'private-fixture-token' : null,
+            'mcp_socket_kind' => 'unix',
+            'mcp_endpoint_url' => 'http://localhost/'.($bearer ? 'bearer' : 'mcp'),
+            'mcp_remote_socket' => $this->env('SSH_FIXTURE_PRIVATE_MCP_SOCKET'),
+        ], $this->owner);
+    }
+
+    private function eventCount(string $kind): int
+    {
+        $lines = file($this->env('SSH_FIXTURE_PRIVATE_MCP_EVENTS'), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        self::assertIsArray($lines);
+
+        return count(array_filter($lines, static fn (string $line): bool => $line === $kind));
+    }
+
+    /** @return list<string> */
+    private function runtimeDirs(): array
+    {
+        $dirs = glob(rtrim(sys_get_temp_dir(), '/').'/gwmcp-*', GLOB_ONLYDIR);
+        self::assertIsArray($dirs);
+        sort($dirs);
+
+        return $dirs;
+    }
+
+    private function runtimeProcessExists(string $directory): bool
+    {
+        // This fixture runs on a disposable Linux CI runner. Inspect only
+        // processes owned by this test UID using the exact owned cwd,
+        // including a surviving helper's deleted directory. Read no argv.
+        foreach (glob('/proc/[0-9]*/cwd') ?: [] as $path) {
+            if (@fileowner(dirname($path)) !== posix_geteuid()) {
+                continue;
+            }
+            $cwd = @readlink($path);
+            if ($cwd === $directory || $cwd === $directory.' (deleted)') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Observe real request-local state using the existing trusted admission
+     * context; no production test hook, arbitrary remote process inspection
+     * or assumption that local cleanup rolls back a remote effect.
+     *
+     * @return array<string,mixed>
+     */
+    private function executeObserved(User $actor, Target $target, string $tool, string $arguments = '{}',
+        ?Closure $onGuard = null, bool $expectProcess = true, bool $expectForward = false): array
+    {
+        $before = $this->runtimeDirs();
+        $seen = [];
+        $processObserved = false;
+        $forwardObserved = false;
+        $this->actingAs($actor);
+        $request = request();
+        $previous = $request->attributes->get(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
+        $previousReference = $request->attributes->get(CorrelationId::ATTRIBUTE);
+        $request->attributes->set(CorrelationId::ATTRIBUTE, (string) Str::uuid());
+        $request->attributes->set(VerifiedExecutionContext::REQUEST_ATTRIBUTE, VerifiedExecutionContext::deferred($actor,
+            function () use ($before, &$seen, &$processObserved, &$forwardObserved, $onGuard): bool {
+                foreach (array_diff($this->runtimeDirs(), $before) as $dir) {
+                    $seen[$dir] = true;
+                    $processObserved = $processObserved || $this->runtimeProcessExists($dir);
+                    $forwardObserved = $forwardObserved || @filetype($dir.'/forward.sock') === 'socket';
+                }
+                $onGuard?->__invoke();
+
+                return true;
+            }));
+        try {
+            $result = app(GenericMcpOperations::class)->execute($actor, $target->target_id, $tool, $arguments);
+        } finally {
+            if ($previous === null) {
+                $request->attributes->remove(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
+            } else {
+                $request->attributes->set(VerifiedExecutionContext::REQUEST_ATTRIBUTE, $previous);
+            }
+            if ($previousReference === null) {
+                $request->attributes->remove(CorrelationId::ATTRIBUTE);
+            } else {
+                $request->attributes->set(CorrelationId::ATTRIBUTE, $previousReference);
+            }
+        }
+        self::assertNotEmpty($seen, 'The real private runtime was entered.');
+        if ($expectProcess) {
+            self::assertTrue($processObserved, 'An owned native process was observed during admission.');
+        }
+        if ($expectForward) {
+            self::assertTrue($forwardObserved, 'The actual request-local Unix forward was observed.');
+        }
+        self::assertSame($before, $this->runtimeDirs(), 'The operation retired its temporary directory and all socket/key artifacts.');
+        foreach (array_keys($seen) as $dir) {
+            self::assertFalse($this->runtimeProcessExists($dir), 'No local SSH or relay helper may survive this invocation.');
+        }
+
+        return $result;
+    }
+
+    /** @return array<string,mixed> */
+    private function retainedDiagnostic(array $result): array
+    {
+        $lookup = app(OperationDiagnosticsMcpToolHandlers::class)->read($this->owner, $result['diagnostic_reference']);
+        self::assertTrue($lookup['ok']);
+        $event = $lookup['events'][0];
+        self::assertSame($result['outcome'] === 'unknown' ? 'unknown' : 'failure', $event['outcome']);
+        self::assertSame($result['error'], $event['error_code']);
+        $stored = DB::table('activity_events')->where('correlation_id', $result['diagnostic_reference'])->value('diagnostic_context');
+        self::assertIsString($stored);
+        self::assertSame(json_decode($stored, true, flags: JSON_THROW_ON_ERROR), $event['diagnostics']);
+
+        return $event['diagnostics'];
+    }
+
+    #[DataProvider('errorTransports')]
+    public function test_private_error_redacts_known_secrets_before_truncation_and_activity(string $transport): void
+    {
+        config()->set('activity.diagnostic_details_max_bytes', 1024);
+        // Only fixture login material; deliberately exercise characters
+        // whose representation changes during diagnostic JSON serialization.
+        $secret = $transport === 'stdio' ? 'fixture"escaped\\passphrase-tail' : $this->env('SSH_FIXTURE_PASSWORD');
+        $bearer = $transport === 'http' ? 'private-fixture-token' : null;
+        $parent = $transport === 'stdio'
+            ? $this->parentTarget('encrypted', keyPassphrase: $secret)
+            : $this->parentTarget('password', http: 'unix');
+        $target = $transport === 'stdio'
+            ? app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner)
+            : $this->httpScenario($parent, true);
+        app(GenericMcpTargetAdapter::class)->test($target);
+
+        $first = 'Useful diagnostic context '.$secret.($bearer === null ? '' : ' '.$bearer);
+        $secondPrefix = str_repeat('x', 1018 - strlen(json_encode([$first], JSON_THROW_ON_ERROR)));
+        $texts = [$first, $secondPrefix.$secret.' end of original diagnostic '.str_repeat('z', 128)];
+        // Independently construct the expected safe evidence BEFORE the
+        // configured 1 KiB boundary; the old order leaked an encoded or
+        // partial unlabeled credential into the retained excerpt.
+        $safeTexts = array_map(static fn (string $text): string => str_replace(
+            $bearer === null ? [$secret] : [$secret, $bearer], '[redacted]', $text), $texts);
+        $expected = OperationDiagnostics::safeContext(['source_error_details' => $safeTexts]);
+        self::assertTrue($expected['source_error_details_truncated']);
+        $effects = $this->eventCount('effect');
+        $result = $this->executeObserved($this->owner, $target, 'fixture.error',
+            json_encode(['texts' => $texts], JSON_THROW_ON_ERROR), expectForward: $transport === 'http');
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame('downstream_tool_error', $result['error']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+        self::assertSame($safeTexts, array_map(static fn ($block) => $block->text, $result['result']->content));
+        $diagnostic = $this->retainedDiagnostic($result);
+        self::assertSame($expected['source_error_details_excerpt'], $diagnostic['source_error_details_excerpt']);
+        self::assertTrue($diagnostic['source_error_details_truncated']);
+        self::assertStringContainsString('Useful diagnostic context [redacted]', $diagnostic['source_error_details_excerpt']);
+        self::assertTrue($diagnostic['effect_unconfirmed']);
+        self::assertFalse($diagnostic['retry_safe']);
+    }
+
+    public static function errorTransports(): array
+    {
+        return [['stdio'], ['http']];
+    }
+
+    #[DataProvider('launchFailures')]
+    public function test_real_pre_dispatch_failure_has_truthful_stage_and_no_effect(string $scenario, string $expected): void
+    {
+        $parent = $this->parentTarget('password', loginSecret: $scenario === 'login' ? 'invalid-disposable-login' : null);
+        $fields = $this->scenarioFields($parent, $scenario === 'application' ? 'permission-exit' : 'stdio');
+        if ($scenario === 'launcher') {
+            $fields['mcp_executable'] = '/nonexistent-private-mcp-fixture-launcher';
+        } elseif ($scenario === 'subsystem') {
+            $fields['mcp_transport'] = 'ssh_subsystem';
+            $fields['mcp_subsystem'] = 'nonexistent-fixture-subsystem';
+        }
+        $target = app(GenericMcpTargetAdapter::class)->register($fields, $this->owner);
+        // Model an earlier verified service that is no longer usable. The
+        // real operation must independently establish login and discovery.
+        $target->forceFill(['connection_state' => 'connected'])->save();
+        $effects = $this->eventCount('effect');
+        $log = $this->env('SSH_FIXTURE_LOG_MODERN');
+        clearstatcache(true, $log);
+        $offset = (int) filesize($log);
+        $result = $this->executeObserved($this->owner, $target, 'fixture.echo');
+        self::assertSame($expected, $result['error'], json_encode($result));
+        self::assertSame('not_executed', $result['outcome']);
+        self::assertTrue($result['retry_safe']);
+        self::assertSame($effects, $this->eventCount('effect'));
+        $diag = $this->retainedDiagnostic($result);
+        self::assertSame('stdio_transport', $diag['failure_stage']);
+        self::assertFalse($diag['native_ssh_channel_observed']);
+        if ($scenario === 'application') {
+            self::assertGreaterThan(0, $diag['native_ssh_stderr_bytes']);
+            self::assertStringNotContainsString('Permission denied', json_encode($diag, JSON_THROW_ON_ERROR));
+            self::assertStringContainsString('Accepted password', (string) file_get_contents($log, false, null, $offset));
+        }
+    }
+
+    public static function launchFailures(): array
+    {
+        return [
+            'rejected login' => ['login', 'authentication_failed'],
+            'missing subsystem' => ['subsystem', 'native_ssh_subsystem_unavailable'],
+            'missing executable' => ['launcher', 'native_ssh_channel_closed'],
+            'authenticated application stderr' => ['application', 'native_ssh_channel_closed'],
+        ];
+    }
+
+    public function test_real_lost_acknowledgement_is_one_effect_without_replay_and_fresh_recovery(): void
+    {
+        $parent = $this->parentTarget('password');
+        $target = app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner);
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $effects = $this->eventCount('effect');
+        $result = $this->executeObserved($this->owner, $target, 'fixture.lose_ack');
+        self::assertSame('native_ssh_channel_closed', $result['error'], json_encode($result));
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+        $diagnostic = $this->retainedDiagnostic($result);
+        self::assertSame('stdio_transport', $diagnostic['failure_stage']);
+        self::assertTrue($diagnostic['native_ssh_channel_observed']);
+        self::assertTrue($diagnostic['effect_unconfirmed']);
+        self::assertFalse($diagnostic['retry_safe']);
+        self::assertTrue($this->executeObserved($this->owner, $target, 'fixture.echo')['ok']);
+        self::assertSame($effects + 2, $this->eventCount('effect'));
+    }
+
+    #[DataProvider('errorTransports')]
+    public function test_actual_deadline_retires_process_and_forward_after_single_effect(string $transport): void
+    {
+        $parent = $this->parentTarget('password', http: $transport === 'http' ? 'unix' : null);
+        $target = $transport === 'http' ? $this->httpScenario($parent, false)
+            : app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner);
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $effects = $this->eventCount('effect');
+        config()->set('generic_mcp.operation_timeout_seconds', 4);
+        $started = hrtime(true);
+        $result = $this->executeObserved($this->owner, $target, 'fixture.wait', expectForward: $transport === 'http');
+        $elapsed = (hrtime(true) - $started) / 1000000000;
+        self::assertGreaterThanOrEqual(3.0, $elapsed);
+        self::assertLessThan(10.0, $elapsed, 'The configured deadline must end the local operation before the peer replies.');
+        self::assertSame('unknown', $result['outcome'], json_encode($result));
+        self::assertFalse($result['retry_safe']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+        $diag = $this->retainedDiagnostic($result);
+        self::assertSame($transport === 'http' ? 'request_timeout' : 'stdio_transport', $diag['failure_stage']);
+        self::assertTrue($diag['effect_unconfirmed']);
+        config()->set('generic_mcp.operation_timeout_seconds', 30);
+        self::assertTrue($this->executeObserved($this->owner, $target, 'fixture.echo', expectForward: $transport === 'http')['ok']);
+        self::assertSame($effects + 2, $this->eventCount('effect'));
+    }
+
+    public function test_real_oversize_stdio_response_retires_channel_without_replaying_effect(): void
+    {
+        $parent = $this->parentTarget('password');
+        $target = app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner);
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $effects = $this->eventCount('effect');
+        config()->set('generic_mcp.response_max_bytes', 4096);
+        $result = $this->executeObserved($this->owner, $target, 'fixture.echo', json_encode(['data' => str_repeat('x', 16384)], JSON_THROW_ON_ERROR));
+        self::assertSame('response_too_large', $result['error']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+        self::assertSame('stdio_response', $this->retainedDiagnostic($result)['failure_stage']);
+        self::assertTrue($this->executeObserved($this->owner, $target, 'fixture.echo')['ok']);
+        self::assertSame($effects + 2, $this->eventCount('effect'));
+    }
+
+    #[DataProvider('revocations')]
+    public function test_live_catalog_cannot_authorize_a_tool_after_binding_or_grant_revocation(string $revocation): void
+    {
+        $parent = $this->parentTarget('password');
+        $fields = $this->scenarioFields($parent);
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $target = $adapter->register($fields, $this->owner);
+        $adapter->test($target);
+        $actor = app(UserAccessManager::class)->create([
+            'name' => 'Fixture consumer', 'email' => 'fixture-consumer@example.test', 'password' => 'FixtureConsumer!234',
+            'role' => 'operator', 'target_scope_mode' => 'all', 'access_enabled' => true,
+        ], ['ssh.command.run'], true, true);
+        $catalogs = $this->eventCount('catalog');
+        $effects = $this->eventCount('effect');
+        $revoked = false;
+        $result = $this->executeObserved($actor, $target, 'fixture.echo', onGuard: function () use ($parent, $target, $actor, $revocation, $catalogs, &$revoked): void {
+            if ($revoked || $this->eventCount('catalog') === $catalogs) {
+                return;
+            }
+            $revoked = true;
+            if ($revocation === 'binding') {
+                DB::table('targets')->where('id', $parent->getKey())->increment('transport_revision');
+            } else {
+                DB::table('user_target_permission_denials')->insert([
+                    'user_id' => $actor->getKey(), 'target_record_id' => $target->getKey(),
+                    'permission' => GatewayPermission::GenericMcpExecute->value,
+                ]);
+            }
+        });
+        self::assertTrue($revoked, 'The revocation occurred after the independent peer observed the live catalog.');
+        self::assertSame('not_executed', $result['outcome'], json_encode($result));
+        self::assertTrue($result['retry_safe']);
+        self::assertSame($revocation === 'binding' ? 'private_mcp_binding_changed' : 'forbidden', $result['error']);
+        self::assertSame($effects, $this->eventCount('effect'));
+        $diagnostic = $this->retainedDiagnostic($result);
+        self::assertSame($revocation === 'binding' ? 'private_mcp_binding' : 'admission', $diagnostic['failure_stage']);
+        self::assertTrue($diagnostic['request_not_sent']);
+        if ($revocation === 'binding') {
+            $this->actingAs($this->owner);
+            $adapter->updateConfiguration($target, [...$fields, 'configuration_revision' => $adapter->configurationRevision($target)], actor: $this->owner);
+            $adapter->test($target);
+        } else {
+            DB::table('user_target_permission_denials')->where('user_id', $actor->getKey())
+                ->where('target_record_id', $target->getKey())->where('permission', GatewayPermission::GenericMcpExecute->value)->delete();
+        }
+        self::assertTrue($this->executeObserved($actor, $target, 'fixture.echo')['ok']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+    }
+
+    public static function revocations(): array
+    {
+        return [['binding'], ['grant']];
+    }
+
+    public function test_failed_selected_relay_never_attempts_the_available_direct_endpoint(): void
+    {
+        // Own an unused, non-listening port so the selected SOCKS connection
+        // fails without changing or stopping the shared fixture Relay.
+        $reservation = stream_socket_server('tcp://127.0.0.1:0', $errno, $error, STREAM_SERVER_BIND);
+        self::assertIsResource($reservation);
+        try {
+            $address = stream_socket_get_name($reservation, false);
+            self::assertIsString($address);
+            $port = (int) substr(strrchr($address, ':'), 1);
+            $parent = $this->parentTarget('password', 'relay', relayPort: $port);
+            $target = app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner);
+            $target->forceFill(['connection_state' => 'connected'])->save();
+            $effects = $this->eventCount('effect');
+            $log = $this->env('SSH_FIXTURE_LOG_MODERN');
+            clearstatcache(true, $log);
+            $offset = (int) filesize($log);
+            $result = $this->executeObserved($this->owner, $target, 'fixture.echo', expectProcess: false);
+            self::assertSame('relay_unavailable', $result['error'], json_encode($result));
+            self::assertSame('not_executed', $result['outcome']);
+            self::assertSame($effects, $this->eventCount('effect'));
+            self::assertSame('', (string) file_get_contents($log, false, null, $offset), 'No direct SSH connection was attempted.');
+            self::assertSame('stdio_transport', $this->retainedDiagnostic($result)['failure_stage']);
+        } finally {
+            fclose($reservation);
+        }
+    }
+
     public function test_wrong_pin_is_rejected_before_password_authentication(): void
     {
         $parent = $this->parentTarget('password', wrongPin: true);
@@ -212,6 +593,8 @@ final class SshPrivateMcpFixtureTest extends TestCase
             self::fail('Wrong pin unexpectedly verified.');
         } catch (TargetConnectorFailure $failure) {
             self::assertSame('host_key_mismatch', $failure->reason);
+            self::assertFalse($failure->diagnostics['native_ssh_channel_observed']);
+            self::assertSame('stdio_transport', $failure->diagnostics['failure_stage']);
         }
         usleep(100000);
         self::assertDoesNotMatchRegularExpression('/(?:Accepted|Failed) (?:password|publickey)|authentication failure/i',

@@ -116,6 +116,7 @@ final class OperationDiagnostics
             'remote_http', 'operation', 'admission', 'unknown',
             'batch_dispatch', 'batch_finalize', 'batch_reconciliation',
             'prepublication', 'discovery', 'initialize', 'initialized_notification',
+            'private_mcp_binding', 'private_mcp_ssh', 'stdio_transport', 'stdio_response', 'stdio_discovery', 'stdio_initialize', 'ssh_forward',
         ], true)) {
             $safe['failure_stage'] = $stage;
         }
@@ -327,6 +328,14 @@ final class OperationDiagnostics
         $stderrBytes = $details['native_ssh_stderr_bytes'] ?? null;
         if (is_int($stderrBytes) && $stderrBytes >= 0) {
             $safe['native_ssh_stderr_bytes'] = $stderrBytes;
+        }
+
+        $nativeLogBytes = $details['native_ssh_client_log_bytes'] ?? null;
+        if (is_int($nativeLogBytes) && $nativeLogBytes >= 0) {
+            $safe['native_ssh_client_log_bytes'] = $nativeLogBytes;
+        }
+        if (is_bool($details['native_ssh_channel_observed'] ?? null)) {
+            $safe['native_ssh_channel_observed'] = $details['native_ssh_channel_observed'];
         }
 
         // Explicit request identity for registered REST API operations.

@@ -5,6 +5,18 @@ import json
 import os
 import socketserver
 import sys
+import time
+
+
+# Only the disposable test peer uses this independent, append-only event
+# ledger. No argument, credential, or response bytes are recorded.
+events = next((arg.split("=", 1)[1] for arg in sys.argv[2:] if arg.startswith("--events=")), None)
+
+
+def note(event):
+    if events:
+        with open(events, "a", encoding="ascii") as ledger:
+            ledger.write(event + "\n")
 
 
 def reply(message, legacy=False):
@@ -20,10 +32,31 @@ def reply(message, legacy=False):
         result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
                   "serverInfo": {"name": "private-fixture", "version": "1"}}
     elif method == "tools/list":
-        result = {"tools": [{"name": "fixture.echo", "inputSchema": {"type": "object"}}]}
+        note("catalog")
+        names = ["fixture.echo"]
+        if events:
+            names += ["fixture.error", "fixture.lose_ack", "fixture.wait"]
+        result = {"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in names]}
     elif method == "tools/call":
-        result = {"content": [], "structuredContent": {"arguments": message["params"]["arguments"],
-                  "argv": sys.argv[2:], "cwd": os.getcwd()}}
+        name = message["params"]["name"]
+        note("effect")
+        if events and name == "fixture.lose_ack":
+            # The effect is durable before the acknowledgement is lost.
+            # Stdio only; never terminate the shared HTTP fixture.
+            if sys.argv[1] not in ("tcp", "unix"):
+                sys.stderr.write("Permission denied by fixture application\n")
+                sys.stderr.flush()
+                sys.exit(17)
+            return None
+        if events and name == "fixture.wait":
+            time.sleep(12)
+        if events and name == "fixture.error":
+            result = {"isError": True, "content": [
+                {"type": "text", "text": text}
+                for text in message["params"]["arguments"]["texts"]]}
+        else:
+            result = {"content": [], "structuredContent": {"arguments": message["params"]["arguments"],
+                      "argv": sys.argv[2:], "cwd": os.getcwd()}}
     else:
         return {**base, "error": {"code": -32601, "message": "Method not found"}}
     if not legacy:
@@ -41,12 +74,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         response = reply(message)
+        if response is None:
+            self.close_connection = True
+            return
         body = json.dumps(response).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # Client's deadline may expire after the counted effect.
+            pass
 
     def log_message(self, fmt, *args):
         pass
@@ -62,6 +102,11 @@ elif sys.argv[1] == "unix":
     with UnixServer(sys.argv[2], Handler) as server:
         os.chmod(sys.argv[2], 0o600)  # only the authenticated fixture OS user
         server.serve_forever()
+elif sys.argv[1] == "permission-exit":
+    # Looks like connection diagnostics, but is ordinary remote stderr.
+    sys.stderr.write("Permission denied\nHost key verification failed.\nsubsystem request failed on channel 0\n")
+    sys.stderr.flush()
+    sys.exit(13)
 else:
     for line in sys.stdin:
         message = json.loads(line)
