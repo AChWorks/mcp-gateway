@@ -93,17 +93,23 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
         $names = array_map(static fn ($tool) => $tool->name, $client->listTools()->tools);
         $check(in_array('rest-api-request', $names, true), 'REST executor missing from live SDK catalog.');
         if ($mode === 'offline') {
+            $errors = [];
             foreach ([$staticId, $serviceId] as $id) {
                 $result = $health($id);
-                $check(($result['ok'] ?? true) === false && ($result['error']['code'] ?? '') === 'relay_unavailable',
-                    'Offline REST route did not return a route failure.');
+                $code = $result['error']['code'] ?? null;
+                // An enabled, unchanged Relay with a stopped listener is a
+                // shared HTTP transport network failure, not an SSH route error.
+                $check(($result['ok'] ?? true) === false && $code === 'network_failure'
+                    && ($result['outcome'] ?? null) === 'failed' && $events() === $before,
+                    'Offline REST route returned unexpected result for '.$id.': '.($code ?? 'none'));
+                $errors[$id] = $code;
             }
             $page = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $staticId]);
             $check(($page['ok'] ?? false) && ($page['coverage_complete'] ?? true) === false && ($page['items'] ?? null) === [],
                 'Offline REST catalog reported false coverage.');
             $check($events() === $before, 'Offline REST route contacted peer or fell back to Direct.');
 
-            return ['offline_no_dispatch_or_fallback' => true];
+            return ['offline_no_dispatch_or_fallback' => true, 'route_errors' => $errors];
         }
         if ($mode === 'recovered') {
             $assertHealth($staticId, 'healthy');
