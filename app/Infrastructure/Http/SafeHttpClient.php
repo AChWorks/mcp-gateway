@@ -28,6 +28,44 @@ final class SafeHttpClient
         return $this->send('GET', $url, $headers, [], 'none', relay: $relay, beforeDispatch: $beforeDispatch);
     }
 
+    /** OAuth-specific destination; the provider must supply an exact current binding fence.
+     *
+     * @param  array<string,string>  $headers
+     */
+    public function getOAuth(OAuthEndpoint $endpoint, Closure $beforeDispatch, array $headers = [], ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    {
+        return $this->send('GET', $endpoint->url, $headers, [], 'none', relay: $relay,
+            beforeDispatch: $beforeDispatch, budget: $budget, oauthEndpoint: $endpoint);
+    }
+
+    /**
+     * @param  array<string,scalar|null>  $form
+     * @param  array<string,string>  $headers
+     */
+    public function postOAuthForm(OAuthEndpoint $endpoint, array $form, Closure $beforeDispatch, array $headers = [], ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    {
+        $endpoint->assertNoConflictingQuery(array_merge(array_keys($form), [
+            'client_id', 'client_secret', 'client_assertion', 'client_assertion_type',
+            'grant_type', 'code', 'code_verifier', 'redirect_uri', 'resource',
+            'refresh_token', 'token', 'token_type_hint', 'scope',
+        ]));
+
+        return $this->send('POST', $endpoint->url, $headers, $form, 'form', relay: $relay,
+            beforeDispatch: $beforeDispatch, budget: $budget, oauthEndpoint: $endpoint);
+    }
+
+    /**
+     * @param  array<string,mixed>  $json
+     * @param  array<string,string>  $headers
+     */
+    public function postOAuthJson(OAuthEndpoint $endpoint, array $json, Closure $beforeDispatch, array $headers = [], ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    {
+        $endpoint->assertNoConflictingQuery(array_keys($json));
+
+        return $this->send('POST', $endpoint->url, $headers, $json, 'json', relay: $relay,
+            beforeDispatch: $beforeDispatch, budget: $budget, oauthEndpoint: $endpoint);
+    }
+
     /**
      * On-demand API schema fetch has its own configurable JSON/YAML budget,
      * independent of the small WordPress operation response default.
@@ -125,7 +163,7 @@ final class SafeHttpClient
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
      * @param  array<string,mixed>  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null): SafeHttpResponse
     {
         // Existing connector calls retain their operational settings exactly.
         // A new connector supplies its own budget instead of inheriting WP policy.
@@ -159,9 +197,11 @@ final class SafeHttpClient
                 }
                 $privateSocket = $privateRoute->socketFor($url);
             } else {
-                $target = $chatgptFile
-                    ? $this->targets->validateChatgptFileUrl($url, $deadlineNs)
-                    : $this->targets->validate($url, 2048, $deadlineNs);
+                $target = match (true) {
+                    $oauthEndpoint !== null => $this->targets->validateOAuthEndpoint($oauthEndpoint, $deadlineNs),
+                    $chatgptFile => $this->targets->validateChatgptFileUrl($url, $deadlineNs),
+                    default => $this->targets->validate($url, 2048, $deadlineNs),
+                };
             }
             $destination = $target === null ? $url : $target->url;
         } finally {
