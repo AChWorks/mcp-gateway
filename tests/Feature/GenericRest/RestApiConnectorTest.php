@@ -7,6 +7,7 @@ use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
@@ -19,6 +20,7 @@ use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -71,6 +73,94 @@ final class RestApiConnectorTest extends TestCase
             self::assertFalse($operations->execute($owner, $target->target_id, $method, $path, $args)['ok']);
         }
         Http::assertSentCount(1);
+    }
+
+    public function test_method_roles_group_denials_and_pause_are_checked_before_wire_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $operator = $this->owner();
+        $operator->forceFill(['role' => 'operator', 'target_scope_mode' => 'selected'])->save();
+        $viewer = $this->owner();
+        $viewer->forceFill(['role' => 'viewer'])->save();
+        $admin = $this->owner();
+        $admin->forceFill(['role' => 'administrator'])->save();
+        $group = TargetGroup::query()->create(['name' => 'REST fixture scope']);
+        DB::table('target_group_users')->insert(['target_group_id' => $group->id, 'user_id' => $operator->id]);
+        DB::table('target_group_targets')->insert(['target_group_id' => $group->id, 'target_record_id' => $target->id]);
+        Http::fake(fn (Request $request) => Http::response(['method' => $request->method()]));
+        $ops = app(RestApiOperations::class);
+        $methods = ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'PROPFIND'];
+        $sent = 0;
+        foreach ([[$viewer, 3], [$operator, 6], [$admin, 8], [$owner, 8]] as [$actor, $allowed]) {
+            foreach ($methods as $index => $method) {
+                $result = $ops->execute($actor, $target->target_id, $method, '/fixture');
+                self::assertSame($index < $allowed, $result['ok'], $actor->role->value.' '.$method.' '.json_encode($result));
+            }
+            $sent += $allowed;
+            Http::assertSentCount($sent);
+        }
+        DB::table('target_group_permission_denials')->insert(['target_group_id' => $group->id, 'permission' => 'rest.api.write']);
+        self::assertFalse($ops->execute($operator, $target->target_id, 'POST', '/fixture')['ok']);
+        DB::table('user_target_permission_denials')->insert(['user_id' => $operator->id, 'target_record_id' => $target->id, 'permission' => 'rest.api.read']);
+        self::assertFalse($ops->execute($operator, $target->target_id, 'GET', '/fixture')['ok']);
+        DB::table('user_permission_denials')->insert(['user_id' => $admin->id, 'permission' => 'rest.api.destructive']);
+        self::assertFalse($ops->execute($admin, $target->target_id, 'DELETE', '/fixture')['ok']);
+        $target->forceFill(['operations_paused' => true])->save();
+        self::assertSame('target_paused', $ops->execute($owner, $target->target_id, 'GET', '/fixture')['error']['code']);
+        self::assertSame('target_paused', $ops->catalog($owner, $target->target_id)['error']['code']);
+        Http::assertSentCount($sent);
+    }
+
+    public function test_body_media_and_combined_auth_preserve_wire_bytes_and_never_override_registered_slots(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'basic', 'rest_auth_username' => 'fixture-user', 'rest_auth_secret' => 'fixture-password',
+            'rest_extra_auth' => [
+                ['mode' => 'api_key', 'location' => 'cookie', 'name' => 'key', 'secret' => 'fixture-cookie'],
+                ['mode' => 'api_key', 'location' => 'query', 'name' => 'auth', 'secret' => 'fixture-query'],
+            ],
+        ]);
+        $wire = [];
+        Http::fake(function (Request $request) use (&$wire) {
+            self::assertSame('https://api.example.test/v1/fixture?auth=fixture-query', $request->url());
+            self::assertTrue($request->hasHeader('Authorization', 'Basic '.base64_encode('fixture-user:fixture-password')));
+            self::assertTrue($request->hasHeader('Cookie', 'key=fixture-cookie'));
+            $wire[] = [$request->header('Content-Type')[0], $request->body()];
+
+            return Http::response(['safe' => 'ok', 'echo' => 'fixture-cookie'], 200, ['Content-Type' => 'application/json']);
+        });
+        $ops = app(RestApiOperations::class);
+        $requests = [
+            ['body_json' => 'null', 'content_type' => 'application/vnd.example+json'],
+            ['body_text' => '<fixture/>', 'content_type' => 'application/xml'],
+            ['form_pairs' => [['name' => 'tag', 'value' => 'a'], ['name' => 'tag', 'value' => 'b'], ['name' => 'enabled', 'value' => true]]],
+            ['body_base64' => base64_encode("\x00\xff"), 'content_type' => 'application/octet-stream'],
+            ['form_fields' => ['tag' => ['a', 'b']], 'form_files' => [['name' => 'blob', 'filename' => 'fixture.bin', 'content_base64' => base64_encode("\x00\xff")]]],
+        ];
+        foreach ($requests as $args) {
+            $result = $ops->execute($owner, $target->target_id, 'POST', '/fixture', $args);
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertSame('ok', $result['data']->safe);
+            self::assertNull($result['data']->echo);
+            self::assertTrue($result['projection']['body_redacted']);
+        }
+        self::assertSame(['application/vnd.example+json', 'null'], $wire[0]);
+        self::assertSame(['application/xml', '<fixture/>'], $wire[1]);
+        self::assertSame(['application/x-www-form-urlencoded', 'tag=a&tag=b&enabled=true'], $wire[2]);
+        self::assertSame(['application/octet-stream', "\x00\xff"], $wire[3]);
+        self::assertStringStartsWith('multipart/form-data; boundary=', $wire[4][0]);
+        self::assertSame(2, substr_count($wire[4][1], 'name="tag"'));
+        self::assertStringContainsString('filename="fixture.bin"', $wire[4][1]);
+        self::assertStringContainsString("\x00\xff", $wire[4][1]);
+        foreach ([
+            ['query' => ['auth' => 'wrong']],
+            ['cookies' => [['name' => 'key', 'value' => 'wrong']]],
+            ['headers' => ['Authorization' => 'wrong']],
+            ['body_json' => '{}', 'body_base64' => 'AA=='],
+        ] as $args) {
+            self::assertFalse($ops->execute($owner, $target->target_id, 'POST', '/fixture', $args)['ok']);
+        }
+        Http::assertSentCount(5);
     }
 
     public function test_registered_catalog_is_optional_and_discovery_uses_shared_http_projection(): void
