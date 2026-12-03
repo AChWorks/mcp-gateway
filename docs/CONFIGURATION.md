@@ -359,6 +359,7 @@ Registered Generic MCP Targets use their own configurable budget, independent of
 | `GATEWAY_MCP_REQUEST_TIMEOUT_SECONDS` | 120 | Per-request timeout (seconds) |
 | `GATEWAY_MCP_OPERATION_TIMEOUT_SECONDS` | 180 | Entire synchronous discovery/operation budget (seconds) |
 | `GATEWAY_MCP_RESPONSE_MAX_BYTES` | 8388608 | Decoded response budget, subject to existing shared transport capacity |
+| `GATEWAY_MCP_OPENSSH_BINARY` | /usr/bin/ssh | Optional absolute executable path for private MCP transports only |
 
 These are runtime capacity budgets, not restrictions on tool names or provider operations. See [Generic MCP connector](GENERIC-MCP-CONNECTOR.md).
 

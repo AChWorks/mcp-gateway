@@ -155,11 +155,11 @@ final class SshNativeProcess
         return $path;
     }
 
-    /** @return array{stderr_bytes:int,exit_code:?int} */
+    /** @return array{native_ssh_stderr_bytes:int,native_ssh_exit_code:?int} */
     public function evidence(): array
     {
         // Never expose arbitrary stderr (it may contain remote secrets).
-        return ['stderr_bytes' => $this->stderrBytes, 'exit_code' => $this->exitCode];
+        return ['native_ssh_stderr_bytes' => $this->stderrBytes, 'native_ssh_exit_code' => $this->exitCode];
     }
 
     /**

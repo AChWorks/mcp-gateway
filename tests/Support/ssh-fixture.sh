@@ -243,7 +243,26 @@ EOF_CONFIG
 }
 
 sudo install -m 755 -o root -g root "tests/Support/sftp-hostile-fixture.py" "/home/${fixture_user}/.mcp-hostile-sftp.py"
-start_daemon modern "${ports[0]}" "ListenAddress ::1" "Subsystem sftp internal-sftp"
+sudo install -m 755 -o root -g root "tests/Support/private-mcp-fixture.py" "/home/${fixture_user}/.mcp-private-service.py"
+# The ordinary modern fixture still has TCP forwarding disabled. The private
+# MCP endpoint has its own narrowly configured loopback test daemon.
+start_daemon modern "${ports[0]}" "ListenAddress ::1" "Subsystem sftp internal-sftp" \
+  "Subsystem mcp-fixture /usr/bin/python3 /home/${fixture_user}/.mcp-private-service.py stdio"
+start_daemon private-mcp 46259 "AllowStreamLocalForwarding local" \
+  "Match User ${fixture_user}" "AllowTcpForwarding local" "PermitOpen 127.0.0.1:46258"
+python3 tests/Support/private-mcp-fixture.py tcp 46258 > "${root}/private-mcp-tcp.log" 2>&1 &
+printf '%s\n' "$!" > "${root}/private-mcp-tcp.pid"
+python3 tests/Support/private-mcp-fixture.py unix "${root}/private-mcp.sock" > "${root}/private-mcp-unix.log" 2>&1 &
+printf '%s\n' "$!" > "${root}/private-mcp-unix.pid"
+for _ in $(seq 1 50); do
+  if [[ -S "${root}/private-mcp.sock" ]] && timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/46258' 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+[[ -S "${root}/private-mcp.sock" ]]
+timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/46258' 2>/dev/null
+
 start_daemon legacy-rsa "${ports[1]}"   "HostKeyAlgorithms ssh-rsa"   "KexAlgorithms curve25519-sha256"   "Ciphers aes128-ctr"   "MACs hmac-sha2-256"
 start_daemon weak-kex "${ports[2]}"   "HostKeyAlgorithms ssh-ed25519"   "KexAlgorithms diffie-hellman-group14-sha1"   "Ciphers aes128-ctr"   "MACs hmac-sha2-256"
 start_daemon weak-cipher "${ports[3]}"   "HostKeyAlgorithms ssh-ed25519"   "KexAlgorithms curve25519-sha256"   "Ciphers aes128-cbc"   "MACs hmac-sha2-256"
@@ -407,6 +426,10 @@ SSH_FIXTURE_FOREIGN_STAGING=/home/${fixture_user}/.mcp-stream-foreign
 SSH_FIXTURE_SYMLINK_STAGING=/home/${fixture_user}/.mcp-stream-symlink
 SSH_FIXTURE_MISSING_STAGING=/home/${fixture_user}/.mcp-stream-missing
 SSH_FIXTURE_PORT_MODERN=${ports[0]}
+SSH_FIXTURE_PRIVATE_MCP_PORT=46259
+SSH_FIXTURE_PRIVATE_MCP_HTTP_PORT=46258
+SSH_FIXTURE_PRIVATE_MCP_SOCKET=${root}/private-mcp.sock
+SSH_FIXTURE_PRIVATE_MCP_SCRIPT=/home/${fixture_user}/.mcp-private-service.py
 SSH_FIXTURE_REVERSE_PORT=46250
 SSH_FIXTURE_REVERSE_CONTROL_PORT=${ports[11]}
 SSH_FIXTURE_RELAY_SOCKS_PORT=46251

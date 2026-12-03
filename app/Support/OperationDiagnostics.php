@@ -319,6 +319,16 @@ final class OperationDiagnostics
             $safe['remote_exit_code'] = $exitCode;
         }
 
+        // Native client exit status is not a confirmed remote command exit.
+        $nativeExit = $details['native_ssh_exit_code'] ?? null;
+        if (is_int($nativeExit) && $nativeExit >= 0 && $nativeExit <= 255) {
+            $safe['native_ssh_exit_code'] = $nativeExit;
+        }
+        $stderrBytes = $details['native_ssh_stderr_bytes'] ?? null;
+        if (is_int($stderrBytes) && $stderrBytes >= 0) {
+            $safe['native_ssh_stderr_bytes'] = $stderrBytes;
+        }
+
         // Explicit request identity for registered REST API operations.
         // Preserve only one bounded relative path and method, never a query,
         // request body, credential, Authorization header or full URL. The
