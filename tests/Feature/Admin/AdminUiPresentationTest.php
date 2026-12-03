@@ -995,6 +995,104 @@ final class AdminUiPresentationTest extends TestCase
             ->assertDontSee('class="target-action-confirm"', false);
     }
 
+    public function test_inventory_pause_controls_use_a_bounded_permission_projection(): void
+    {
+        $admin = User::query()->create([
+            'name' => 'Inventory administrator',
+            'email' => 'inventory-performance@example.test',
+            'password' => 'CorrectHorse!234',
+            'role' => GatewayRole::Administrator,
+            'target_scope_mode' => TargetScopeMode::All,
+            'access_enabled' => true,
+        ]);
+        $seed = static function (int $i): Target {
+            return Target::query()->create([
+                'target_id' => sprintf('inventory-%03d', $i),
+                'display_name' => sprintf('Inventory %03d', $i),
+                'connector_type' => 'generic_mcp',
+            ]);
+        };
+        $seed(1);
+        $this->actingAs($admin);
+        $render = function (int $expectedRows): int {
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            try {
+                $response = $this->get('/admin/targets')->assertOk();
+                self::assertSame($expectedRows, substr_count((string) $response->getContent(), 'class="target-action-confirm"'));
+
+                return count(DB::getQueryLog());
+            } finally {
+                DB::disableQueryLog();
+                DB::flushQueryLog();
+            }
+        };
+        $singleQueries = $render(1);
+        for ($i = 2; $i <= 50; $i++) {
+            $seed($i);
+        }
+        $pageQueries = $render(50);
+        self::assertSame($singleQueries, $pageQueries, "Inventory rendered 1 row using $singleQueries queries and 50 rows using $pageQueries queries.");
+    }
+
+    public function test_inventory_pause_controls_preserve_selected_scope_and_each_deny_layer(): void
+    {
+        $admin = User::query()->create([
+            'name' => 'Scoped inventory administrator',
+            'email' => 'inventory-scoped@example.test',
+            'password' => 'CorrectHorse!234',
+            'role' => GatewayRole::Administrator,
+            'target_scope_mode' => TargetScopeMode::Selected,
+            'access_enabled' => true,
+            'self_created_target_access' => true,
+        ]);
+        $targets = [];
+        foreach (['allowed', 'target-denied', 'group-denied', 'hidden', 'direct-denied', 'self-created'] as $id) {
+            $targets[$id] = Target::query()->forceCreate([
+                'target_id' => $id,
+                'display_name' => $id,
+                'connector_type' => 'generic_mcp',
+                'created_by_user_id' => $id === 'self-created' ? $admin->getKey() : null,
+            ]);
+        }
+        $targets['self-created']->forceFill(['operations_paused' => true])->save();
+        $group = TargetGroup::query()->create(['name' => 'Restricted operations']);
+        $group->users()->attach($admin->getKey());
+        $group->targets()->attach([$targets['group-denied']->getKey(), $targets['direct-denied']->getKey()]);
+        $permission = GatewayPermission::TargetsOperationsManage->value;
+        DB::table('target_group_permission_denials')->insert([
+            'target_group_id' => $group->getKey(), 'permission' => $permission,
+        ]);
+        DB::table('user_target_permission_denials')->insert([
+            'user_id' => $admin->getKey(), 'target_record_id' => $targets['target-denied']->getKey(), 'permission' => $permission,
+        ]);
+        foreach (['allowed' => true, 'target-denied' => true, 'direct-denied' => false] as $id => $allowed) {
+            DB::table('user_target_access')->insert([
+                'user_id' => $admin->getKey(), 'target_record_id' => $targets[$id]->getKey(), 'allowed' => $allowed,
+            ]);
+        }
+        $action = static fn (string $id): string => 'action="'.route('admin.targets.operations.update', ['target' => $id]).'"';
+        $this->actingAs($admin);
+        $response = $this->get('/admin/targets')->assertOk();
+        foreach (['allowed', 'self-created'] as $id) {
+            $response->assertSee($action($id), false);
+        }
+        foreach (['target-denied', 'group-denied'] as $id) {
+            $response->assertSee('>'.$id.'</code>', false)->assertDontSee($action($id), false);
+        }
+        foreach (['hidden', 'direct-denied'] as $id) {
+            $response->assertDontSee('>'.$id.'</code>', false)->assertDontSee($action($id), false);
+        }
+        $response->assertSee('Confirm Pause')->assertSee('Confirm Resume');
+
+        DB::table('user_permission_denials')->insert(['user_id' => $admin->getKey(), 'permission' => $permission]);
+        $this->get('/admin/targets')->assertOk()->assertDontSee('class="target-action-confirm"', false);
+        $this->post('/admin/targets/allowed/operations', ['state' => 'paused'])->assertForbidden();
+        self::assertFalse($targets['allowed']->fresh()->operations_paused);
+        $this->actingAs($this->owner())->get('/admin/targets')->assertOk()
+            ->assertSee($action('target-denied'), false)->assertSee($action('group-denied'), false);
+    }
+
     public function test_target_inventory_labels_unsupported_historical_connectors_without_reclassifying_them(): void
     {
         $legacy = Target::query()->create([

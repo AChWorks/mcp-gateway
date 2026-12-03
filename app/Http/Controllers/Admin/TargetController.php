@@ -41,7 +41,7 @@ use RuntimeException;
 
 final class TargetController extends Controller
 {
-    public function index(Request $request, TargetInventory $inventory, TargetConnectorAdmin $connectorAdmin, TargetConnectorRegistry $connectors): View
+    public function index(Request $request, TargetInventory $inventory, TargetConnectorAdmin $connectorAdmin, TargetConnectorRegistry $connectors, AccessControl $access): View
     {
         Gate::authorize(GatewayPermission::TargetsView->value);
         $user = $request->user();
@@ -63,10 +63,17 @@ final class TargetController extends Controller
 
         $pageData = $inventory->adminPage($user, $page, $search, $state, $connectorType, needsReview: $needsReview);
         $presentations = $connectorAdmin->inventory($pageData['items']);
+        $pageIds = array_map(static fn (Target $target): string => (string) $target->getKey(), $pageData['items']);
+        // Page-only presentation, using the same scoped permission policy as
+        // individual admission. The mutation still reauthorizes independently.
+        $manageableIds = $pageIds === [] ? [] : $access
+            ->scopeTargets(Target::query(), $user, GatewayPermission::TargetsOperationsManage)
+            ->whereIn('id', $pageIds)->pluck('id')->all();
 
         return view('admin.targets.index', [
             'inventory' => $pageData,
             'presentations' => $presentations,
+            'manageableTargets' => array_fill_keys($manageableIds, true),
             'filters' => [
                 'search' => $search, 'connection_state' => $state,
                 'connector_type' => $connectorType, 'needs_review' => $needsReview,
