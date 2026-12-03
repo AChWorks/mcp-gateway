@@ -34,6 +34,10 @@ const pass=x=>console.log('PASS: '+x);
       await pp.getByRole('link',{name:'Discover provider',exact:true}).click();
       await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
       await pp.getByRole('heading',{name:'Review discovered provider'}).waitFor();
+      // Native navigation can expose headings before the linked stylesheet
+      // has loaded. Require the actual production CSS, not an unstyled DOM.
+      await pp.waitForFunction(()=>document.readyState==='complete' &&
+        getComputedStyle(document.querySelector('.detail-list code')).overflowWrap==='anywhere');
       assert.equal(await pp.locator('#oauth-registration-mode').inputValue(),'cimd');
       for(const width of [360,390,768,1440]){
         await pp.setViewportSize({width,height:950});
