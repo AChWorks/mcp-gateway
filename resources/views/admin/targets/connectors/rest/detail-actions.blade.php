@@ -40,11 +40,11 @@
             <p class="field-help"><a href="{{ route('admin.discovery.index', ['view' => 'operations', 'target_id' => $target->target_id]) }}">{{ __('Discover API operations') }}</a></p>
         @endcan
     </div>
-    @if($restHasCredential || ($restConfig->auth_mode === 'client_credentials' && $restOAuthReady))
+    @if($restHasCredential || $restHasServiceProfile)
         @can('targets.disconnect', $target)
             <details class="target-help-details">
                 <summary>{{ __('Remove stored credentials (advanced)') }}</summary>
-                <p class="field-help">{{ __('Deletes the Gateway copy of the credential set, not credentials at the remote provider. Add new credentials in connection settings to use this authentication again.') }}</p>
+                <p class="field-help">{{ __('Deletes the Gateway copy of the credential set, including any saved service OAuth registration and token. It does not revoke credentials at the remote provider. Configure new credentials to use this authentication again.') }}</p>
                 <form method="post" action="{{ route('admin.targets.disconnect', ['target' => $target->target_id]) }}">
                     @csrf
                     <button type="submit" class="button button-secondary">{{ __('Delete stored REST credentials') }}</button>

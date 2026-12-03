@@ -5,6 +5,7 @@ namespace App\Infrastructure\Connectors\GenericRest;
 use App\Application\Targets\TargetCheckEvidence;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
+use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Http\OAuthEndpoint;
 use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
@@ -22,6 +23,7 @@ use App\Infrastructure\OAuth\DownstreamOAuthRegistration;
 use App\Infrastructure\OAuth\OAuthBearerChallenge;
 use App\Infrastructure\OAuth\OAuthScopeSet;
 use App\Models\User;
+use App\Support\CorrelationId;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Support\Facades\DB;
@@ -38,6 +40,7 @@ final readonly class GenericRestOAuth
         private DownstreamOAuthDiscovery $discovery,
         private DownstreamOAuthLifecycle $lifecycle,
         private DownstreamOAuthMachineGrant $machine,
+        private ActivityRecorder $activity,
     ) {}
 
     public static function isOAuth(string $mode): bool
@@ -166,6 +169,8 @@ final readonly class GenericRestOAuth
             $oldMaterial = $old->encrypted_profile ?? [];
             if ($old !== null && $old->matches($locked, $config->binding_id)
                 && array_diff_key($oldMaterial, ['grant_binding' => true]) === $material) {
+                $this->activity->recordRequired(CorrelationId::current(), 'rest-provider-configure', 'success', $locked);
+
                 return;
             }
             $material['grant_binding'] = hash('sha256', (string) Str::ulid());
@@ -178,6 +183,7 @@ final readonly class GenericRestOAuth
             TargetCheckEvidence::invalidateLocked($locked, TargetCheckEvidence::REST_AUTH);
             $locked->forceFill(['connection_state' => TargetConnectionState::Disconnected,
                 'connected_at' => null, 'last_tested_at' => null, 'last_error_code' => null])->save();
+            $this->activity->recordRequired(CorrelationId::current(), 'rest-provider-configure', 'success', $locked);
         });
     }
 

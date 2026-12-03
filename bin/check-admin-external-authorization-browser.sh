@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 mode="${1:-browser}"
 # Keep the existing local modes; CI can select the exact ordered case union.
-all_cases=(handoff-race external-authorization admin-experience managed-reverse admin-target-ux admin-personal-oauth admin-group-workflows admin-user-state admin-discovery feedback-race)
+all_cases=(handoff-race external-authorization admin-experience managed-reverse admin-target-ux admin-personal-oauth admin-group-workflows admin-user-state admin-rest admin-discovery feedback-race)
 case "$mode" in
     browser) cases=("${all_cases[@]}") ;;
     concurrency-only) cases=(handoff-race feedback-race) ;;
@@ -144,7 +144,7 @@ run_fixture() (
     if selected handoff-race; then
         python3 tests/Support/external_authorization_concurrency.py
     fi
-    for scenario in external-authorization admin-experience managed-reverse admin-target-ux admin-personal-oauth admin-group-workflows admin-user-state admin-discovery; do
+    for scenario in external-authorization admin-experience managed-reverse admin-target-ux admin-personal-oauth admin-group-workflows admin-user-state admin-rest admin-discovery; do
         if selected "$scenario"; then
             node "tests/Browser/$scenario.cjs"
         fi
@@ -167,14 +167,14 @@ run_fixture() (
 shared_cases=()
 for item in "${cases[@]}"; do
     case "$item" in
-        admin-group-workflows|admin-user-state|admin-personal-oauth|admin-discovery) ;;
+        admin-group-workflows|admin-user-state|admin-personal-oauth|admin-rest|admin-discovery) ;;
         *) shared_cases+=("$item") ;;
     esac
 done
 if (( ${#shared_cases[@]} > 0 )); then
     run_fixture "${shared_cases[@]}"
 fi
-for scenario in admin-group-workflows admin-user-state admin-personal-oauth admin-discovery; do
+for scenario in admin-group-workflows admin-user-state admin-personal-oauth admin-rest admin-discovery; do
     if selected "$scenario"; then
         run_fixture "$scenario"
     fi

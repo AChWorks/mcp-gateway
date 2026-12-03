@@ -191,8 +191,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             $changedBase = $settings['base_url'] !== $config->base_url;
             $changedAuth = $settings['auth_mode'] !== $config->auth_mode || $settings['auth_options'] !== $config->auth_options;
             $changedProbe = $settings['probe_path'] !== $config->probe_path;
-            $hasReplacement = is_string($input['rest_auth_secret'] ?? null) && $input['rest_auth_secret'] !== '';
-            if (! $hasReplacement && array_filter((array) ($input['rest_extra_auth'] ?? []), static fn ($row): bool => is_array($row) && (! empty($row['mode']) || ! empty($row['secret']) || ! empty($row['name']) || ! empty($row['username'])))) {
+            $staticAuth = $settings['auth_mode'] !== 'none' && ! GenericRestOAuth::isOAuth($settings['auth_mode']);
+            $hasReplacement = $staticAuth && is_string($input['rest_auth_secret'] ?? null) && $input['rest_auth_secret'] !== '';
+            if ($staticAuth && ! $hasReplacement && array_filter((array) ($input['rest_extra_auth'] ?? []), static fn ($row): bool => is_array($row) && (! empty($row['mode']) || ! empty($row['secret']) || ! empty($row['name']) || ! empty($row['username'])))) {
                 throw new TargetConnectorFailure(__('To replace additional credentials, enter the primary credential and complete replacement set.'), 'rest_auth_secret', 'invalid_input');
             }
             if ($settings['auth_mode'] !== 'none' && ! GenericRestOAuth::isOAuth($settings['auth_mode']) && ($changedBase || $changedAuth || $credential === null) && ! $hasReplacement) {
@@ -207,6 +208,14 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             if ($changedBase || $changedAuth) {
                 DownstreamOAuthProfile::invalidateConfiguredRoute($locked);
                 DownstreamOAuthGrantScope::forTarget($locked)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->delete();
+                // Leaving service authentication removes the obsolete
+                // Target-owned registration. Personal grants remain
+                // separately owned and locally recoverable by each user.
+                $profile = DownstreamOAuthProfile::forTarget($locked);
+                if ($settings['auth_mode'] !== 'client_credentials'
+                    && $profile !== null && ($profile->encrypted_profile['mode'] ?? null) === 'client_credentials') {
+                    $profile->delete();
+                }
             }
             $config->forceFill($settings)->save();
             if ($config->auth_mode !== 'none' && ! GenericRestOAuth::isOAuth($config->auth_mode) && $hasReplacement) {

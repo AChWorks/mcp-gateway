@@ -55,6 +55,15 @@ final class OpenApiOperationCatalog
         $items = [];
         $total = 0;
         $catalogIssues = [];
+        if ($includeWireMetadata) {
+            $version = $spec['openapi'] ?? $spec['swagger'] ?? '';
+            if (! is_string($version) || preg_match('/^(?:2\.0|3\.[012]\.\d+)$/D', $version) !== 1) {
+                $catalogIssues['unsupported_specification_version'] = 1;
+            }
+            if (array_key_exists('jsonSchemaDialect', $spec) && ! self::supportedDialect($spec['jsonSchemaDialect'])) {
+                $catalogIssues['unsupported_schema_dialect'] = 1;
+            }
+        }
         $definitionsEvidence = [];
         foreach ($spec['paths'] as $path => $definitions) {
             if (is_string($path) && str_starts_with($path, 'x-')) {
@@ -167,7 +176,7 @@ final class OpenApiOperationCatalog
             $ref = $item['$ref'];
             unset($item['$ref']);
             $layers[] = $item;
-            $next = $this->localReference($spec, $ref, $references);
+            $next = $this->localReference($spec, $ref, $references, 'path');
             if (! is_string($ref) || ! is_array($next) || isset($seen[$ref])) {
                 $issues[] = 'unresolved_path_item';
                 $item = [];
@@ -201,6 +210,9 @@ final class OpenApiOperationCatalog
         if (array_key_exists('$ref', $operation)) {
             $issues[] = 'unsupported_operation_reference';
         }
+        if ($includeWireMetadata && array_key_exists('jsonSchemaDialect', $spec) && ! self::supportedDialect($spec['jsonSchemaDialect'])) {
+            $issues[] = 'unsupported_schema_dialect';
+        }
         // An operation overrides its path-level parameter with the same
         // (name, in) identity. Do not collapse unresolved references into
         // invented identities or erase evidence of malformed definitions.
@@ -216,7 +228,7 @@ final class OpenApiOperationCatalog
 
                     continue;
                 }
-                $resolved = $this->resolve($spec, $parameter, $complete, $references);
+                $resolved = $this->resolve($spec, $parameter, $complete, $references, 'parameter');
                 if (! $complete || ! is_string($resolved['name'] ?? null) || ! is_string($resolved['in'] ?? null)) {
                     $issues[] = 'unresolved_parameter';
                     $resolvedEntries[] = $resolved;
@@ -277,7 +289,7 @@ final class OpenApiOperationCatalog
         if (array_key_exists('requestBody', $operation) && ! is_array($operation['requestBody'])) {
             $issues[] = 'invalid_request_body';
         }
-        $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []), $complete, $references);
+        $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []), $complete, $references, 'body');
         if (! $complete || (array_key_exists('requestBody', $operation) && ! is_array($body['content'] ?? null))) {
             $issues[] = 'unresolved_request_body';
         }
@@ -394,10 +406,10 @@ final class OpenApiOperationCatalog
     }
 
     /** @param array<string,mixed> $spec */
-    private function localReference(array $spec, mixed $ref, ?OpenApiDocumentReferences $references): mixed
+    private function localReference(array $spec, mixed $ref, ?OpenApiDocumentReferences $references, string $role): mixed
     {
         if ($references !== null) {
-            return $references->lookup($ref);
+            return $references->lookup($ref, $role);
         }
         if (! is_string($ref) || ! str_starts_with($ref, '#/')) {
             return null;
@@ -426,13 +438,13 @@ final class OpenApiOperationCatalog
      *
      * @return array<string,mixed>
      */
-    private function resolve(array $spec, array $entry, ?bool &$complete = null, ?OpenApiDocumentReferences $references = null): array
+    private function resolve(array $spec, array $entry, ?bool &$complete = null, ?OpenApiDocumentReferences $references = null, string $role = 'parameter'): array
     {
         $complete = true;
         $seen = [];
         while (array_key_exists('$ref', $entry)) {
             $ref = $entry['$ref'];
-            $value = $this->localReference($spec, $ref, $references);
+            $value = $this->localReference($spec, $ref, $references, $role);
             if (! is_string($ref) || ! is_array($value) || isset($seen[$ref])) {
                 $complete = false;
 
@@ -458,7 +470,7 @@ final class OpenApiOperationCatalog
         $seen = [];
         while (count($schema) === 1 && array_key_exists('$ref', $schema)) {
             $ref = $schema['$ref'];
-            $value = $this->localReference($spec, $ref, $references);
+            $value = $this->localReference($spec, $ref, $references, 'schema');
             if (! is_string($ref) || (! is_array($value) && ! is_bool($value)) || isset($seen[$ref])) {
                 return $schema;
             }
@@ -490,12 +502,13 @@ final class OpenApiOperationCatalog
             return false;
         }
         $documentBase = $documentBase && ! array_key_exists('$id', $schema) && ! array_key_exists('id', $schema);
-        if (array_key_exists('$dynamicRef', $schema) || array_key_exists('$recursiveRef', $schema)) {
+        if (! $documentBase || array_key_exists('$dynamicRef', $schema) || array_key_exists('$recursiveRef', $schema)
+            || (array_key_exists('$schema', $schema) && ! self::supportedDialect($schema['$schema']))) {
             return false;
         }
         if (array_key_exists('$ref', $schema)) {
             $ref = $schema['$ref'];
-            if (! $documentBase || ! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref, $references)) && ! is_bool($value))) {
+            if (! $documentBase || ! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref, $references, 'schema')) && ! is_bool($value))) {
                 return false;
             }
             if (! isset($seen[$ref])) {
@@ -549,5 +562,14 @@ final class OpenApiOperationCatalog
         }
 
         return true;
+    }
+
+    private static function supportedDialect(mixed $dialect): bool
+    {
+        return in_array($dialect, [
+            'https://json-schema.org/draft/2020-12/schema',
+            'https://spec.openapis.org/oas/3.1/dialect/base',
+            'https://spec.openapis.org/oas/3.2/dialect/base',
+        ], true);
     }
 }

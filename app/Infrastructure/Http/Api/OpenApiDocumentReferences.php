@@ -31,16 +31,23 @@ final class OpenApiDocumentReferences
      */
     public function __construct(private readonly string $rootUri, array $root, private readonly Closure $load)
     {
-        $this->documents[$rootUri] = $this->normalize($root, $rootUri);
+        $this->documents[$rootUri] = $root;
     }
 
     /** @return array<string,mixed> */
     public function root(): array
     {
-        return $this->documents[$this->rootUri];
+        // Keep the raw graph for pointer traversal. Normalize only actual
+        // path items, not the names of properties or reusable components.
+        $root = $this->documents[$this->rootUri];
+        foreach ($root['paths'] as $path => $item) {
+            $root['paths'][$path] = $this->normalize($item, $this->rootUri, 'path');
+        }
+
+        return $root;
     }
 
-    public function lookup(mixed $reference): mixed
+    public function lookup(mixed $reference, string $role): mixed
     {
         if (! is_string($reference)) {
             return null;
@@ -66,7 +73,7 @@ final class OpenApiDocumentReferences
 
                 return null;
             }
-            $this->documents[$documentUri] = $this->normalize($document, $documentUri);
+            $this->documents[$documentUri] = $document;
         }
         $value = $this->documents[$documentUri];
         if ($fragment !== '') {
@@ -78,6 +85,7 @@ final class OpenApiDocumentReferences
                 $value = $value[$part];
             }
         }
+        $value = $this->normalize($value, $documentUri, $role);
         // Provide the exact referenced definitions (including recursion) to
         // callers of capability-detail instead of claiming completeness
         // while returning unusable dangling pointers.
@@ -94,28 +102,73 @@ final class OpenApiDocumentReferences
         return $this->resolved;
     }
 
-    /** Rebase only document references; do not rewrite example/default data. */
-    private function normalize(mixed $value, string $source): mixed
+    /** Rebase references at known schema-bearing and OpenAPI locations. */
+    private function normalize(mixed $value, string $source, string $role): mixed
     {
         if (! is_array($value)) {
             return $value;
         }
-        $scopeUnknown = array_key_exists('$id', $value) || array_key_exists('id', $value) && isset($value['$schema']);
-        if ($scopeUnknown) {
-            return $value; // Existing dialect-aware projection marks base changes incomplete.
+        if ($role === 'schema' && (array_key_exists('$id', $value) || array_key_exists('id', $value))) {
+            return $value; // Different base scopes are reported as partial.
         }
+        if (is_string($value['$ref'] ?? null)) {
+            $uri = self::resolveUri($source, $value['$ref']);
+            if ($uri !== null) {
+                $value['$ref'] = (string) $uri;
+            }
+        }
+
         foreach ($value as $key => &$part) {
-            if ($key === '$ref' && is_string($part)) {
-                $uri = self::resolveUri($source, $part);
-                if ($uri !== null) {
-                    $part = (string) $uri;
+            if ($role === 'schema') {
+                // Map keys are instance property names, not vocabulary.
+                // Even "default", "$id", "$ref" and "x-..." may be names.
+                if (in_array($key, ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies', 'allOf', 'anyOf', 'oneOf', 'prefixItems'], true)) {
+                    $part = $this->normalizeChildren($part, $source, 'schema');
+                } elseif ($key === 'items' && is_array($part) && array_is_list($part)) {
+                    $part = $this->normalizeChildren($part, $source, 'schema');
+                } elseif (in_array($key, ['items', 'not', 'if', 'then', 'else', 'contains', 'additionalProperties', 'additionalItems',
+                    'unevaluatedProperties', 'unevaluatedItems', 'propertyNames', 'contentSchema'], true)) {
+                    $part = $this->normalize($part, $source, 'schema');
                 }
-            } elseif (! in_array($key, ['example', 'examples', 'default', 'enum', 'const', 'externalValue'], true)
-                && ! (is_string($key) && str_starts_with($key, 'x-'))) {
-                $part = $this->normalize($part, $source);
+            } elseif ($role === 'path') {
+                if ($key === 'parameters') {
+                    $part = $this->normalizeChildren($part, $source, 'parameter');
+                } elseif ($key === 'additionalOperations') {
+                    $part = $this->normalizeChildren($part, $source, 'operation');
+                } elseif (is_string($key) && ! str_starts_with($key, 'x-') && ! in_array($key, ['$ref', 'summary', 'description', 'servers'], true)) {
+                    $part = $this->normalize($part, $source, 'operation');
+                }
+            } elseif ($role === 'operation') {
+                if ($key === 'parameters') {
+                    $part = $this->normalizeChildren($part, $source, 'parameter');
+                } elseif ($key === 'requestBody') {
+                    $part = $this->normalize($part, $source, 'body');
+                }
+            } elseif (in_array($role, ['parameter', 'body', 'media'], true)) {
+                if ($key === 'schema') {
+                    $part = $this->normalize($part, $source, 'schema');
+                } elseif ($key === 'content') {
+                    $part = $this->normalizeChildren($part, $source, 'media');
+                } elseif ($key === 'items' && $role === 'parameter') {
+                    // Swagger 2 non-body parameter Items Object.
+                    $part = $this->normalize($part, $source, 'schema');
+                }
             }
         }
         unset($part);
+
+        return $value;
+    }
+
+    private function normalizeChildren(mixed $value, string $source, string $role): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+        foreach ($value as &$child) {
+            $child = $this->normalize($child, $source, $role);
+        }
+        unset($child);
 
         return $value;
     }

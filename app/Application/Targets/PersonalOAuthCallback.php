@@ -41,11 +41,20 @@ final class PersonalOAuthCallback
             throw new TargetConnectorFailure(__('The OAuth callback does not match the initiating account or issuer.'), reason: 'invalid_state');
         }
 
+        $claimed = false;
         try {
             $binding = $bindingFor($target, $actor);
             app(DownstreamOAuthLifecycle::class)->complete($binding, $state, request()->session()->getId(),
-                DownstreamOAuthClientDocument::redirectUri($key), $code, $issuer, $error);
+                DownstreamOAuthClientDocument::redirectUri($key), $code, $issuer, $error,
+                static function () use (&$claimed): void {
+                    $claimed = true;
+                });
         } catch (OutboundRequestException|UnsafeOutboundTarget $exception) {
+            if ($claimed) {
+                return new TargetOAuthCallbackResult($target,
+                    __('Account authorization did not complete. Check your current connection status.'),
+                    'admin.targets.oauth-account', $exception->reason);
+            }
             throw new TargetConnectorFailure(__('Account authorization did not complete. Open Your connection and check the current status.'), reason: $exception->reason);
         }
 

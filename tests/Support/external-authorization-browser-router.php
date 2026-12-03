@@ -96,12 +96,41 @@ $app->instance(DnsResolver::class, new class implements DnsResolver
 {
     public function resolve(string $host, ?int $deadlineNs = null): array
     {
-        return in_array($host, ['provider.browser.test', 'mcp.browser.test'], true) ? ['1.1.1.1'] : [];
+        return in_array($host, ['provider.browser.test', 'mcp.browser.test', 'rest.browser.test'], true) ? ['1.1.1.1'] : [];
     }
 });
 
 Http::preventStrayRequests();
 Http::fake(static function (OutboundRequest $request) {
+    if ($request->url() === 'https://rest.browser.test/v1' && $request->method() === 'HEAD') {
+        return Http::response('', $request->hasHeader('Authorization') ? 500 : 401);
+    }
+    if ($request->url() === 'https://rest.browser.test/v1/health' && $request->method() === 'GET') {
+        $static = $request->hasHeader('Authorization', 'Bearer browser-rest-static')
+            && $request->hasHeader('X-Fixture', 'browser-rest-extra');
+        $personal = $request->hasHeader('Authorization', 'Bearer browser-rest-personal');
+
+        return Http::response(['status' => 'fixture'], $static || $personal ? 200 : 401);
+    }
+    if ($request->url() === 'https://provider.browser.test/.well-known/oauth-authorization-server/rest') {
+        $issuer = 'https://provider.browser.test/rest';
+
+        return Http::response([
+            'issuer' => $issuer, 'authorization_endpoint' => $issuer.'/authorize',
+            'token_endpoint' => $issuer.'/token', 'revocation_endpoint' => $issuer.'/revoke',
+            'response_types_supported' => ['code'], 'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'code_challenge_methods_supported' => ['S256'], 'token_endpoint_auth_methods_supported' => ['none'],
+            'revocation_endpoint_auth_methods_supported' => ['none'],
+        ]);
+    }
+    if ($request->url() === 'https://provider.browser.test/rest/token') {
+        return Http::response(['token_type' => 'Bearer', 'access_token' => 'browser-rest-personal',
+            'refresh_token' => 'browser-rest-refresh', 'expires_in' => 3600, 'scope' => 'read']);
+    }
+    if ($request->url() === 'https://provider.browser.test/rest/revoke') {
+        return Http::response('', 200);
+    }
+
     if ($request->url() === 'https://mcp.browser.test/personal') {
         if (! $request->hasHeader('Authorization', 'Bearer browser-personal-access')) {
             return Http::response([], 401, ['WWW-Authenticate' => 'Bearer resource_metadata="https://mcp.browser.test/.well-known/oauth-protected-resource/personal", scope="read"']);

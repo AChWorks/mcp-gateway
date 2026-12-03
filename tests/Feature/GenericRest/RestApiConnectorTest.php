@@ -165,6 +165,17 @@ final class RestApiConnectorTest extends TestCase
         ])->assertSessionHasErrors('rest_auth_secret');
         self::assertStringNotContainsString('never-reflect-failure', json_encode(session()->getOldInput()));
         Http::assertSentCount(2);
+        // Native forms also submit inactive static inputs. Switching to
+        // OAuth must neither reuse those credentials nor demand replacement.
+        $this->put('/admin/targets/rest-fixture/configuration', [
+            ...$edit, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_auth_mode' => 'user_oauth', 'rest_extra_auth' => [
+                ['mode' => 'api_key', 'location' => 'header', 'name' => 'X-Inactive', 'secret' => null],
+            ],
+        ])->assertAdminRedirect('/admin/targets/rest-fixture');
+        self::assertSame('user_oauth', GenericRestTargetConfig::forTarget($target)->auth_mode);
+        self::assertNull(GenericRestTargetConfig::credential($target));
+        Http::assertSentCount(2);
     }
 
     public function test_external_document_references_and_authentication_are_independent_of_api_authority(): void
@@ -295,7 +306,14 @@ final class RestApiConnectorTest extends TestCase
         self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
         self::assertSame(2, $tokenRequests);
         self::assertSame(4, $domainRequests);
+        DownstreamOAuthProfile::invalidateConfiguredRoute($target);
+        $this->actingAs($owner)->get('/admin/targets/'.$target->target_id)->assertOk()
+            ->assertSee('Delete stored REST credentials')->assertDontSee('client+private');
         app(GenericRestTargetAdapter::class)->disconnect($target, fn () => true);
+        $this->assertDatabaseHas('activity_events', ['target_id' => $target->target_id,
+            'operation' => 'rest-provider-configure', 'outcome' => 'success']);
+        $this->assertDatabaseHas('activity_events', ['target_id' => $target->target_id,
+            'operation' => 'rest-target-disconnect', 'outcome' => 'success']);
         self::assertFalse(DownstreamOAuthGrantScope::forTarget($target)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->exists());
         self::assertNull(DownstreamOAuthProfile::forTarget($target));
         self::assertFalse($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
@@ -348,6 +366,22 @@ final class RestApiConnectorTest extends TestCase
             'issuer' => $issuer, 'client_id' => 'personal-client', 'client_auth_method' => 'none',
             'scopes' => 'read', 'assertion_audience' => 'endpoint', 'current_password' => 'CorrectHorse!234'])->assertAdminRedirect($base);
         self::assertSame('ready', DownstreamOAuthProfile::forTarget($target)?->encrypted_profile['state']);
+        // An authentic provider denial returns to this account. An
+        // unrelated state still follows the generic callback failure path.
+        $handoff = $this->post($base.'/oauth-account/link')->assertRedirect()->headers->get('Location');
+        $html = $this->get($handoff)->assertOk()->getContent();
+        $dom = new \DOMDocument;
+        $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $href = (new \DOMXPath($dom))->evaluate('string(//a[contains(@href,"auth.example.test/authorize")]/@href)');
+        parse_str((string) parse_url($href, PHP_URL_QUERY), $denialParams);
+        $this->get('/oauth/targets/callback/'.$key.'?'.http_build_query([
+            'state' => $denialParams['state'], 'error' => 'access_denied',
+        ]))->assertAdminRedirect($base.'/oauth-account')->assertSessionHasErrors('target');
+        $this->get('/oauth/targets/callback/'.$key.'?'.http_build_query([
+            'state' => Str::random(64), 'error' => 'access_denied',
+        ]))->assertAdminRedirect('/admin/targets');
+        self::assertSame(0, $target->credentials()->count());
+        Http::assertNotSent(fn (Request $r) => $r->url() === 'https://auth.example.test/token');
         foreach ([[$owner, 'alpha'], [$other, 'beta']] as [$actor, $code]) {
             $this->actingAs($actor)->withCookie(config('session.cookie'), Str::random(40));
             $handoff = $this->post($base.'/oauth-account/link')->assertRedirect()->headers->get('Location');

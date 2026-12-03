@@ -49,6 +49,7 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
         return ['restConfig' => $config, 'restHasCredential' => GenericRestTargetConfig::credential($target) !== null,
             'restOAuthReady' => $config !== null && $profile !== null && $profile->matches($target, $config->binding_id)
                 && ($profile->encrypted_profile['mode'] ?? null) === $config->auth_mode && ($profile->encrypted_profile['state'] ?? null) === 'ready',
+            'restHasServiceProfile' => $config?->auth_mode === 'client_credentials' && ($profile?->encrypted_profile['mode'] ?? null) === 'client_credentials',
             'restPersonalAvailable' => $personal];
     }
 

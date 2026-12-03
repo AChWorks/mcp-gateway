@@ -87,7 +87,7 @@ final readonly class DownstreamOAuthLifecycle
     }
 
     public function complete(DownstreamOAuthBinding $binding, string $state, string $session, string $callbackUri,
-        ?string $code, ?string $issuer, ?string $error): void
+        ?string $code, ?string $issuer, ?string $error, ?Closure $afterClaim = null): void
     {
         [$flow, $context] = DB::transaction(function () use ($binding, $state, $session, $callbackUri, $issuer): array {
             $this->lock($binding);
@@ -112,6 +112,9 @@ final readonly class DownstreamOAuthLifecycle
 
             return [$flow, $context];
         });
+        // Only after the durable claim has verified the initiating actor,
+        // session, issuer and callback can a failure return to their account.
+        $afterClaim?->__invoke();
         if ($error !== null || $code === null || $code === '') {
             $this->forgetFlow($binding, $flow);
             self::fail('oauth_authorization_not_completed', 'The provider did not complete account authorization.');
