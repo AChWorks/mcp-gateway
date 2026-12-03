@@ -10,6 +10,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixt
         for (const variant of ['js', 'native']) {
             const context = await browser.newContext({viewport:{width:1440,height:950},javaScriptEnabled:variant==='js'});
             const page = await context.newPage();
+            const sshCommandRow = page.getByRole('row').filter({has:page.locator('td code').filter({hasText:/^ssh-command-run$/})});
             const errors = [];
             page.on('pageerror', e => errors.push(e.message));
             const assertLayout = async () => {
@@ -27,9 +28,10 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixt
             await page.getByText('Local inventory only. Remote catalogs have not been scanned.').waitFor();
             await assertLayout();
             await page.getByRole('link',{name:'Browse capabilities'}).click();
-            await page.getByText('ssh-command-run',{exact:true}).first().waitFor();
+            await sshCommandRow.waitFor();
+            assert.equal(await sshCommandRow.count(),1);
             await assertLayout();
-            await page.getByRole('row').filter({has:page.getByText('ssh-command-run',{exact:true})}).getByRole('link',{name:'Details'}).click();
+            await sshCommandRow.getByRole('link',{name:'Details'}).click();
             await page.getByRole('heading',{name:'ssh-command-run',exact:true}).waitFor();
             await assertLayout();
             await page.getByRole('link',{name:'Back to results'}).click();
@@ -70,7 +72,8 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixt
             await assertLayout();
             await page.goto(base+'/admin/discovery?view=operations&target_id=browser-discovery-'+variant+'&cursor=invalid');
             await page.getByRole('link',{name:'Restart search'}).click();
-            await page.getByText('ssh-command-run',{exact:true}).waitFor();
+            await sshCommandRow.waitFor();
+            assert.equal(await sshCommandRow.count(),1);
             assert.equal(await page.getByLabel('Target ID').inputValue(),'browser-discovery-'+variant);
             assert.deepEqual(errors,[]);
             await context.close();
