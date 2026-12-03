@@ -112,6 +112,65 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await page.getByText('MCP connection not verified',{exact:true}).waitFor();
     pass('Generic MCP responsive enrollment, bearer/None/Relay forms, real save/test/edit/disconnect round trips');
 
+    // Exercise the approved private modes with the existing paused SSH
+    // fixture. Registration and edit are real; no network launch is needed.
+    await page.goto(base+'/admin/targets/create?connector_type=generic_mcp');
+    const privateTransport=mcpForm.locator('#mcp-create-transport');
+    const parent=mcpForm.locator('#mcp-create-ssh-target');
+    assert.equal(await privateTransport.inputValue(),'https');
+    assert.equal(await parent.isEnabled(),false);
+    await privateTransport.selectOption('ssh_subsystem');
+    assert.equal(await parent.isVisible(),true);
+    assert.equal(await mcpForm.locator('#mcp-create-subsystem').isVisible(),true);
+    assert.equal(await mcpAuth.isEnabled(),false);
+    assert.equal(await mcpRelay.isEnabled(),false);
+    assert.equal(await mcpForm.locator('[data-target-preflight]').isVisible(),false);
+    assert.equal(await mcpPassword.isEnabled(),true);
+    await parent.selectOption('ui-ssh-connected');
+    await privateTransport.selectOption('ssh_http');
+    assert.equal(await mcpForm.locator('#mcp-create-endpoint').isEnabled(),true);
+    await mcpForm.locator('#mcp-create-socket-kind').selectOption('unix');
+    assert.equal(await mcpForm.locator('#mcp-create-remote-socket').isVisible(),true);
+    await mcpForm.locator('#mcp-create-socket-kind').selectOption('tcp');
+    assert.equal(await mcpForm.locator('#mcp-create-remote-socket').isEnabled(),false);
+    await privateTransport.selectOption('ssh_stdio');
+    assert.equal(await mcpForm.locator('#mcp-create-executable').isVisible(),true);
+    assert.equal(await mcpForm.locator('#mcp-create-arguments').isEnabled(),true);
+    assert.equal(await mcpForm.locator('#mcp-create-endpoint').isEnabled(),false);
+    assert.equal(await parent.inputValue(),'ui-ssh-connected');
+    for (const width of [360,768,1440]) {
+      await page.setViewportSize({width,height:950});
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),
+        'Private MCP enrollment must fit '+width+'px');
+    }
+    await mcpForm.locator('#target_id').fill('browser-private-mcp');
+    await mcpForm.locator('#display_name').fill('Browser private MCP fixture');
+    await mcpForm.locator('#mcp-create-executable').fill('/opt/fixture/mcp');
+    await mcpForm.locator('#mcp-create-arguments').fill('one argument\n  second argument  ');
+    await mcpForm.locator('#mcp-create-cwd').fill('/opt/fixture');
+    await mcpPassword.fill('isolated-browser-password');
+    await mcpPassword.locator('..').locator('[data-admin-owner-approval-input]').check();
+    await mcpForm.getByRole('button',{name:'Register Target',exact:true}).click();
+    await page.waitForURL('**/admin/targets/browser-private-mcp**');
+    assert.ok((await page.content()).includes('private_mcp_parent_paused'));
+    assert.ok(!(await page.content()).includes('second argument'));
+    await page.goto(base+'/admin/targets/browser-private-mcp/edit?section=mcp-connection');
+    assert.equal(await page.locator('#mcp-edit-transport').inputValue(),'ssh_stdio');
+    assert.equal(await page.locator('#mcp-edit-ssh-target').inputValue(),'ui-ssh-connected');
+    assert.equal(await page.locator('#mcp-edit-arguments').inputValue(),'one argument\n  second argument  \n');
+    assert.equal(await page.locator('#connection_relay_id').count(),0);
+    await page.locator('#mcp-edit-cwd').fill('/opt/fixture/revised');
+    await page.locator('#mcp-edit-password').fill('isolated-browser-password');
+    const privateEditForm=page.locator('#mcp-edit-password').locator('xpath=ancestor::form');
+    await privateEditForm.locator('[data-admin-owner-approval-input]').check();
+    await privateEditForm.getByRole('button',{name:'Save MCP connection settings',exact:true}).click();
+    await page.waitForLoadState('networkidle');
+    await page.goto(base+'/admin/targets/browser-private-mcp/edit?section=mcp-connection');
+    assert.equal(await page.locator('#mcp-edit-cwd').inputValue(),'/opt/fixture/revised');
+    assert.equal(await page.locator('#mcp-edit-arguments').inputValue(),'one argument\n  second argument  \n');
+    pass('Private MCP transport switches, inherited route, responsive form, native save/edit and paused parent evidence');
+
+
     await page.goto(base+'/admin/targets/create?connector_type=ssh_direct');
     assert.deepEqual(await summary(page),{
       route:'direct',manual:false,managed:false,standard:true,action:'/admin/targets',dirty:false,submitDisabled:false});

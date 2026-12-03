@@ -152,7 +152,10 @@ final readonly class PrivateMcpNativeTransport
                 // extra mandatory netcat dependency or a shell-based route.
                 $proxy = implode(' ', array_map(self::quote(...), [$php, base_path('app/Infrastructure/Connectors/SshDirect/Runtime/proxy.php'),
                     (string) $relay->loopbackPort, $ip, (string) $port, (string) min(120, $budget->connectSeconds), (string) $deadline]));
-                $argv = [...$argv, '-o', 'ProxyCommand=exec '.$proxy];
+                // OpenSSH prepends its own shell exec directive. Adding another
+                // exec produces "exec exec" and fails before opening SOCKS.
+                // Percent expansion happens before the shell parses quoting.
+                $argv = [...$argv, '-o', 'ProxyCommand='.str_replace('%', '%%', $proxy)];
             } else {
                 $argv = [...$argv, '-o', 'ProxyCommand=none'];
             }

@@ -57,7 +57,7 @@ elif sys.argv[1] == "unix":
         daemon_threads = True
 
     with UnixServer(sys.argv[2], Handler) as server:
-        os.chmod(sys.argv[2], 0o666)  # disposable runner only, no credentials
+        os.chmod(sys.argv[2], 0o600)  # only the authenticated fixture OS user
         server.serve_forever()
 else:
     for line in sys.stdin:
