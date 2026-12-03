@@ -293,6 +293,7 @@ if ($mode === 'restart') {
 }
 
 $legacy = Schema::hasColumn('ssh_direct_target_configs', 'route_mode');
+$scopedOAuth = Schema::hasColumn('target_credentials', 'owner_user_id');
 $epoch = $legacy ? 'relay_binding_revision' : 'transport_revision';
 $tables = ['wp_ai_bridge_target_configs', 'wp_ai_bridge_credential_metadata', 'wp_ai_bridge_refresh_intents',
     'wp_ai_bridge_revocation_intents', 'wp_ai_bridge_oauth_flows', 'arvan_api_target_configs',
@@ -460,7 +461,7 @@ if ($argv[2] === 'seed') {
         'overrides' => json_encode(['wp_response_kib' => 128], JSON_THROW_ON_ERROR),
     ]);
 
-    $data = ['legacy' => $legacy, 'relay' => $relayIdentity, 'targets' => $targets,
+    $data = ['legacy' => $legacy, 'scoped_oauth' => $scopedOAuth, 'relay' => $relayIdentity, 'targets' => $targets,
         'converted' => $converted, 'denials' => $denials, 'rows' => []];
     foreach ([...$tables, 'targets', 'ssh_direct_target_configs', 'target_credentials', 'ssh_reverse_managed_enrollments',
         'target_batch_items', 'ssh_command_jobs'] as $table) {
@@ -474,6 +475,7 @@ if ($argv[2] === 'seed') {
 
 $data = json_decode(file_get_contents($argv[3]), true, 512, JSON_THROW_ON_ERROR);
 $upgrade = $data['legacy'] && ! $legacy;
+$oauthOwnershipUpgrade = ! ($data['scoped_oauth'] ?? false) && $scopedOAuth;
 $registration = ConnectionRelay::query()->findOrFail($data['relay']['id']);
 requireFixture(hash_equals($data['relay']['private_key_sha256'],
     hash('sha256', app(ConnectionRelayOnboarding::class)->privateKey($registration))),
@@ -499,15 +501,15 @@ foreach ($data['rows'] as $table => $before) {
     $after = fixtureRows($table);
     // The migration may translate exact queued admissions and SSH envelope
     // bindings, but never dispatched evidence, identities or protocol intents.
-    $project = static function (array $rows) use ($table, $upgrade, $data): array {
+    $project = static function (array $rows) use ($table, $upgrade, $oauthOwnershipUpgrade, $data): array {
         foreach ($rows as &$row) {
+            if ($oauthOwnershipUpgrade && in_array($table, ['target_credentials', 'wp_ai_bridge_oauth_flows',
+                'wp_ai_bridge_refresh_intents', 'wp_ai_bridge_revocation_intents'], true)) {
+                requireFixture(($row['owner_user_id'] ?? null) === null && (int) ($row['owner_slot'] ?? 0) === 0,
+                    'A preexisting Target-owned grant was reassigned.');
+                unset($row['owner_user_id'], $row['owner_slot']);
+            }
             if ($upgrade) {
-                if (in_array($table, ['target_credentials', 'wp_ai_bridge_oauth_flows',
-                    'wp_ai_bridge_refresh_intents', 'wp_ai_bridge_revocation_intents'], true)) {
-                    requireFixture(($row['owner_user_id'] ?? null) === null && (int) ($row['owner_slot'] ?? 0) === 0,
-                        'A preexisting Target-owned grant was reassigned.');
-                    unset($row['owner_user_id'], $row['owner_slot']);
-                }
                 if ($table === 'targets') {
                     $row['transport_revision'] = $row['transport_revision'] ?? $row['relay_binding_revision'];
                     unset($row['relay_binding_revision'], $row['reverse_listener_port'], $row['reverse_tunnel_identity'], $row['last_error_check_kind']);
