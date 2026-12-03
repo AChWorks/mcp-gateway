@@ -61,16 +61,32 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
             $reply(401);
         }
         if ($path === '/rest/types.json') {
-            $reply(200, ['Tag' => ['type' => 'string']]);
+            $reply(200, ['Tag' => ['type' => 'string'], 'Media' => ['schema' => ['$ref' => '#/Payload']],
+                'Payload' => ['type' => 'object', 'properties' => ['value' => ['type' => 'string']]]]);
         }
-        $reply(200, ['openapi' => '3.1.0', 'info' => ['title' => 'Installed REST fixture', 'version' => '1'],
-            'paths' => ['/items/{id}' => ['get' => ['operationId' => 'fixture.items',
-                'parameters' => [
-                    ['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']],
-                    ['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true,
-                        'schema' => ['type' => 'array', 'items' => ['$ref' => 'types.json#/Tag']]],
-                    ['name' => 'active', 'in' => 'query', 'schema' => ['type' => 'boolean']],
+        if (is_file($root.'/peer/rest-swagger-document')) {
+            $reply(200, ['swagger' => '2.0', 'info' => ['title' => 'Swagger fixture', 'version' => '1'],
+                'paths' => ['/items/{id}' => ['get' => ['parameters' => [
+                    ['name' => 'id', 'in' => 'path', 'required' => true, 'type' => 'string'],
+                    ['name' => 'tag', 'in' => 'query', 'type' => 'array', 'items' => ['type' => 'string']],
                 ], 'responses' => ['200' => ['description' => 'Fixture']]]]]]);
+        }
+        $media = ['$ref' => '#/components/mediaTypes/Payload'];
+        $reply(200, ['openapi' => '3.2.0', 'info' => ['title' => 'Installed REST fixture', 'version' => '1'],
+            'paths' => [
+                '/items/{id}' => ['get' => ['operationId' => 'fixture.items',
+                    'parameters' => [
+                        ['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']],
+                        ['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true,
+                            'schema' => ['type' => 'array', 'items' => ['$ref' => 'types.json#/Tag']]],
+                        ['name' => 'active', 'in' => 'query', 'schema' => ['type' => 'boolean']],
+                    ], 'responses' => ['200' => ['description' => 'Fixture']]]],
+                '/media' => ['post' => ['parameters' => [['name' => 'filter', 'in' => 'query', 'content' => ['application/json' => $media]]],
+                    'requestBody' => ['content' => ['application/json' => $media]], 'responses' => ['200' => ['description' => 'Fixture']]]],
+                '/missing-media' => ['post' => ['requestBody' => ['content' => ['application/json' => ['$ref' => '#/components/mediaTypes/Missing']]],
+                    'responses' => ['200' => ['description' => 'Fixture']]]],
+            ],
+            'components' => ['mediaTypes' => ['Payload' => ['$ref' => 'types.json#/Media']]]]);
     }
     if ($method === 'HEAD' && in_array($path, ['/rest/api', '/rest/service'], true)) {
         $record('head');
@@ -95,7 +111,7 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
     }
     if (str_starts_with($path, '/rest/api/')) {
         $suffix = substr($path, strlen('/rest/api'));
-        $record('api '.$method.' '.(in_array($suffix, ['/health', '/items/item-1', '/binary', '/form'], true) ? $suffix : '/unexpected'));
+        $record('api '.$method.' '.(in_array($suffix, ['/health', '/items/item-1', '/binary', '/form', '/media', '/numbers'], true) ? $suffix : '/unexpected'));
         $secret = installedRestSecret($root, 'api');
         if (! hash_equals('Bearer '.$secret, $auth) || ! hash_equals('fixture_auth='.installedRestSecret($root, 'cookie'), $cookie)) {
             $reply(401);
@@ -106,6 +122,15 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
         if ($suffix === '/items/item-1' && $method === 'GET') {
             // Deliberate credential echo verifies loss-aware projection; never log it.
             $reply(200, ['query' => $request->getUri()->getQuery(), 'echo' => $secret, 'safe' => ['count' => 2]]);
+        }
+        if ($suffix === '/media' && $method === 'POST' && $request->getHeaderLine('Content-Type') === 'application/json') {
+            $reply(200, ['query' => $request->getUri()->getQuery(), 'wire' => (string) $request->getBody()]);
+        }
+        if ($suffix === '/numbers' && $method === 'GET') {
+            $reply(200, '{"id":9223372036854775808,"amount":9007199254740993.0,"safe":true}', 'application/vnd.fixture+json');
+        }
+        if ($suffix === '/numbers' && $method === 'POST') {
+            $reply(201, '{"amount":9007199254740993.0,"safe":true,"echo":'.json_encode($secret, JSON_THROW_ON_ERROR).'}', 'application/vnd.fixture+json');
         }
         if ($suffix === '/binary' && $method === 'POST'
             && $request->getHeaderLine('Content-Type') === 'application/octet-stream') {

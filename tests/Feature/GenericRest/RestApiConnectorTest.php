@@ -191,6 +191,154 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSent(fn (Request $r) => $r->url() === 'https://api.example.test/v1/items/alpha?tag=a&tag=b');
     }
 
+    public function test_swagger_and_openapi_query_defaults_preserve_exact_wire_bytes(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $parameters = [];
+        foreach (['implicit' => null, 'csv' => 'csv', 'multi' => 'multi', 'ssv' => 'ssv', 'tsv' => 'tsv', 'pipes' => 'pipes'] as $name => $format) {
+            $parameters[] = ['name' => $name, 'in' => 'query', 'type' => 'array', 'items' => ['type' => 'string'],
+                ...($format === null ? [] : ['collectionFormat' => $format])];
+        }
+        $document = ['swagger' => '2.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => ['/items' => ['get' => ['parameters' => $parameters, 'responses' => ['200' => ['description' => 'OK']]]]]];
+        $urls = [];
+        Http::fake(function (Request $request) use (&$document, &$urls) {
+            if ($request->url() === 'https://spec.example.test/api.json') {
+                return Http::response($document);
+            }
+            $urls[] = $request->url();
+
+            return Http::response(['ok' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        $values = array_fill_keys(array_column($parameters, 'name'), ['alpha', 'beta']);
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => ['query' => $values]]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?implicit=alpha,beta&csv=alpha,beta&multi=alpha&multi=beta&ssv=alpha%20beta&tsv=alpha%09beta&pipes=alpha%7Cbeta', $urls[0]);
+
+        $document = ['openapi' => '3.1.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => ['/items' => ['get' => ['parameters' => [['name' => 'tag', 'in' => 'query', 'schema' => ['type' => 'array', 'items' => ['type' => 'string']]]],
+                'responses' => ['200' => ['description' => 'OK']]]]]];
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => ['query' => ['tag' => ['alpha', 'beta']]]]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?tag=alpha&tag=beta', $urls[1]);
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['query_pairs' => [
+            ['name' => 'tag', 'value' => 'a,b'], ['name' => 'flag', 'value' => true], ['name' => 'tag', 'value' => 'beta'],
+        ]]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?tag=a%2Cb&flag=true&tag=beta', $urls[2]);
+        self::assertCount(3, $urls);
+    }
+
+    public function test_media_type_references_prove_exact_definitions_or_report_partial_without_blocking_direct(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-api-secret',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => 'fixture-doc-secret',
+            'rest_reference_origins' => 'https://schema.example.test',
+        ]);
+        $parameter = static fn (array $media): array => ['name' => 'filter', 'in' => 'query', 'content' => ['application/json' => $media]];
+        $body = static fn (array $media): array => ['content' => ['application/json' => $media]];
+        $local = ['$ref' => '#/components/mediaTypes/Payload'];
+        $missing = ['$ref' => '#/components/mediaTypes/Missing'];
+        $inline = ['schema' => ['type' => 'string']];
+        $document = ['openapi' => '3.2.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+            'paths' => [
+                '/local' => ['post' => ['parameters' => [$parameter($local)], 'requestBody' => $body($local)]],
+                '/external' => ['post' => ['parameters' => [$parameter(['$ref' => 'https://schema.example.test/media.json#/Payload'])], 'requestBody' => $body($inline)]],
+                '/missing-param' => ['post' => ['parameters' => [$parameter($missing)], 'requestBody' => $body($inline)]],
+                '/missing-body' => ['post' => ['parameters' => [$parameter($inline)], 'requestBody' => $body($missing)]],
+                '/cycle' => ['post' => ['requestBody' => $body(['$ref' => '#/components/mediaTypes/Cycle'])]],
+                '/bad-schema' => ['post' => ['requestBody' => $body(['$ref' => '#/components/mediaTypes/BadSchema'])]],
+                '/bad-item-schema' => ['post' => ['requestBody' => ['content' => ['application/jsonl' => [
+                    '$ref' => '#/components/mediaTypes/BadItemSchema',
+                ]]]]],
+
+                '/inline' => ['post' => ['parameters' => [$parameter($inline)], 'requestBody' => $body($inline)]],
+                '/blocked' => ['post' => ['requestBody' => $body(['$ref' => 'https://blocked.example.test/media.json'])]],
+            ],
+            'components' => ['mediaTypes' => [
+                'Payload' => ['schema' => ['$ref' => '#/components/schemas/Payload'], 'example' => ['value' => 'fixture']],
+                'Cycle' => ['$ref' => '#/components/mediaTypes/Cycle'],
+                'BadSchema' => ['schema' => ['$ref' => '#/components/schemas/Missing']],
+                'BadItemSchema' => ['itemSchema' => ['$ref' => '#/components/schemas/Missing']],
+            ], 'schemas' => ['Payload' => ['type' => 'object', 'properties' => ['value' => ['type' => 'string']]]]]];
+        $dispatches = [];
+        Http::fake(function (Request $request) use ($document, &$dispatches) {
+            $url = $request->url();
+            if ($url === 'https://spec.example.test/openapi.json') {
+                self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-doc-secret'));
+
+                return Http::response($document);
+            }
+            if (str_starts_with($url, 'https://schema.example.test/')) {
+                self::assertFalse($request->hasHeader('Authorization'));
+
+                return match ($url) {
+                    'https://schema.example.test/media.json' => Http::response(['Payload' => ['schema' => ['$ref' => 'types.json#/Payload']]]),
+                    'https://schema.example.test/types.json' => Http::response(['Payload' => ['type' => 'object']]),
+                    default => Http::response([], 404),
+                };
+            }
+            self::assertTrue(str_starts_with($url, 'https://api.example.test/v1/'));
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-api-secret'));
+            $dispatches[] = $url;
+
+            return Http::response(['ok' => true]);
+        });
+        $discovery = app(CapabilityDiscovery::class);
+        $detail = static fn (string $path): array => $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'POST', 'path' => $path]);
+        $localDetail = $detail('/local');
+        self::assertTrue($localDetail['definition_projection']['complete'], json_encode($localDetail));
+        self::assertArrayHasKey('invocation', $localDetail);
+        self::assertSame(['value' => 'fixture'], $localDetail['operation']['parameters'][0]['content']['application/json']['example']);
+        self::assertSame('object', $localDetail['operation']['request_body']['content']['application/json']['schema']['type']);
+        self::assertArrayHasKey('https://spec.example.test/openapi.json#/components/mediaTypes/Payload', $localDetail['resolved_references']);
+        self::assertArrayHasKey('https://spec.example.test/openapi.json#/components/schemas/Payload', $localDetail['resolved_references']);
+
+        $external = $detail('/external');
+        self::assertTrue($external['definition_projection']['complete'], json_encode($external));
+        self::assertArrayHasKey('https://schema.example.test/media.json#/Payload', $external['resolved_references']);
+        self::assertArrayHasKey('https://schema.example.test/types.json#/Payload', $external['resolved_references']);
+        $inlineDetail = $detail('/inline');
+        self::assertTrue($inlineDetail['definition_projection']['complete']);
+        self::assertSame($inline, $inlineDetail['operation']['parameters'][0]['content']['application/json']);
+        foreach (['/missing-param', '/missing-body', '/cycle', '/bad-schema', '/bad-item-schema', '/blocked'] as $path) {
+            $partial = $detail($path);
+            self::assertTrue($partial['ok'], json_encode($partial));
+            self::assertFalse($partial['definition_projection']['complete'], $path);
+            self::assertNotEmpty($partial['definition_projection']['issues']);
+            self::assertArrayNotHasKey('invocation', $partial);
+        }
+        $ops = app(RestApiOperations::class);
+        $rejected = $ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['parameters' => ['query' => ['filter' => 'a']]]);
+        self::assertSame('operation_definition_unavailable', $rejected['error']['code']);
+        self::assertSame([], $dispatches);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['body_json' => '{}'])['ok']);
+        self::assertSame(['https://api.example.test/v1/missing-body'], $dispatches);
+        Http::assertNotSent(fn (Request $r) => str_contains($r->url(), 'blocked.example.test'));
+    }
+
+    public function test_successful_mutation_retains_known_outcome_with_incomplete_numeric_projection(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-token']);
+        Http::fake(fn (Request $request) => Http::response(
+            '{"amount":9007199254740993.0,"safe":true,"echo":"fixture-token"}', 201, ['Content-Type' => 'application/json']));
+        $result = app(RestApiOperations::class)->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('completed', $result['outcome']);
+        self::assertSame(201, $result['http_status']);
+        self::assertSame('9007199254740993.0', $result['data']->amount);
+        self::assertTrue($result['data']->safe);
+        self::assertNull($result['data']->echo);
+        self::assertFalse($result['projection']['complete']);
+        self::assertTrue($result['projection']['numeric_values_as_strings']);
+        self::assertFalse($result['retry_safe'] ?? false);
+        Http::assertSentCount(1);
+    }
+
     public function test_credential_rotation_requires_fresh_material_and_disconnect_does_not_send(): void
     {
         [$target] = $this->fixture(['rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-token']);

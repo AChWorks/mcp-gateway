@@ -145,7 +145,7 @@ final class OpenApiDocumentReferences
                     $part = $this->normalize($part, $source, 'body');
                 }
             } elseif (in_array($role, ['parameter', 'body', 'media'], true)) {
-                if ($key === 'schema') {
+                if ($key === 'schema' || ($role === 'media' && $key === 'itemSchema')) {
                     $part = $this->normalize($part, $source, 'schema');
                 } elseif ($key === 'content') {
                     $part = $this->normalizeChildren($part, $source, 'media');

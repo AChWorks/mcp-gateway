@@ -52,4 +52,83 @@ final class ApiResponseProjectionTest extends TestCase
         self::assertSame('redacted', $opaque['data_format']);
         self::assertNull($opaque['data']);
     }
+
+    public function test_representable_numbers_remain_structured_and_lossy_numbers_preserve_original_json(): void
+    {
+        $projector = new ApiResponseProjection;
+        $headers = ['Content-Type' => ['application/json']];
+        $ordinary = '{"integer":42,"decimal":0.125,"ordinary":0.1,"exponent":1.0e-25,"string":"9223372036854775808","zero":0}';
+        $result = $projector->project(new SafeHttpResponse(200, $headers, $ordinary), []);
+        self::assertSame('json', $result['data_format']);
+        self::assertSame(42, $result['data']->integer);
+        self::assertSame(0.125, $result['data']->decimal);
+        self::assertSame(0.1, $result['data']->ordinary);
+        self::assertSame(1.0e-25, $result['data']->exponent);
+        self::assertSame('9223372036854775808', $result['data']->string);
+        self::assertTrue($result['projection']['complete']);
+
+        // Equivalent decimal notation and numeric-looking string tokens
+        // must not force a text fallback merely because formatting differs.
+        $ordinary = '{"decimal":0.1000,"exponent":0.0000000000000000000000001,"signed":-1.2500e+02,"literal":"escaped \\" 12345678901234567890","key12345678901234567890":true}';
+        $result = $projector->project(new SafeHttpResponse(200, $headers, $ordinary), []);
+        self::assertSame('json', $result['data_format']);
+        self::assertSame(0.1, $result['data']->decimal);
+        self::assertSame(1.0e-25, $result['data']->exponent);
+        self::assertSame(-125.0, $result['data']->signed);
+        self::assertSame('escaped " 12345678901234567890', $result['data']->literal);
+        self::assertTrue($result['data']->key12345678901234567890);
+        self::assertTrue($result['projection']['complete']);
+
+        foreach (['9223372036854775808', '-9223372036854775809', '9007199254740993.0',
+            '1.0000000000000001', '1e-400', '1e400', '1e-9999999999999999999999999', '1e9999999999999999999999999', '-0'] as $number) {
+            $wire = '{"nested":[{"number":'.$number.'}],"safe":true,"literal":"escaped \\" 12345678901234567890"}';
+            $result = $projector->project(new SafeHttpResponse(200, $headers, $wire), []);
+            self::assertSame('text', $result['data_format'], $number);
+            self::assertSame($wire, $result['data']);
+            self::assertTrue($result['projection']['complete']);
+            self::assertFalse($result['projection']['body_redacted']);
+        }
+    }
+
+    public function test_lossy_numbers_and_credential_echo_preserve_safe_fields_without_undisclosed_type_changes(): void
+    {
+        $wire = '{"id":9223372036854775808,"nested":[9007199254740993.0,3.5,{"safe":true}],"echo":"fixture-token","numeric_echo":123456789012345678901}';
+        $result = (new ApiResponseProjection)->project(
+            new SafeHttpResponse(201, ['Content-Type' => ['application/vnd.fixture+json']], $wire),
+            ['fixture-token', '123456789012345678901']
+        );
+        self::assertSame(201, $result['http_status']);
+        self::assertSame('json', $result['data_format']);
+        self::assertSame('9223372036854775808', $result['data']->id);
+        self::assertSame('9007199254740993.0', $result['data']->nested[0]);
+        self::assertSame(3.5, $result['data']->nested[1]);
+        self::assertTrue($result['data']->nested[2]->safe);
+        self::assertNull($result['data']->echo);
+        self::assertNull($result['data']->numeric_echo);
+        self::assertFalse($result['projection']['complete']);
+        self::assertTrue($result['projection']['body_redacted']);
+        self::assertTrue($result['projection']['numeric_values_as_strings']);
+        self::assertStringNotContainsString('fixture-token', json_encode($result));
+        self::assertStringNotContainsString('123456789012345678901', json_encode($result));
+    }
+
+    public function test_non_json_and_unlocalizable_echo_do_not_gain_numeric_fallback(): void
+    {
+        $projector = new ApiResponseProjection;
+        $binary = "\x00\xff12345678901234567890";
+        $result = $projector->project(new SafeHttpResponse(200, ['Content-Type' => ['application/octet-stream']], $binary), []);
+        self::assertSame('base64', $result['data_format']);
+        self::assertSame($binary, base64_decode($result['data'], true));
+        self::assertTrue($result['projection']['complete']);
+        $plain = '9007199254740993.0';
+        $result = $projector->project(new SafeHttpResponse(200, ['Content-Type' => ['text/plain']], $plain), []);
+        self::assertSame('text', $result['data_format']);
+        self::assertSame($plain, $result['data']);
+        self::assertTrue($result['projection']['complete']);
+        $result = $projector->project(new SafeHttpResponse(200, ['Content-Type' => ['application/json']],
+            '{"safe":true,"id":9223372036854775808}'), ['safe":true']);
+        self::assertSame('redacted', $result['data_format']);
+        self::assertNull($result['data']);
+        self::assertFalse($result['projection']['complete']);
+    }
 }

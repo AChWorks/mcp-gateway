@@ -254,11 +254,14 @@ final class OpenApiOperationCatalog
                 } elseif (! is_array($resolved['content']) || count($resolved['content']) !== 1) {
                     $issues[] = 'invalid_parameter_content';
                 } elseif (! $summaryOnly) {
-                    foreach ($resolved['content'] as $definition) {
-                        if (! is_array($definition) || ($withProjection && array_key_exists('schema', $definition)
-                            && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen, references: $references))) {
-                            $issues[] = 'unresolved_schema_reference';
+                    foreach ($resolved['content'] as $media => $definition) {
+                        if (! is_array($definition)) {
+                            $issues[] = 'invalid_parameter_content';
+
+                            continue;
                         }
+                        $resolved['content'][$media] = $this->mediaDefinition($spec, $definition, $withProjection,
+                            $schemaSeen, $issues, $references, resolveMedia: true, inlineSchema: false);
                     }
                 }
             }
@@ -273,6 +276,13 @@ final class OpenApiOperationCatalog
                 }
                 if ($withProjection && $schema !== null && ! $this->schemaReferencesComplete($spec, $schema, $schemaSeen, references: $references)) {
                     $issues[] = 'unresolved_schema_reference';
+                }
+                // Swagger 2 defaults arrays to csv, unlike OAS 3 query
+                // form/explode. Carry the effective format into shared wire
+                // assembly without changing the legacy native projection.
+                if ($includeWireMetadata && ($spec['swagger'] ?? null) === '2.0'
+                    && ($resolved['type'] ?? null) === 'array' && ! array_key_exists('collectionFormat', $resolved)) {
+                    $resolved['collectionFormat'] = 'csv';
                 }
                 $parameters[] = [
                     'name' => $resolved['name'] ?? null,
@@ -304,17 +314,8 @@ final class OpenApiOperationCatalog
 
                         continue;
                     }
-                    if (! array_key_exists('schema', $definition)) {
-                        continue;
-                    }
-                    if ($withProjection && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen, references: $references)) {
-                        $issues[] = 'unresolved_schema_reference';
-                    }
-                    if (is_array($definition['schema'])) {
-                        // Preserve recursive reference structure and schema
-                        // siblings; do not flatten an entire schema graph.
-                        $body['content'][$media]['schema'] = $this->resolveSchema($spec, $definition['schema'], $references);
-                    }
+                    $body['content'][$media] = $this->mediaDefinition($spec, $definition, $withProjection,
+                        $schemaSeen, $issues, $references, resolveMedia: $includeWireMetadata, inlineSchema: true);
                 }
             }
         }
@@ -337,6 +338,46 @@ final class OpenApiOperationCatalog
             'schema_inspected' => ! $summaryOnly && $withProjection,
             'issues' => $issues,
         ]];
+    }
+
+    /**
+     * Resolve content-map Reference Objects before inspecting their schemas.
+     * OAS 3.2 permits reusable Media Type Objects in parameters and bodies.
+     * Preserve unresolved references as evidence rather than advertising a
+     * complete empty media definition. Legacy projection retains its shape.
+     *
+     * @param  array<string,mixed>  $spec
+     * @param  array<string,mixed>  $definition
+     * @param  array<string,bool>  $schemaSeen
+     * @param  list<string>  $issues
+     * @return array<string,mixed>
+     */
+    private function mediaDefinition(array $spec, array $definition, bool $withProjection, array &$schemaSeen, array &$issues,
+        ?OpenApiDocumentReferences $references, bool $resolveMedia, bool $inlineSchema): array
+    {
+        if ($resolveMedia) {
+            $definition = $this->resolve($spec, $definition, $complete, $references, 'media');
+            if (! $complete) {
+                $issues[] = 'unresolved_media_type_reference';
+
+                return $definition;
+            }
+        }
+        foreach ($resolveMedia ? ['schema', 'itemSchema'] : ['schema'] as $key) {
+            if (! array_key_exists($key, $definition)) {
+                continue;
+            }
+            if ($withProjection && ! $this->schemaReferencesComplete($spec, $definition[$key], $schemaSeen, references: $references)) {
+                $issues[] = 'unresolved_schema_reference';
+            }
+            if ($inlineSchema && is_array($definition[$key])) {
+                // Preserve recursive reference structure and schema siblings;
+                // do not flatten an entire schema graph.
+                $definition[$key] = $this->resolveSchema($spec, $definition[$key], $references);
+            }
+        }
+
+        return $definition;
     }
 
     /** @param list<string> $tags

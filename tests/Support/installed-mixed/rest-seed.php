@@ -166,7 +166,7 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
 
         $spec = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $staticId]);
         $check(($spec['ok'] ?? false) && ($spec['coverage_complete'] ?? false)
-            && count($spec['items'] ?? []) === 1, 'Real registered OpenAPI discovery failed.');
+            && count($spec['items'] ?? []) === 3, 'Real registered OpenAPI discovery failed.');
         $item = $spec['items'][0];
         $detail = $call('capability-detail', ['target_id' => $staticId, 'identity' => $item['identity']]);
         $check(($detail['ok'] ?? false) && ($detail['definition_projection']['complete'] ?? false)
@@ -185,6 +185,51 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             && ($response['projection']['body_redacted'] ?? false)
             && ! str_contains(json_encode($response, JSON_THROW_ON_ERROR), installedRestSecret($root, 'api')),
             'Actual SDK spec serialization or loss-aware JSON projection failed.');
+
+        $media = $call('capability-detail', ['target_id' => $staticId,
+            'identity' => ['kind' => 'http', 'method' => 'POST', 'path' => '/media']]);
+        $check(($media['definition_projection']['complete'] ?? false) && isset($media['invocation'])
+            && ($media['operation']['request_body']['content']['application/json']['schema']['type'] ?? '') === 'object'
+            && isset($media['resolved_references']['https://11.22.33.48/rest/types.json#/Media'])
+            && isset($media['resolved_references']['https://11.22.33.48/rest/types.json#/Payload']),
+            'Actual media type reference chain is incomplete.');
+        $partial = $call('capability-detail', ['target_id' => $staticId,
+            'identity' => ['kind' => 'http', 'method' => 'POST', 'path' => '/missing-media']]);
+        $check(($partial['ok'] ?? false) && ($partial['definition_projection']['complete'] ?? true) === false
+            && ! isset($partial['invocation']), 'Missing media type incorrectly advertised an executable definition.');
+        $content = $invoke($staticId, 'POST', '/media', ['parameters' => ['query' => ['filter' => ['value' => 'fixture']]],
+            'body_json' => '{"value":"fixture"}']);
+        $check(($content['ok'] ?? false) && ($content['data']['query'] ?? '') === 'filter=%7B%22value%22%3A%22fixture%22%7D'
+            && ($content['data']['wire'] ?? '') === '{"value":"fixture"}', 'Actual referenced media parameter/body wire differs.');
+
+        // A provider may replace its registered document without any Gateway
+        // source/configuration change. Qualify the Swagger 2 default too.
+        $swaggerSwitch = $root.'/peer/rest-swagger-document';
+        touch($swaggerSwitch);
+        try {
+            $swagger = $invoke($staticId, 'GET', '/items/{id}', ['parameters' => [
+                'path' => ['id' => 'item-1'], 'query' => ['tag' => ['alpha', 'beta']],
+            ]]);
+            $check(($swagger['ok'] ?? false) && ($swagger['data']['query'] ?? '') === 'tag=alpha,beta',
+                'Actual Swagger array default was not csv.');
+        } finally {
+            unlink($swaggerSwitch);
+        }
+        $numbers = $invoke($staticId, 'GET', '/numbers');
+        $check(($numbers['ok'] ?? false) && ($numbers['data_format'] ?? '') === 'text'
+            && ($numbers['projection']['complete'] ?? false)
+            && ($numbers['data'] ?? '') === '{"id":9223372036854775808,"amount":9007199254740993.0,"safe":true}',
+            'Actual SDK lost exact numeric JSON text.');
+        $mutations = $count('api POST /numbers');
+        $numericMutation = $invoke($staticId, 'POST', '/numbers');
+        $check(($numericMutation['ok'] ?? false) && ($numericMutation['outcome'] ?? '') === 'completed'
+            && ($numericMutation['http_status'] ?? null) === 201 && ($numericMutation['data_format'] ?? '') === 'json'
+            && ($numericMutation['data']['amount'] ?? '') === '9007199254740993.0'
+            && ($numericMutation['data']['safe'] ?? false) && array_key_exists('echo', $numericMutation['data'])
+            && $numericMutation['data']['echo'] === null && ($numericMutation['projection']['complete'] ?? true) === false
+            && ($numericMutation['projection']['numeric_values_as_strings'] ?? false)
+            && ! str_contains(json_encode($numericMutation, JSON_THROW_ON_ERROR), installedRestSecret($root, 'api'))
+            && $count('api POST /numbers') === $mutations + 1, 'Actual numeric/redacted mutation lost outcome, digits or custody.');
 
         $bytes = "\x00\xff".str_repeat('fixture-binary', 32);
         $binary = $invoke($staticId, 'POST', '/binary', ['body_base64' => base64_encode($bytes), 'content_type' => 'application/octet-stream']);
@@ -228,7 +273,8 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             'Actual REST peer requests did not match selected native route evidence.');
 
         return ['route' => $mode, 'catalog_reference' => true, 'ordered_query_and_form' => true,
-            'json_targeted_redaction' => true, 'binary_bytes' => strlen($bytes), 'binary_sha256' => hash('sha256', $bytes),
+            'json_targeted_redaction' => true, 'swagger_default_csv' => true, 'media_type_reference_and_partial' => true,
+            'numeric_exact_text_and_redacted_mutation' => true, 'binary_bytes' => strlen($bytes), 'binary_sha256' => hash('sha256', $bytes),
             'target_owned_oauth_cached_and_reacquired' => true, 'mutation_no_replay' => true,
             'scoped_operator_checked' => $mode === 'direct', 'personal_oauth' => $personal, 'gateway_peer_https_requests' => $wireRequests,
             'observed_peer_socks_channels' => $observedChannels];
