@@ -41,7 +41,7 @@ final class SshPrivateMcpFixtureTest extends TestCase
             public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
             {
                 if ($endpoint->host !== 'fixture.example.test'
-                    || ! in_array($endpoint->port, [(int) getenv('SSH_FIXTURE_PORT_MODERN'), (int) getenv('SSH_FIXTURE_PRIVATE_MCP_PORT')], true)) {
+                    || ! in_array($endpoint->port, [(int) getenv('SSH_FIXTURE_PORT_MODERN'), (int) getenv('SSH_FIXTURE_PRIVATE_MCP_PORT'), (int) getenv('SSH_FIXTURE_PRIVATE_MCP_UNIX_PORT')], true)) {
                     return [];
                 }
 
@@ -59,7 +59,7 @@ final class SshPrivateMcpFixtureTest extends TestCase
         return $value;
     }
 
-    private function parentTarget(string $auth, string $route = 'direct', bool $http = false, bool $wrongPin = false): Target
+    private function parentTarget(string $auth, string $route = 'direct', ?string $http = null, bool $wrongPin = false): Target
     {
         $this->actingAs($this->owner);
         $relay = null;
@@ -83,7 +83,11 @@ final class SshPrivateMcpFixtureTest extends TestCase
             ], JSON_THROW_ON_ERROR));
         }
         $target = app(SshTargetRegistration::class)->register('parent', 'Parent SSH', 'fixture.example.test',
-            (int) $this->env($http ? 'SSH_FIXTURE_PRIVATE_MCP_PORT' : 'SSH_FIXTURE_PORT_MODERN'),
+            (int) $this->env(match ($http) {
+                'unix' => 'SSH_FIXTURE_PRIVATE_MCP_UNIX_PORT',
+                'tcp' => 'SSH_FIXTURE_PRIVATE_MCP_PORT',
+                default => 'SSH_FIXTURE_PORT_MODERN',
+            }),
             $this->env('SSH_FIXTURE_USER'),
             trim((string) file_get_contents($this->env($wrongPin ? 'SSH_FIXTURE_WRONG_ED25519_HOST_PUB' : 'SSH_FIXTURE_ED25519_HOST_PUB'))),
             $auth === 'password' ? 'password' : 'private_key',
@@ -148,7 +152,7 @@ final class SshPrivateMcpFixtureTest extends TestCase
     #[DataProvider('httpCases')]
     public function test_real_private_http_uses_the_exact_service_over_ssh(string $kind): void
     {
-        $parent = $this->parentTarget('password', http: true);
+        $parent = $this->parentTarget('password', http: $kind);
         $adapter = app(GenericMcpTargetAdapter::class);
         $target = $adapter->register(['target_id' => 'private-http', 'display_name' => 'Private HTTP',
             'mcp_transport' => 'ssh_http', 'mcp_ssh_target' => $parent->target_id,
@@ -164,6 +168,35 @@ final class SshPrivateMcpFixtureTest extends TestCase
     public static function httpCases(): array
     {
         return [['tcp'], ['unix']];
+    }
+
+    public function test_real_private_http_bearer_is_bound_to_the_service_and_rejected_when_invalid(): void
+    {
+        $parent = $this->parentTarget('password', http: 'unix');
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $fields = [
+            'display_name' => 'Private HTTP bearer',
+            'mcp_transport' => 'ssh_http', 'mcp_ssh_target' => $parent->target_id,
+            'mcp_auth_mode' => 'bearer', 'mcp_socket_kind' => 'unix',
+            'mcp_endpoint_url' => 'http://localhost/bearer',
+            'mcp_remote_socket' => $this->env('SSH_FIXTURE_PRIVATE_MCP_SOCKET'),
+        ];
+        $target = $adapter->register([...$fields, 'target_id' => 'private-bearer',
+            'mcp_bearer_token' => 'private-fixture-token'], $this->owner);
+        $adapter->test($target);
+        $result = app(GenericMcpOperations::class)->execute($this->owner, $target->target_id, 'fixture.echo', '{}');
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('completed', $result['outcome']);
+        self::assertStringNotContainsString('private-fixture-token', json_encode($result));
+
+        $wrong = $adapter->register([...$fields, 'target_id' => 'private-bearer-wrong',
+            'mcp_bearer_token' => 'fixture-wrong-token'], $this->owner);
+        try {
+            $adapter->test($wrong);
+            self::fail('The independent private service accepted a wrong bearer.');
+        } catch (TargetConnectorFailure $exception) {
+            self::assertSame('downstream_unauthenticated', $exception->reason);
+        }
     }
 
     public function test_wrong_pin_is_rejected_before_password_authentication(): void

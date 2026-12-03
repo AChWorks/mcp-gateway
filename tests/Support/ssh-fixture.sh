@@ -250,6 +250,14 @@ start_daemon modern "${ports[0]}" "ListenAddress ::1" "Subsystem sftp internal-s
   "Subsystem mcp-fixture /usr/bin/python3 /home/${fixture_user}/.mcp-private-service.py stdio"
 start_daemon private-mcp 46259 "AllowStreamLocalForwarding local" \
   "Match User ${fixture_user}" "AllowTcpForwarding local" "PermitOpen 127.0.0.1:46258"
+# OpenSSH also checks administrative PermitOpen entries for streamlocal
+# channels. A host:port-only permission cannot match an AF_UNIX destination.
+# Model a separately authorized Unix service on this disposable loopback-only
+# runner, without weakening the TCP fixture or modifying the system sshd.
+# OpenSSH versions with shared TCP/streamlocal permission setup need local
+# TCP forwarding enabled here too. Only the ephemeral fixture login is valid.
+start_daemon private-mcp-unix 46260 "AllowStreamLocalForwarding local" \
+  "Match User ${fixture_user}" "AllowTcpForwarding local" "PermitOpen any"
 python3 tests/Support/private-mcp-fixture.py tcp 46258 > "${root}/private-mcp-tcp.log" 2>&1 &
 printf '%s\n' "$!" > "${root}/private-mcp-tcp.pid"
 # The SSH channel opens the remote socket as the authenticated OS user,
@@ -270,6 +278,40 @@ sudo -u "${fixture_user}" curl --silent --show-error --fail --max-time 5 \
   --data '{"jsonrpc":"2.0","id":1,"method":"server/discover"}' http://localhost/mcp \
   | grep -Fq '"supportedVersions"'
 timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/46258' 2>/dev/null
+
+# Independently qualify the actual forwarding path, not merely the local
+# listener or a direct connection to the remote Unix socket. All paths,
+# accounts and pins below are owned by the disposable fixture.
+private_mcp_probe="${root}/mcp-probe.sock"
+printf '[127.0.0.1]:46260 %s\n' "$(cat "${root}/host_ed25519.pin")" > "${root}/private-mcp_known_hosts"
+chmod 600 "${root}/private-mcp_known_hosts"
+ssh -F /dev/null -NT -p 46260 -i "${root}/login_rsa_plain" \
+  -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+  -o UserKnownHostsFile="${root}/private-mcp_known_hosts" \
+  -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no \
+  -o ExitOnForwardFailure=yes -o StreamLocalBindMask=0177 \
+  -L "${private_mcp_probe}:${private_mcp_socket}" \
+  "${fixture_user}@127.0.0.1" > "${root}/private-mcp-probe.log" 2>&1 &
+private_mcp_probe_pid="$!"
+printf '%s\n' "${private_mcp_probe_pid}" > "${root}/private-mcp-probe.pid"
+for _ in $(seq 1 50); do
+  if ! kill -0 "${private_mcp_probe_pid}" 2>/dev/null || [[ -S "${private_mcp_probe}" ]]; then
+    break
+  fi
+  sleep 0.1
+done
+if ! curl --silent --show-error --fail --max-time 5 \
+  --unix-socket "${private_mcp_probe}" --header 'Content-Type: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"server/discover"}' http://localhost/mcp \
+  | grep -Fq '"supportedVersions"'; then
+  tail -n 25 "${root}/private-mcp-probe.log" "${root}/sshd-private-mcp-unix.log" "${root}/private-mcp-unix.log" >&2
+  echo 'Disposable OpenSSH Unix-to-Unix forwarding preflight failed.' >&2
+  exit 1
+fi
+kill "${private_mcp_probe_pid}"
+wait "${private_mcp_probe_pid}" 2>/dev/null || true
+rm -f "${root}/private-mcp-probe.pid"
+echo 'Disposable OpenSSH Unix-to-Unix forwarding preflight passed.'
 
 start_daemon legacy-rsa "${ports[1]}"   "HostKeyAlgorithms ssh-rsa"   "KexAlgorithms curve25519-sha256"   "Ciphers aes128-ctr"   "MACs hmac-sha2-256"
 start_daemon weak-kex "${ports[2]}"   "HostKeyAlgorithms ssh-ed25519"   "KexAlgorithms diffie-hellman-group14-sha1"   "Ciphers aes128-ctr"   "MACs hmac-sha2-256"
@@ -435,6 +477,7 @@ SSH_FIXTURE_SYMLINK_STAGING=/home/${fixture_user}/.mcp-stream-symlink
 SSH_FIXTURE_MISSING_STAGING=/home/${fixture_user}/.mcp-stream-missing
 SSH_FIXTURE_PORT_MODERN=${ports[0]}
 SSH_FIXTURE_PRIVATE_MCP_PORT=46259
+SSH_FIXTURE_PRIVATE_MCP_UNIX_PORT=46260
 SSH_FIXTURE_PRIVATE_MCP_HTTP_PORT=46258
 SSH_FIXTURE_PRIVATE_MCP_SOCKET=${private_mcp_socket}
 SSH_FIXTURE_PRIVATE_MCP_SCRIPT=/home/${fixture_user}/.mcp-private-service.py

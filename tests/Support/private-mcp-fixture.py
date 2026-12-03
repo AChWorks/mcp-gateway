@@ -33,8 +33,11 @@ def reply(message, legacy=False):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path != "/mcp":
+        if self.path not in ("/mcp", "/bearer"):
             self.send_error(404)
+            return
+        if self.path == "/bearer" and self.headers.get("Authorization") != "Bearer private-fixture-token":
+            self.send_error(401)
             return
         message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         response = reply(message)

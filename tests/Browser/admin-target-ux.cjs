@@ -112,8 +112,17 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await page.getByText('MCP connection not verified',{exact:true}).waitFor();
     pass('Generic MCP responsive enrollment, bearer/None/Relay forms, real save/test/edit/disconnect round trips');
 
-    // Exercise the approved private modes with the existing paused SSH
-    // fixture. Registration and edit are real; no network launch is needed.
+    // Exercise the approved private modes with the existing SSH fixture.
+    // Other browser cases resume it; explicitly establish and restore the
+    // prerequisite through the real local-only operations control.
+    await page.goto(base+'/admin/targets/ui-ssh-connected');
+    const pauseParent=page.getByRole('button',{name:'Pause Target operations',exact:true});
+    const restoreParent=await pauseParent.isVisible();
+    if (restoreParent) {
+      await pauseParent.click();
+      await page.getByRole('button',{name:'Resume Target operations',exact:true}).waitFor();
+    }
+    await page.getByRole('button',{name:'Resume Target operations',exact:true}).waitFor();
     await page.goto(base+'/admin/targets/create?connector_type=generic_mcp');
     const privateTransport=mcpForm.locator('#mcp-create-transport');
     const parent=mcpForm.locator('#mcp-create-ssh-target');
@@ -152,7 +161,7 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await mcpPassword.locator('..').locator('[data-admin-owner-approval-input]').check();
     await mcpForm.getByRole('button',{name:'Register Target',exact:true}).click();
     await page.waitForURL('**/admin/targets/browser-private-mcp**');
-    assert.ok((await page.content()).includes('private_mcp_parent_paused'));
+    await page.getByText('Private MCP service binding unavailable: private_mcp_parent_paused.',{exact:false}).waitFor();
     assert.ok(!(await page.content()).includes('second argument'));
     await page.goto(base+'/admin/targets/browser-private-mcp/edit?section=mcp-connection');
     assert.equal(await page.locator('#mcp-edit-transport').inputValue(),'ssh_stdio');
@@ -168,6 +177,11 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await page.goto(base+'/admin/targets/browser-private-mcp/edit?section=mcp-connection');
     assert.equal(await page.locator('#mcp-edit-cwd').inputValue(),'/opt/fixture/revised');
     assert.equal(await page.locator('#mcp-edit-arguments').inputValue(),'one argument\n  second argument  \n');
+    if (restoreParent) {
+      await page.goto(base+'/admin/targets/ui-ssh-connected');
+      await page.getByRole('button',{name:'Resume Target operations',exact:true}).click();
+      await page.getByRole('button',{name:'Pause Target operations',exact:true}).waitFor();
+    }
     pass('Private MCP transport switches, inherited route, responsive form, native save/edit and paused parent evidence');
 
 
