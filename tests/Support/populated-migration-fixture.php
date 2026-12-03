@@ -53,7 +53,7 @@ function fixtureId(): string
 
 function fixtureInsert(string $table, array $fields): void
 {
-    DB::table($table)->insert(['created_at' => now(), 'updated_at' => now(), ...$fields]);
+    DB::table(fixtureOAuthTable($table))->insert(['created_at' => now(), 'updated_at' => now(), ...$fields]);
 }
 
 function fixtureTarget(string $slug, string $type, string $state, array $fields = []): Target
@@ -75,9 +75,22 @@ function fixtureCredential(Target $target, string $purpose, string $ciphertext, 
     return TargetCredential::query()->findOrFail($id);
 }
 
+function fixtureOAuthTable(string $legacy): string
+{
+    $current = match ($legacy) {
+        'wp_ai_bridge_credential_metadata' => 'downstream_oauth_credential_metadata',
+        'wp_ai_bridge_oauth_flows' => 'downstream_oauth_flows',
+        'wp_ai_bridge_refresh_intents' => 'downstream_oauth_refresh_intents',
+        'wp_ai_bridge_revocation_intents' => 'downstream_oauth_revocation_intents',
+        default => $legacy,
+    };
+
+    return Schema::hasTable($current) ? $current : $legacy;
+}
+
 function fixtureRows(string $table): array
 {
-    $rows = DB::table($table)->get()->map(static function ($row): array {
+    $rows = DB::table(fixtureOAuthTable($table))->get()->map(static function ($row): array {
         $row = (array) $row;
         ksort($row);
 
@@ -166,6 +179,11 @@ function fixtureInterruptions(): array
             ['create table target_check_evidence', 1],
             ['insert ignore into target_check_evidence', 1],
             ['update targets set last_error_check_kind', 1],
+        ],
+        '0001_01_01_000014_scope_downstream_oauth_grants' => [
+            ['rename table wp_ai_bridge_credential_metadata to downstream_oauth_credential_metadata', 1],
+            ['alter table target_credentials add owner_slot', 1],
+            ['alter table target_credentials add unique target_credential_owner_unique', 1],
         ],
     ];
 }
@@ -389,7 +407,7 @@ if ($argv[2] === 'seed') {
         $credential = fixtureCredential($target, 'wordpress_oauth',
             $vault->sealCredential($target, $client, $resource, 'access-'.$kind, 'refresh-'.$kind, $expires, ['mcp']),
             $kind === 'revoke' ? 1 : 0);
-        DB::table('wp_ai_bridge_credential_metadata')->insert(['credential_id' => $credential->id,
+        DB::table(fixtureOAuthTable('wp_ai_bridge_credential_metadata'))->insert(['credential_id' => $credential->id,
             'client_id' => $client, 'resource_url' => $resource,
             'binding_hash' => hash('sha256', $target->id."\0".$target->target_id."\0".$client."\0".$resource),
             'access_expires_at' => $expires, 'refresh_expires_at' => now()->addDay(),
@@ -484,6 +502,12 @@ foreach ($data['rows'] as $table => $before) {
     $project = static function (array $rows) use ($table, $upgrade, $data): array {
         foreach ($rows as &$row) {
             if ($upgrade) {
+                if (in_array($table, ['target_credentials', 'wp_ai_bridge_oauth_flows',
+                    'wp_ai_bridge_refresh_intents', 'wp_ai_bridge_revocation_intents'], true)) {
+                    requireFixture(($row['owner_user_id'] ?? null) === null && (int) ($row['owner_slot'] ?? 0) === 0,
+                        'A preexisting Target-owned grant was reassigned.');
+                    unset($row['owner_user_id'], $row['owner_slot']);
+                }
                 if ($table === 'targets') {
                     $row['transport_revision'] = $row['transport_revision'] ?? $row['relay_binding_revision'];
                     unset($row['relay_binding_revision'], $row['reverse_listener_port'], $row['reverse_tunnel_identity'], $row['last_error_check_kind']);
@@ -519,7 +543,7 @@ foreach ($data['denials'] as $table => $identity) {
         requireFixture(DB::table($table)->where($identity)->where('permission', $permission)->exists(), 'Explicit deny scope lost: '.$table);
     }
 }
-foreach (DB::table('wp_ai_bridge_oauth_flows')->get() as $flow) {
+foreach (DB::table(fixtureOAuthTable('wp_ai_bridge_oauth_flows'))->get() as $flow) {
     requireFixture(app(WpAiBridgeTargetVault::class)->openFlow(Target::query()->findOrFail($flow->target_record_id), $flow)['code_verifier']
         === 'fixture-code-verifier', 'Pending OAuth flow could not be opened.');
 }

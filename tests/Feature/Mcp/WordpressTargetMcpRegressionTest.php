@@ -1448,7 +1448,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         $site = $this->createSite('refresh-revocation');
         $this->pair($site);
         [$bearer, $tokenId] = $this->issueMcpBearer($this->principal);
-        DB::table('wp_ai_bridge_credential_metadata')->whereIn('credential_id', DB::table('target_credentials')->where('target_record_id', $site->getKey())->select('id'))
+        DB::table('downstream_oauth_credential_metadata')->whereIn('credential_id', DB::table('target_credentials')->where('target_record_id', $site->getKey())->select('id'))
             ->update(['access_expires_at' => now()->subMinute()]);
         $this->fakeBridge();
         $this->app->instance(DnsResolver::class, new class($tokenId) implements DnsResolver
@@ -1466,7 +1466,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         $result = $this->callOverAuthenticatedMcp($bearer, 'wordpress-abilities-read', ['target_id' => $site->target_id]);
         self::assertSame('forbidden', $result['error']['code'] ?? null);
         Http::assertNothingSent();
-        self::assertSame(0, DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $site->getKey())->count());
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->where('target_record_id', $site->getKey())->count());
         self::assertSame(1, DB::table('target_credentials')->where('target_record_id', $site->getKey())->count());
     }
 
@@ -1499,7 +1499,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
 
         $result = app(WordpressTargetMcpToolHandlers::class)->execute($this->principal, $site->target_id, 'demo/write', []);
         self::assertSame(1, $disconnected);
-        $this->assertDatabaseHas('wp_ai_bridge_revocation_intents', [
+        $this->assertDatabaseHas('downstream_oauth_revocation_intents', [
             'target_record_id' => $site->getKey(), 'phase' => 'unknown',
         ]);
         self::assertSame(0, $sent, 'Pending local revocation must prevent new remote mutation.');

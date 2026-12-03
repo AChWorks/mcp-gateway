@@ -86,9 +86,9 @@ return new class extends Migration
                             && $target->metadata_checked_at <= $target->last_failure_at
                             && $target->last_failure_at <= $target->last_tested_at
                             && ! DB::table('target_credentials')->where('target_record_id', $target->id)->exists()
-                            && ! DB::table('wp_ai_bridge_oauth_flows')->where('target_record_id', $target->id)->exists()
-                            && ! DB::table('wp_ai_bridge_refresh_intents')->where('target_record_id', $target->id)->exists()
-                            && ! DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $target->id)->exists();
+                            && ! DB::table((Schema::hasTable('downstream_oauth_flows') ? 'downstream_oauth_flows' : 'wp_ai_bridge_oauth_flows'))->where('target_record_id', $target->id)->exists()
+                            && ! DB::table((Schema::hasTable('downstream_oauth_refresh_intents') ? 'downstream_oauth_refresh_intents' : 'wp_ai_bridge_refresh_intents'))->where('target_record_id', $target->id)->exists()
+                            && ! DB::table((Schema::hasTable('downstream_oauth_revocation_intents') ? 'downstream_oauth_revocation_intents' : 'wp_ai_bridge_revocation_intents'))->where('target_record_id', $target->id)->exists();
                         if ($owned) {
                             // Legacy discovery wrote config, lifecycle failure, then
                             // last_tested_at in that order under the same row lock.

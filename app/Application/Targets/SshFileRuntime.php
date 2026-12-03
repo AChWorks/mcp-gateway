@@ -636,7 +636,7 @@ final readonly class SshFileRuntime
             }
 
             $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->first();
-            $credential = TargetCredential::query()
+            $credential = TargetCredential::query()->targetOwned()
                 ->where('target_record_id', $target->getKey())
                 ->where('connector_type', 'ssh_direct')
                 ->where('purpose', SshTargetVault::PURPOSE)->first();

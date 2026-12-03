@@ -104,16 +104,16 @@ final class TargetBatchWordpressFakeFixtureTest extends TestCase
         DB::table('target_credentials')->where('id', $credential->id)->update([
             'encrypted_payload' => Crypt::encryptString('synthetic-rotated-token-not-used'),
         ]);
-        DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->id)
+        DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->id)
             ->increment('generation');
         self::assertSame($beforeRotation, $identity->hash($wp));
         DB::table('target_credentials')->where('id', $credential->id)->update([
             'encrypted_payload' => $credential->encrypted_payload,
         ]);
-        DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->id)
+        DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->id)
             ->update(['binding_hash' => hash('sha256', 'synthetic-new-client-consent')]);
         self::assertNotSame($beforeRotation, $identity->hash($wp));
-        DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->id)
+        DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->id)
             ->update(['binding_hash' => hash('sha256', (string) $wp->getKey()."\0".$wp->target_id."\0".
                 (string) config('bridge.client.id')."\0".
                 'https://'.$ids[0].'.example.test/wp-json/wp-ai-bridge/v1/mcp')]);
@@ -196,7 +196,7 @@ final class TargetBatchWordpressFakeFixtureTest extends TestCase
         self::assertSame($material, $credential->fresh()->materialFingerprint());
         self::assertNotSame($grant, $credential->fresh()->authorityFingerprint());
         self::assertSame(1, $credential->fresh()->authority_revision);
-        self::assertNotNull(DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $target->getKey())->first());
+        self::assertNotNull(DB::table('downstream_oauth_revocation_intents')->where('target_record_id', $target->getKey())->first());
         self::assertNull(app(TargetBatchBinding::class)->hash($target->fresh()));
         // Even the pre-disconnect connected model cannot supply a grant
         // after the durable intent was created.

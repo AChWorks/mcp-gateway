@@ -106,7 +106,7 @@ final readonly class SshCommandRuntime
             if ($fresh instanceof Target && $fresh->operations_paused) {
                 throw new SshTargetConnectionException('target_paused');
             }
-            $credential = TargetCredential::query()
+            $credential = TargetCredential::query()->targetOwned()
                 ->where('target_record_id', $target->getKey())
                 ->where('connector_type', 'ssh_direct')
                 ->where('purpose', SshTargetVault::PURPOSE)->first();

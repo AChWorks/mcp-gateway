@@ -947,14 +947,14 @@ A second line.', $target->refresh()->ai_guidance);
             'created_at' => $now,
             'updated_at' => $now,
         ]);
-        DB::table('wp_ai_bridge_credential_metadata')->insert([
+        DB::table('downstream_oauth_credential_metadata')->insert([
             'credential_id' => $credential->getKey(),
             'client_id' => 'test-gateway',
             'resource_url' => 'https://wordpress.example.test/wp-json/wp-ai-bridge/v1/mcp',
             'binding_hash' => hash('sha256', 'bound-credential'),
             'generation' => 1,
         ]);
-        DB::table('wp_ai_bridge_refresh_intents')->insert([
+        DB::table('downstream_oauth_refresh_intents')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $recordId,
             'credential_id' => $credential->getKey(),
@@ -964,14 +964,14 @@ A second line.', $target->refresh()->ai_guidance);
             'created_at' => $now,
             'updated_at' => $now,
         ]);
-        DB::table('wp_ai_bridge_revocation_intents')->insert([
+        DB::table('downstream_oauth_revocation_intents')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $recordId,
             'kind' => 'disconnect',
             'created_at' => $now,
             'updated_at' => $now,
         ]);
-        DB::table('wp_ai_bridge_oauth_flows')->insert([
+        DB::table('downstream_oauth_flows')->insert([
             'id' => (string) Str::ulid(),
             'target_record_id' => $recordId,
             'state_hash' => hash('sha256', 'unconsumed-test-flow'),
@@ -1044,17 +1044,17 @@ A second line.', $target->refresh()->ai_guidance);
         self::assertSame(0, Target::query()->whereKey($recordId)->count());
         foreach ([
             'target_credentials',
-            'wp_ai_bridge_credential_metadata',
+            'downstream_oauth_credential_metadata',
             'wp_ai_bridge_target_configs',
-            'wp_ai_bridge_refresh_intents',
-            'wp_ai_bridge_revocation_intents',
-            'wp_ai_bridge_oauth_flows',
+            'downstream_oauth_refresh_intents',
+            'downstream_oauth_revocation_intents',
+            'downstream_oauth_flows',
             'user_target_access',
             'user_target_permission_denials',
             'target_group_targets',
         ] as $table) {
-            $column = $table === 'wp_ai_bridge_credential_metadata' ? 'credential_id' : 'target_record_id';
-            $lookup = $table === 'wp_ai_bridge_credential_metadata' ? $credential->getKey() : $recordId;
+            $column = $table === 'downstream_oauth_credential_metadata' ? 'credential_id' : 'target_record_id';
+            $lookup = $table === 'downstream_oauth_credential_metadata' ? $credential->getKey() : $recordId;
             self::assertSame(0, DB::table($table)->where($column, $lookup)->count(), $table);
         }
         $snapshot = DB::table('target_check_operation_targets')

@@ -38,7 +38,7 @@ final class ArvanTargetAdminPresenter implements TargetConnectorAdminPresenter
     {
         return [
             'arvanConfig' => ArvanApiTargetConfig::query()->where('target_record_id', $target->getKey())->first(),
-            'arvanHasCredential' => TargetCredential::query()->where('target_record_id', $target->getKey())
+            'arvanHasCredential' => TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
                 ->where('connector_type', 'arvancloud')->where('purpose', ArvanApiTargetVault::PURPOSE)->exists(),
         ];
     }

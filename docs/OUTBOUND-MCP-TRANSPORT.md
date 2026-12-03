@@ -28,6 +28,14 @@ The WordPress OAuth form exchange shares one local assertion and outbound-policy
 4. Run a **real isolated bridge HTTP conformance fixture** (both authenticated 2026 and separately verified 2025 versions), wrong-resource grants, input/schema failures, cross-user impersonation, remote revocation, lost write acknowledgements, and WordPress/SSH regressions before activating a built-in connector. The SDK peer test exercises an independent official SDK dispatcher over an HTTP fake; it is not a live Go Bridge interoperability pass.
 5. AChrix [#5](https://github.com/AChWorks/achrix/issues/5), Rixa [#49](https://github.com/AChWorks/rixa/issues/49), Gateway [#86](https://github.com/AChWorks/mcp-gateway/issues/86) own the separate actual product-user linking, OAuth, application authority and reconciliation acceptance. They are **not delivered by this transport slice**.
 
+## Shared downstream OAuth grant ownership
+
+The connector-neutral downstream OAuth lifecycle stores callback claims, encrypted credentials, refresh generations and revocation intents under an exact immutable Target and owner. A null owner denotes Target-owned authority; a persisted user identity denotes a personal grant. The indexed owner slot enforces uniqueness even for a null owner and is not a separate principal. Existing WordPress records and encrypted envelopes remain Target-owned with the same record IDs, material and outstanding intent state. Existing Target-owned credential lookups explicitly exclude personal credentials.
+
+Providers retain their actual issuer, client, resource, route, consent, token interpretation and recovery policy. The shared PKCE, vault, form exchange, journal and refresh-identity primitives are not authorization by themselves. Claims and settlement require the current local transaction and provider-owned admission/serialization; no remote I/O runs under those locks. An uncertain remote effect does not authorize an automatic replay. Existing WordPress recovery remains provider-specific. Local credential removal is not proof of remote revocation.
+
+This foundation adds neither a new external authorization mode nor an SDK dependency. The Generic MCP connector does not yet activate personal OAuth through this lifecycle; account linking, personal operation admission, and actual provider acceptance belong to Package C ([#371](https://github.com/AChWorks/mcp-gateway/issues/371)).
+
 ## Local validation
 
 ```bash

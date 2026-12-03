@@ -3,10 +3,15 @@
 namespace App\Domain\Targets;
 
 use DomainException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
+/**
+ * @property int|null $owner_user_id
+ * @property int $owner_slot
+ */
 final class TargetCredential extends Model
 {
     use HasUlids;
@@ -16,17 +21,18 @@ final class TargetCredential extends Model
         'target_record_id',
         'connector_type',
         'purpose',
+        'owner_user_id',
         'encrypted_payload',
     ];
 
     /** @var list<string> */
     protected $hidden = ['encrypted_payload'];
 
-    protected $attributes = ['authority_revision' => 0];
+    protected $attributes = ['authority_revision' => 0, 'owner_user_id' => null, 'owner_slot' => 0];
 
     protected function casts(): array
     {
-        return ['authority_revision' => 'integer'];
+        return ['authority_revision' => 'integer', 'owner_user_id' => 'integer', 'owner_slot' => 'integer'];
     }
 
     protected static function booted(): void
@@ -36,8 +42,13 @@ final class TargetCredential extends Model
                 $credential->isDirty('target_record_id')
                 || $credential->isDirty('connector_type')
                 || $credential->isDirty('purpose')
+                || $credential->isDirty('owner_user_id')
+                || $credential->isDirty('owner_slot')
             )) {
-                throw new DomainException('Credential identity, connector and purpose cannot be reassigned.');
+                throw new DomainException('Credential identity, connector, purpose and owner cannot be reassigned.');
+            }
+            if (! $credential->exists) {
+                $credential->owner_slot = $credential->owner_user_id ?? 0;
             }
             $target = Target::query()->find($credential->target_record_id);
             if (! $target instanceof Target
@@ -45,6 +56,12 @@ final class TargetCredential extends Model
                 throw new DomainException('Credential connector type must match the exact registered Target.');
             }
         });
+    }
+
+    /** @param Builder<self> $query */
+    public function scopeTargetOwned(Builder $query): void
+    {
+        $query->whereNull('target_credentials.owner_user_id')->where('target_credentials.owner_slot', 0);
     }
 
     /**

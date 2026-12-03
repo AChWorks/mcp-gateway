@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
@@ -96,7 +97,7 @@ return new class extends Migration
                 $new = [...$new, (string) $credential->purpose, $this->grant($credential)];
             }
         } elseif ($connector === 'wp_ai_bridge') {
-            if (DB::table('wp_ai_bridge_revocation_intents')->where('target_record_id', $record)->exists()) {
+            if (DB::table((Schema::hasTable('downstream_oauth_revocation_intents') ? 'downstream_oauth_revocation_intents' : 'wp_ai_bridge_revocation_intents'))->where('target_record_id', $record)->exists()) {
                 return null;
             }
             $config = DB::table('wp_ai_bridge_target_configs')->where('target_record_id', $record)->lockForUpdate()->first();
@@ -108,7 +109,7 @@ return new class extends Migration
                 $new[] = (string) $config->{$key};
             }
             foreach ($credentials as $credential) {
-                $metadata = DB::table('wp_ai_bridge_credential_metadata')
+                $metadata = DB::table((Schema::hasTable('downstream_oauth_credential_metadata') ? 'downstream_oauth_credential_metadata' : 'wp_ai_bridge_credential_metadata'))
                     ->where('credential_id', $credential->id)->lockForUpdate()->first();
                 if ($credential->purpose !== 'wordpress_oauth' || $metadata === null
                     || $metadata->resource_url !== $config->mcp_resource_url

@@ -7,6 +7,7 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetConfig;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use Illuminate\Support\Facades\DB;
 
 final class WordpressTargetAdminPresenter implements TargetConnectorAdminPresenter
@@ -39,13 +40,13 @@ final class WordpressTargetAdminPresenter implements TargetConnectorAdminPresent
     public function details(Target $target): array
     {
         $id = $target->getKey();
-        $credential = TargetCredential::query()
+        $credential = TargetCredential::query()->targetOwned()
             ->where('target_record_id', $id)->where('connector_type', 'wp_ai_bridge')
             ->where('purpose', WpAiBridgeTargetVault::PURPOSE)->first(['id']);
-        $revocation = DB::table('wp_ai_bridge_revocation_intents')
+        $revocation = DownstreamOAuthStore::targetRevocationIntents()
             ->where('target_record_id', $id)
             ->first(['id', 'kind', 'phase', 'credential_id', 'generation', 'token_total', 'token_confirmed', 'created_at', 'updated_at']);
-        $refresh = DB::table('wp_ai_bridge_refresh_intents')
+        $refresh = DownstreamOAuthStore::targetRefreshIntents()
             ->where('target_record_id', $id)->first(['id', 'created_at']);
 
         return [
@@ -53,12 +54,12 @@ final class WordpressTargetAdminPresenter implements TargetConnectorAdminPresent
             'hasCredential' => $credential !== null,
             // Read-only, non-secret expiry and generation help avoid offering
             // a cancellation action when local proof already makes it impossible.
-            'credentialMetadata' => $credential === null ? null : DB::table('wp_ai_bridge_credential_metadata')
+            'credentialMetadata' => $credential === null ? null : DownstreamOAuthStore::metadata()
                 ->where('credential_id', $credential->getKey())
                 ->first(['credential_id', 'generation', 'access_expires_at']),
             'revocationIntent' => $revocation,
             'revocationPending' => $revocation !== null,
-            'oauthFlowPending' => DB::table('wp_ai_bridge_oauth_flows')
+            'oauthFlowPending' => DownstreamOAuthStore::targetFlows()
                 ->where('target_record_id', $id)->exists(),
             'refreshIntent' => $refresh,
             'refreshPending' => $refresh !== null,
@@ -73,10 +74,15 @@ final class WordpressTargetAdminPresenter implements TargetConnectorAdminPresent
         $ids = array_map(static fn (Target $target): string => (string) $target->getKey(), $targets);
         // One page-scoped projection of the three independent OAuth states.
         $states = DB::table('targets')
-            ->leftJoin('wp_ai_bridge_revocation_intents as revocation', 'revocation.target_record_id', '=', 'targets.id')
-            ->leftJoin('wp_ai_bridge_refresh_intents as refresh', 'refresh.target_record_id', '=', 'targets.id')
+            ->leftJoin('downstream_oauth_revocation_intents as revocation', static function ($join): void {
+                $join->on('revocation.target_record_id', '=', 'targets.id')->whereNull('revocation.owner_user_id')->where('revocation.owner_slot', 0);
+            })
+            ->leftJoin('downstream_oauth_refresh_intents as refresh', static function ($join): void {
+                $join->on('refresh.target_record_id', '=', 'targets.id')->whereNull('refresh.owner_user_id')->where('refresh.owner_slot', 0);
+            })
             ->leftJoin('target_credentials as credential', function ($join): void {
                 $join->on('credential.target_record_id', '=', 'targets.id')
+                    ->whereNull('credential.owner_user_id')->where('credential.owner_slot', 0)
                     ->where('credential.connector_type', 'wp_ai_bridge')
                     ->where('credential.purpose', WpAiBridgeTargetVault::PURPOSE);
             })

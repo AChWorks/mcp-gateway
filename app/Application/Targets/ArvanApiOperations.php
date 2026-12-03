@@ -460,7 +460,7 @@ final readonly class ArvanApiOperations
 
     private function credential(Target $target): ?TargetCredential
     {
-        return TargetCredential::query()->where('target_record_id', $target->getKey())
+        return TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
             ->where('connector_type', 'arvancloud')
             ->where('purpose', ArvanApiTargetVault::PURPOSE)->first();
     }

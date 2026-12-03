@@ -38,7 +38,7 @@ final readonly class SshTargetConnectionService
             throw new SshTargetConnectionException('unsupported_connector');
         }
         $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->first();
-        $credential = TargetCredential::query()
+        $credential = TargetCredential::query()->targetOwned()
             ->where('target_record_id', $target->getKey())
             ->where('connector_type', 'ssh_direct')
             ->where('purpose', SshTargetVault::PURPOSE)->first();
@@ -121,7 +121,7 @@ final readonly class SshTargetConnectionService
             if ($authorize !== null && ! $authorize()) {
                 throw new SshTargetConnectionException('forbidden');
             }
-            TargetCredential::query()->where('target_record_id', $locked->getKey())
+            TargetCredential::query()->targetOwned()->where('target_record_id', $locked->getKey())
                 ->where('connector_type', 'ssh_direct')->delete();
             // A pending bootstrap must not re-install a retired login key.
             SshManagedReverseEnrollment::query()->where('target_record_id', $locked->getKey())

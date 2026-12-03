@@ -606,7 +606,7 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
                         $target, $material['client_id'], $material['resource_url'], 'alpha-access-'.$generation,
                         'alpha-refresh-'.$generation, $material['access_expires_at'], $material['scopes'],
                     )])->save();
-                    DB::table('wp_ai_bridge_credential_metadata')->where('credential_id', $credential->getKey())->increment('generation');
+                    DB::table('downstream_oauth_credential_metadata')->where('credential_id', $credential->getKey())->increment('generation');
                     $fresh = $target->fresh();
                     self::assertTrue($bindings->change($fresh, $bindings->revision($fresh), $generation % 2 === 0 ? null : 'observation-route'));
                 }

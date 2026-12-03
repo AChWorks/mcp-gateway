@@ -4,12 +4,12 @@ namespace App\Infrastructure\Connectors\WpAiBridge;
 
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
+use App\Infrastructure\OAuth\DownstreamOAuthVault;
 use DateTimeImmutable;
 use DateTimeInterface;
-use Illuminate\Support\Facades\Crypt;
-use Illuminate\Support\Facades\DB;
 use RuntimeException;
-use Throwable;
 
 /**
  * Connector-owned encrypted custody, never the generic Target model.
@@ -20,14 +20,12 @@ final class WpAiBridgeTargetVault
 {
     public const PURPOSE = 'wordpress_oauth';
 
+    public function __construct(private readonly DownstreamOAuthVault $vault) {}
+
     /** @param array{client_id:string,redirect_uri:string,resource_url:string,issuer_url:string,token_url:string,revocation_url:string,code_verifier:string} $context */
     public function sealFlow(Target $target, string $stateHash, array $context, int $expiresAt): string
     {
-        return $this->seal([
-            'v' => 1,
-            'target_record_id' => (string) $target->getKey(),
-            'target_id' => $target->target_id,
-            'connector_type' => 'wp_ai_bridge',
+        return $this->vault->seal($this->scope($target), [
             'state_hash' => $stateHash,
             'expires_at' => $expiresAt,
             ...$context,
@@ -35,13 +33,13 @@ final class WpAiBridgeTargetVault
     }
 
     /**
-     * @param  object  $flow  Database row from wp_ai_bridge_oauth_flows
+     * @param  object  $flow  Database row from downstream_oauth_flows
      * @return array{client_id:string,redirect_uri:string,resource_url:string,issuer_url:string,token_url:string,revocation_url:string,code_verifier:string}
      */
     public function openFlow(Target $target, object $flow): array
     {
-        $payload = $this->unseal((string) $flow->encrypted_context);
-        if (! $this->matchesTarget($target, $payload)
+        $payload = $this->vault->open($this->scope($target), (string) $flow->encrypted_context);
+        if (! $this->scope($target)->matchesJournal($flow)
             || ! hash_equals((string) $flow->state_hash, (string) ($payload['state_hash'] ?? ''))
             || (int) ($payload['expires_at'] ?? 0) !== (int) (new DateTimeImmutable((string) $flow->expires_at))->getTimestamp()) {
             throw new RuntimeException('OAuth flow Target/state binding is invalid.');
@@ -73,11 +71,7 @@ final class WpAiBridgeTargetVault
             throw new RuntimeException('OAuth credential material is invalid.');
         }
 
-        return $this->seal([
-            'v' => 1,
-            'target_record_id' => (string) $target->getKey(),
-            'target_id' => $target->target_id,
-            'connector_type' => 'wp_ai_bridge',
+        return $this->vault->seal($this->scope($target), [
             'purpose' => self::PURPOSE,
             'client_id' => $clientId,
             'resource_url' => $resourceUrl,
@@ -91,24 +85,21 @@ final class WpAiBridgeTargetVault
     /** @return array{client_id:string,resource_url:string,access_token:string,refresh_token:string,access_expires_at:?DateTimeImmutable,scopes:list<string>} */
     public function openCredential(Target $target, TargetCredential $credential): array
     {
-        if ((string) $credential->target_record_id !== (string) $target->getKey()
-            || $credential->connector_type !== 'wp_ai_bridge'
-            || $credential->purpose !== self::PURPOSE) {
+        if (! $this->scope($target)->matchesCredential($credential) || $credential->purpose !== self::PURPOSE) {
             throw new RuntimeException('Credential ownership or purpose is invalid.');
         }
 
-        $metadata = DB::table('wp_ai_bridge_credential_metadata')
+        $metadata = DownstreamOAuthStore::metadata()
             ->where('credential_id', $credential->getKey())->first();
         if ($metadata === null) {
             throw new RuntimeException('WordPress credential metadata is missing.');
         }
 
-        $payload = $this->unseal($credential->encrypted_payload);
+        $payload = $this->vault->open($this->scope($target), $credential->encrypted_payload);
         $clientId = (string) $metadata->client_id;
         $resourceUrl = (string) $metadata->resource_url;
         $binding = hash('sha256', (string) $target->getKey()."\0".$target->target_id."\0".$clientId."\0".$resourceUrl);
-        if (! $this->matchesTarget($target, $payload)
-            || ($payload['purpose'] ?? null) !== self::PURPOSE
+        if (($payload['purpose'] ?? null) !== self::PURPOSE
             || ! hash_equals($binding, (string) $metadata->binding_hash)
             || ! hash_equals($clientId, (string) ($payload['client_id'] ?? ''))
             || ! hash_equals($resourceUrl, (string) ($payload['resource_url'] ?? ''))) {
@@ -145,33 +136,12 @@ final class WpAiBridgeTargetVault
         ];
     }
 
-    /** @param array<string,mixed> $data */
-    private function seal(array $data): string
+    private function scope(Target $target): DownstreamOAuthGrantScope
     {
-        return Crypt::encryptString(json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-    }
-
-    /** @return array<string,mixed> */
-    private function unseal(string $encrypted): array
-    {
-        try {
-            $data = json_decode(Crypt::decryptString($encrypted), true, 32, JSON_THROW_ON_ERROR);
-            if (! is_array($data) || ($data['v'] ?? null) !== 1) {
-                throw new RuntimeException('Encrypted WordPress payload version is invalid.');
-            }
-
-            return $data;
-        } catch (Throwable $exception) {
-            throw new RuntimeException('Encrypted WordPress credential/flow cannot be opened safely.', previous: $exception);
+        if ($target->connector_type !== 'wp_ai_bridge') {
+            throw new RuntimeException('WordPress credential ownership is invalid.');
         }
-    }
 
-    /** @param array<string,mixed> $payload */
-    private function matchesTarget(Target $target, array $payload): bool
-    {
-        return $target->connector_type === 'wp_ai_bridge'
-            && hash_equals((string) $target->getKey(), (string) ($payload['target_record_id'] ?? ''))
-            && hash_equals($target->target_id, (string) ($payload['target_id'] ?? ''))
-            && ($payload['connector_type'] ?? null) === 'wp_ai_bridge';
+        return DownstreamOAuthGrantScope::forTarget($target);
     }
 }

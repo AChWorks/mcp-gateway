@@ -21,7 +21,7 @@ final class SshTargetBatchIdentity
         }
         $ids = array_map(static fn (Target $target): string => (string) $target->getKey(), $targets);
         $configs = SshTargetConfig::query()->whereIn('target_record_id', $ids)->get()->keyBy('target_record_id');
-        $credentials = TargetCredential::query()->whereIn('target_record_id', $ids)
+        $credentials = TargetCredential::query()->targetOwned()->whereIn('target_record_id', $ids)
             ->where('connector_type', 'ssh_direct')->where('purpose', SshTargetVault::PURPOSE)
             ->get(['id', 'target_record_id', 'purpose', 'authority_revision'])
             ->keyBy('target_record_id');
