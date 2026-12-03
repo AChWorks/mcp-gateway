@@ -1,6 +1,6 @@
 # MCP Gateway
 
-**MCP Gateway** is a self-hosted access and operations gateway. It connects authorized MCP clients (including ChatGPT) and human operators to registered **WordPress**, **SSH**, and **ArvanCloud API** Targets. One web Admin manages users, Target Groups, client authorization, permissions, operational settings and Activity.
+**MCP Gateway** is a self-hosted access and operations gateway. It connects authorized MCP clients (including ChatGPT) and human operators to registered **WordPress**, **SSH**, **ArvanCloud API**, and **Generic MCP** Targets. One web Admin manages users, Target Groups, client authorization, permissions, operational settings and Activity.
 
 Each Target uses its own downstream identity and permissions. A visible Tool or registered Target is **not** proof of authorization or remote connectivity.
 
@@ -14,6 +14,7 @@ Each Target uses its own downstream identity and permissions. A visible Tool or 
 | --- | --- | --- |
 | **WordPress / WP AI Bridge** | Discover and execute WordPress Abilities; separately gated, single-site publish operation | [WordPress and client setup](#wordpress) · [Integration guide](docs/CONNECTOR-INTEGRATION-GUIDE.md) |
 | **Direct / Reverse SSH** | Verified SSH commands, bounded SFTP, retained Jobs and optional binary transfer; includes diagnostics and durable Batch | [SSH](#ssh) · [SSH/Jobs](docs/DIRECT-SSH-CONNECTOR.md) |
+| **Generic MCP** | Live discovery, schema inspection and tool execution on a registered HTTPS MCP server | [Generic MCP](#generic-mcp) · [Connector contract](docs/GENERIC-MCP-CONNECTOR.md) |
 | **ArvanCloud API** | Registered, fixed-origin REST calls with an encrypted Machine User key; optional OpenAPI catalog | [ArvanCloud](#arvancloud-api) · [Connector contract](docs/ARVANCLOUD-API-CONNECTOR.md) |
 
 The ArvanCloud REST connector does not implement S3 signing or general large-object streaming. WordPress Abilities are discovered dynamically, not registered as a new public Gateway Tool for every Ability name.
@@ -59,6 +60,14 @@ A saved or previously Connected Target does not prove its stored remote credenti
 
 For an inbound-blocked host, use the [Managed Reverse SSH guide](docs/REVERSE-SSH-MANAGED.md) or [manual route](docs/REVERSE-SSH-OPERATOR.md); privileged host installation requires explicit host approval. For intermediary routing, use [Connection Relays](docs/CONNECTION-RELAYS.md). Route registration or tunnel readiness is not proof of the final Target login. Changing a Target network path (Direct, Relay, or an approved Reverse listener) preserves its existing credentials, authorization, and pending protocol recovery evidence. It clears only current path verification and fences undispatched work admitted on the previous route.
 
+### Generic MCP
+
+1. In **Targets → Add Target → Generic MCP**, enter a stable Target ID, display name and full HTTPS MCP endpoint.
+2. Select Bearer token or explicitly None, and the existing Direct or Relay connection route. Save, then Test connection to verify live tool discovery.
+3. Intentionally authorize non-Owner users for inspect and/or execute in the existing permission model. Use `mcp-tools-list`, `mcp-tool-detail` and `mcp-tool-call` without installing a separate Gateway connector for each downstream tool.
+
+See [Generic MCP connector](docs/GENERIC-MCP-CONNECTOR.md) for supported profiles and connection/credential semantics. Source availability does not establish installed-host or ChatGPT acceptance.
+
 ### ArvanCloud API
 
 1. Create a scoped ArvanCloud **Machine User key** and register the correct **product/region HTTPS API root** under **Targets → Add Target → ArvanCloud API**.
@@ -79,13 +88,14 @@ See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported con
 
 ## MCP tools
 
-Gateway source registers **31 standard MCP Tools**, grouped below by purpose. Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
+Gateway source registers **34 standard MCP Tools**, grouped below by purpose. Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
 
 | Area | Tools | Purpose |
 | --- | --- | --- |
 | General (3) | `targets-list`, `target-context`, `operation-diagnostics-read` | Authorized discovery and diagnostics |
 | WordPress (3) | `wordpress-abilities-read`, `wordpress-ability-execute`, `wordpress-content-publish-create` | Dynamic Abilities and separately gated publishing |
 | WordPress Batch (2) | `wordpress-bridge-batch-preview`, `wordpress-bridge-batch-read` | Fixed read-only information Batch |
+| Generic MCP (3) | `mcp-tools-list`, `mcp-tool-detail`, `mcp-tool-call` | Live catalog, exact schema and invocation on a registered MCP Target |
 | ArvanCloud (2) | `arvan-api-catalog`, `arvan-api-request` | Optional OpenAPI catalog and authenticated fixed-origin REST |
 | SSH commands (2) | `ssh-command-run`, `ssh-script-run` | Native remote command or explicit verified staged synchronous script |
 | SFTP and file changes (6) | `ssh-file-stat`, `ssh-file-list`, `ssh-file-read`, `ssh-file-write`, `ssh-file-patch`, `ssh-change-verify` | Bounded, verifiable remote file operations |

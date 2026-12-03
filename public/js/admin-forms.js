@@ -219,6 +219,39 @@
     syncAuthentication();
     }
 
+    function initGenericMcpAuthentication(root) {
+        root.querySelectorAll('[data-generic-mcp-auth]').forEach(select => {
+            if (!claim(select, 'GenericMcpAuthentication')) return;
+            const form = select.closest('form');
+            const tokenGroup = form.querySelector('[data-generic-mcp-token]');
+            const token = tokenGroup?.querySelector('[data-generic-mcp-token-input]');
+            const passwordGroup = form.querySelector('[data-generic-mcp-enrollment-password]');
+            const password = passwordGroup?.querySelector('input');
+            const relay = form.querySelector('#connection_relay_id');
+            const connector = form.querySelector('#connector_type');
+            const sync = () => {
+                const bearer = select.value === 'bearer';
+                if (tokenGroup && token) {
+                    tokenGroup.hidden = !bearer;
+                    token.disabled = !bearer;
+                    token.required = bearer && token.hasAttribute('data-required-for-bearer');
+                    if (!bearer) token.value = '';
+                }
+                if (passwordGroup && password) {
+                    const needed = (!connector || connector.value === 'generic_mcp') && (bearer || Boolean(relay?.value));
+                    passwordGroup.hidden = !needed;
+                    password.disabled = !needed;
+                    password.required = needed;
+                    if (!needed) password.value = '';
+                }
+            };
+            select.addEventListener('change', sync);
+            relay?.addEventListener('change', sync);
+            connector?.addEventListener('change', sync);
+            sync();
+        });
+    }
+
     function initSshConfiguration(root) {
     const form = root.querySelector('#ssh-reconfiguration');
     if (!form || !claim(form, 'SshConfiguration')) return;
@@ -349,7 +382,20 @@
             checkedCount.textContent = template.replace(':count', String(denied));
         }
     };
-    role.addEventListener('change', () => { seedNewSshRole(); sync(true); });
+    const initializedDefaultDenies = new Set(choices.filter(choice => permitted(choice, role.value)));
+    role.addEventListener('change', () => {
+        seedNewSshRole();
+        choices.filter(choice => choice.hasAttribute('data-user-role-default-deny')
+            && permitted(choice, role.value) && !initializedDefaultDenies.has(choice)).forEach(choice => {
+            const checkbox = choice.querySelector('input[name="denied_permissions[]"]');
+            checkbox.checked = true;
+            choiceBaselines.set(checkbox, true);
+            initializedDefaultDenies.add(choice);
+        });
+        const reviewedRole = form.querySelector('[name="generic_mcp_reviewed_role"]');
+        if (reviewedRole) reviewedRole.value = role.value;
+        sync(true);
+    });
     panel.addEventListener('change', event => {
         if (event.target.matches('input[name="denied_permissions[]"]')) {
             const checkbox = event.target;
@@ -379,6 +425,7 @@
     function init(root = document) {
         initEnrollment(root);
         initSshEnrollment(root);
+        initGenericMcpAuthentication(root);
         initSshConfiguration(root);
         initSettings(root);
         initUserRoleRestrictions(root);

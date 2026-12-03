@@ -34,6 +34,7 @@ final readonly class TargetHealthAdmin
             $kinds = match ($target->connector_type) {
                 'ssh_direct' => [TargetCheckEvidence::SSH_LOGIN => __('SSH host and login')],
                 'wp_ai_bridge' => [TargetCheckEvidence::WORDPRESS_METADATA => __('WordPress public metadata (not OAuth)')],
+                'generic_mcp' => [TargetCheckEvidence::GENERIC_MCP => __('MCP catalog discovery')],
                 'arvancloud' => [TargetCheckEvidence::ARVAN_HTTPS => __('HTTPS HEAD (no key)'), TargetCheckEvidence::ARVAN_AUTH => __('Authenticated GET')],
                 default => [],
             };

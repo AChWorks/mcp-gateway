@@ -14,6 +14,7 @@ use JsonException;
 use Mcp\Client\Stateless\HeaderFactory;
 use Mcp\Client\Stateless\RequestEnvelope;
 use Mcp\Client\Stateless\ToolCatalog;
+use Mcp\Client\Transport\SseParser;
 use Mcp\Schema\ClientCapabilities;
 use Mcp\Schema\Enum\ProtocolVersion;
 use Mcp\Schema\Implementation;
@@ -107,7 +108,7 @@ final readonly class OutboundMcpTransport
         }
 
         try {
-            return $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch);
+            return $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget);
         } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
             throw self::transportFailure($exception, $method);
         }
@@ -117,19 +118,23 @@ final readonly class OutboundMcpTransport
      * Preserve wire JSON types. In particular {} is never a list and null
      * never stands for an absent member. Provider projections happen outside.
      */
-    public function decode(SafeHttpResponse $response, int|string $id, ProtocolVersion $protocol, string $stage = 'response_body'): stdClass
+    public function decode(SafeHttpResponse $response, int|string $id, ProtocolVersion $protocol, string $stage = 'response_body', bool $allowCompletedSse = false): stdClass
     {
         $details = [
             'http_status' => $response->status, 'failure_origin' => 'downstream_mcp',
             'failure_stage' => $stage, 'request_not_sent' => false,
         ];
+        $mediaType = strtolower(trim(explode(';', $response->header('Content-Type') ?? '', 2)[0]));
+        $completedSse = $allowCompletedSse && $mediaType === 'text/event-stream';
         if ($protocol->isModern() && ($response->header('Mcp-Session-Id') !== null
-            || strtolower(trim(explode(';', $response->header('Content-Type') ?? '', 2)[0])) !== 'application/json')) {
+            || ($mediaType !== 'application/json' && ! $completedSse))) {
             throw $this->failure('unsupported_response_profile', 'response', true, $details);
         }
 
         try {
-            $wire = json_decode($response->body, false, 64, JSON_THROW_ON_ERROR);
+            $wire = $completedSse
+                ? $this->completedSseResponse($response->body, $id, $details)
+                : json_decode($response->body, false, 64, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
             throw new OutboundMcpFailure('invalid_response_json', 'unknown', 'response', 'Downstream MCP returned an invalid JSON response.', $details, previous: $exception);
         }
@@ -150,6 +155,50 @@ final readonly class OutboundMcpTransport
         }
 
         return $wire;
+    }
+
+    /**
+     * Only a completed, bounded POST response, not a live subscription or
+     * resumable stream. The pinned SDK parser owns SSE framing; decode its
+     * data as objects here to preserve wire JSON identity.
+     *
+     * @param  array<string,mixed>  $details
+     */
+    private function completedSseResponse(string $body, int|string $id, array $details): stdClass
+    {
+        if (str_starts_with($body, "\xEF\xBB\xBF")) {
+            $body = substr($body, 3);
+        }
+        $parser = new SseParser(max(1, strlen($body)));
+        $parser->append($body);
+        $result = null;
+        while (($event = $parser->next()) !== null) {
+            if ($event['data'] === '') {
+                continue;
+            }
+            $message = json_decode($event['data'], false, 64, JSON_THROW_ON_ERROR);
+            if (! $message instanceof stdClass || ($message->jsonrpc ?? null) !== '2.0') {
+                throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
+            }
+            if (property_exists($message, 'method')) {
+                // Informational notifications need no reply. A server request
+                // cannot be executed by this synchronous response profile.
+                if (! is_string($message->method) || property_exists($message, 'id')
+                    || property_exists($message, 'result') || property_exists($message, 'error')) {
+                    throw $this->failure('unsupported_response_profile', 'response', true, $details);
+                }
+
+                continue;
+            }
+            if (($message->id ?? null) !== $id || $result !== null) {
+                throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
+            }
+            $result = $message;
+        }
+
+        // SSE dispatches an event only after its terminating blank line.
+        // A cut-off final frame is not execution confirmation.
+        return $result ?? throw $this->failure('incomplete_sse_response', 'response', true, $details);
     }
 
     public static function transportFailure(UnsafeOutboundTarget|OutboundRequestException $exception, string $method): OutboundMcpFailure
@@ -241,7 +290,7 @@ final readonly class OutboundMcpTransport
         callable $operation,
         ?OperationTiming $timing = null,
     ): mixed {
-        $fingerprint = hash('sha256', serialize([$scope, $endpoint->resourceUrl, hash('sha256', $endpoint->authorizationHeader())]));
+        $fingerprint = hash('sha256', serialize([$scope, $endpoint->resourceUrl, hash('sha256', $endpoint->authorizationHeader() ?? ''), ...($endpoint->allowCompletedSse ? ['completed-sse'] : [])]));
         $previous = OutboundMcpProtocolObservation::read($targetRecordId);
         $version = OutboundMcpProtocolObservation::version($previous, $fingerprint);
         $cold = $version === null;
@@ -303,7 +352,7 @@ final readonly class OutboundMcpTransport
         $evidence = [];
         if ($id !== null) {
             try {
-                $wire = $this->decode($response, $id, $connection->protocol, $stage);
+                $wire = $this->decode($response, $id, $connection->protocol, $stage, $connection->allowCompletedSse);
                 if (property_exists($wire, 'error')) {
                     $evidence = $this->rpcEvidence($wire->error, $connection);
                 }
@@ -379,7 +428,22 @@ final readonly class OutboundMcpTransport
         if (! in_array($response->status, [200, 400, 426], true)) {
             $this->requireHttpSuccess($response, $modern, $id, 'discovery');
         }
-        $wire = $this->decode($response, $id, self::MODERN, 'discovery');
+        // The pinned SDK's legacy-only HTTP middleware rejects the modern
+        // protocol header before decoding the request ID. This exact,
+        // non-effectful version rejection can negotiate a handshake; never
+        // accept uncorrelated tool responses or generic HTTP 400 errors.
+        if ($response->status === 400 && $response->header('Mcp-Session-Id') === null
+            && strtolower(trim(explode(';', $response->header('Content-Type') ?? '', 2)[0])) === 'application/json') {
+            $rejection = json_decode($response->body);
+            if ($rejection instanceof stdClass && ($rejection->jsonrpc ?? null) === '2.0'
+                && ! property_exists($rejection, 'id') && ! property_exists($rejection, 'result')
+                && ($rejection->error->code ?? null) === -32022
+                && ($rejection->error->message ?? null) === 'Unsupported protocol version'
+                && self::advertisesLegacyOnly($rejection->error->data ?? null)) {
+                return self::LEGACY;
+            }
+        }
+        $wire = $this->decode($response, $id, self::MODERN, 'discovery', $modern->allowCompletedSse);
         if (property_exists($wire, 'error')) {
             $error = $wire->error;
             // A legacy peer can explicitly require a session before this
@@ -390,12 +454,7 @@ final readonly class OutboundMcpTransport
                 return self::LEGACY;
             }
             if ($error->code === -32022) {
-                $supported = $error->data->supported ?? null;
-                if (($error->data->requested ?? null) === self::MODERN->value
-                    && is_array($supported) && array_is_list($supported)
-                    && count(array_filter($supported, 'is_string')) === count($supported)
-                    && in_array(self::LEGACY->value, $supported, true)
-                    && ! in_array(self::MODERN->value, $supported, true)) {
+                if (self::advertisesLegacyOnly($error->data ?? null)) {
                     return self::LEGACY;
                 }
             }
@@ -421,6 +480,17 @@ final readonly class OutboundMcpTransport
         throw $this->failure('unsupported_protocol', 'protocol', true, $details);
     }
 
+    private static function advertisesLegacyOnly(mixed $data): bool
+    {
+        $supported = $data->supported ?? null;
+
+        return ($data->requested ?? null) === self::MODERN->value
+            && is_array($supported) && array_is_list($supported)
+            && count(array_filter($supported, 'is_string')) === count($supported)
+            && in_array(self::LEGACY->value, $supported, true)
+            && ! in_array(self::MODERN->value, $supported, true);
+    }
+
     private function initialize(OutboundMcpConnection $connection, Closure $beforeDispatch, Closure $beforeCleanup, ?OperationTiming $timing): OutboundMcpConnection
     {
         $response = $this->post($connection, 'initialize', [
@@ -432,7 +502,7 @@ final readonly class OutboundMcpTransport
         // Keep even a rejected session's exact header out of error evidence.
         $diagnosticConnection = $connection->using($connection->protocol, $sessionId);
         $this->requireHttpSuccess($response, $diagnosticConnection, 1, 'initialize');
-        $wire = $this->decode($response, 1, $connection->protocol, 'initialize');
+        $wire = $this->decode($response, 1, $connection->protocol, 'initialize', $connection->allowCompletedSse);
         if (property_exists($wire, 'error')) {
             throw $this->rpcFailure($response, $diagnosticConnection, $wire->error, 'initialize');
         }
@@ -479,7 +549,7 @@ final readonly class OutboundMcpTransport
         }
         $started = $timing?->stamp() ?? 0;
         try {
-            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup);
+            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget);
         } catch (Throwable) {
             // Best effort only; never replace the authoritative operation
             // result or attempt cleanup through a retired connection binding.
@@ -492,7 +562,7 @@ final readonly class OutboundMcpTransport
     private function headers(OutboundMcpConnection $connection): array
     {
         return [
-            'Authorization' => $connection->authorizationHeader(),
+            ...($connection->authorizationHeader() === null ? [] : ['Authorization' => $connection->authorizationHeader()]),
             'Accept' => 'application/json, text/event-stream',
             'MCP-Protocol-Version' => $connection->protocol->value,
             'X-MCP-Gateway-Correlation-ID' => $connection->correlationId,

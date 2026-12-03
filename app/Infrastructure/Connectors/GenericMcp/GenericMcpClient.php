@@ -1,0 +1,236 @@
+<?php
+
+namespace App\Infrastructure\Connectors\GenericMcp;
+
+use App\Application\Targets\TargetOperationGate;
+use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetConnectionState;
+use App\Domain\Targets\TargetCredential;
+use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
+use App\Infrastructure\Http\OutboundHttpBudget;
+use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Infrastructure\Mcp\OutboundMcpConnection;
+use App\Infrastructure\Mcp\OutboundMcpFailure;
+use App\Infrastructure\Mcp\OutboundMcpTransport;
+use App\Support\CorrelationId;
+use Closure;
+use Mcp\Schema\Wire\McpHeader;
+use RuntimeException;
+use stdClass;
+
+/** Registered service binding over the shared outbound MCP wire/lifecycle. */
+final readonly class GenericMcpClient
+{
+    public function __construct(
+        private OutboundMcpTransport $transport,
+        private GenericMcpTargetVault $vault,
+        private ConnectionRelayRoutes $relays,
+    ) {}
+
+    private function reject(string $reason): never
+    {
+        throw new OutboundMcpFailure($reason, 'not_executed', 'admission',
+            'The registered MCP Target binding or authorization is unavailable.',
+            ['failure_origin' => 'gateway_admission', 'failure_stage' => 'admission', 'request_not_sent' => true]);
+    }
+
+    /**
+     * A snapshot captures both absence and exact presence of a credential.
+     * The caller owns the actor permission; this service owns the real
+     * endpoint, connection, credential and route binding on every send.
+     *
+     * @template T
+     *
+     * @param  Closure():bool  $authorize
+     * @param  callable(OutboundMcpConnection,Closure():void):T  $operation
+     * @return T
+     */
+    public function using(Target $target, GenericMcpTargetConfig $config, ?TargetCredential $credential,
+        Closure $authorize, callable $operation, bool $verification = false): mixed
+    {
+        $this->admit($authorize);
+        $this->assertBinding($target, $config, $credential, $verification, false);
+        try {
+            $authorization = match ($config->auth_mode) {
+                'none' => $credential === null ? null : throw new RuntimeException('Unexpected stored credential.'),
+                'bearer' => $credential !== null ? 'Bearer '.$this->vault->open($target, $config, $credential)
+                    : throw new RuntimeException('Missing bearer credential.'),
+                default => throw new RuntimeException('Unsupported stored authentication mode.'),
+            };
+        } catch (RuntimeException) {
+            $this->reject('credential_unavailable');
+        }
+        try {
+            $relay = $this->relays->httpRouteForTarget($target);
+            $check = function (bool $cleanup) use ($target, $config, $credential, $authorize, $verification, $relay): void {
+                if (! $cleanup && ! $authorize()) {
+                    $this->reject('forbidden');
+                }
+                $this->assertBinding($target, $config, $credential, $verification, $cleanup);
+                $this->relays->httpRouteAtEpoch((string) $target->getKey(), (int) $target->transport_revision, $relay, true);
+            };
+            $guard = static fn () => $check(false);
+            $cleanup = static fn () => $check(true);
+            $connect = (int) config('generic_mcp.connect_timeout_seconds');
+            $request = (int) config('generic_mcp.request_timeout_seconds');
+            $duration = (int) config('generic_mcp.operation_timeout_seconds');
+            $now = hrtime(true);
+            if ($duration < 1 || $duration > intdiv(PHP_INT_MAX - $now, 1000000000)) {
+                $this->reject('invalid_configuration');
+            }
+            $budget = new OutboundHttpBudget($connect, max($connect, $request),
+                (int) config('generic_mcp.response_max_bytes'), $now + $duration * 1000000000);
+            $connection = new OutboundMcpConnection($config->endpoint_url, $authorization,
+                CorrelationId::current(), $relay, httpBudget: $budget, allowCompletedSse: true);
+            $scope = implode(':', [$target->connector_type, $config->binding_id,
+                $target->transport_revision, $credential?->dispatchFingerprint() ?? 'none']);
+
+            return $this->transport->withConnection($connection, (string) $target->getKey(), $scope,
+                $guard, $cleanup,
+                fn () => $this->assertBinding($target, $config, $credential, $verification, false),
+                static fn (OutboundMcpConnection $wire) => $operation($wire, $guard));
+        } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
+            throw OutboundMcpTransport::transportFailure($exception, 'connection');
+        }
+    }
+
+    /** @param Closure():bool $authorize */
+    private function admit(Closure $authorize): void
+    {
+        if (! $authorize()) {
+            $this->reject('forbidden');
+        }
+    }
+
+    public function assertBinding(Target $target, GenericMcpTargetConfig $config, ?TargetCredential $credential,
+        bool $verification, bool $cleanup): void
+    {
+        $fresh = Target::query()->find($target->getKey());
+        $current = GenericMcpTargetConfig::forTarget($target);
+        $key = GenericMcpTargetConfig::credential($target);
+        if (! $fresh instanceof Target || $fresh->connector_type !== GenericMcpTargetConfig::TYPE
+            || $target->connector_type !== GenericMcpTargetConfig::TYPE
+            || (int) $fresh->transport_revision !== (int) $target->transport_revision
+            || ! $current instanceof GenericMcpTargetConfig
+            || $config->target_record_id !== (string) $target->getKey()
+            || $current->binding_id !== $config->binding_id
+            || $current->endpoint_url !== $config->endpoint_url || $current->auth_mode !== $config->auth_mode
+            || $key?->dispatchFingerprint() !== $credential?->dispatchFingerprint()) {
+            $this->reject('target_changed');
+        }
+        if (! $cleanup && TargetOperationGate::isPaused($fresh)) {
+            $this->reject('target_paused');
+        }
+        if (! $verification && $fresh->getAttribute('connection_state') !== TargetConnectionState::Connected) {
+            $this->reject('target_disconnected');
+        }
+    }
+
+    /** @param array<string,mixed> $params
+     * @param  Closure():void  $guard
+     * @param  array<string,mixed>|null  $schema
+     * @return array<string,mixed>
+     */
+    public function request(OutboundMcpConnection $connection, Closure $guard, string $method,
+        array $params = [], ?array $schema = null): array
+    {
+        $id = bin2hex(random_bytes(8));
+        $response = $this->transport->post($connection, $method, $params, $id, $guard, toolSchema: $schema);
+        $this->transport->requireHttpSuccess($response, $connection, $id);
+        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse);
+        if (property_exists($wire, 'error')) {
+            throw $this->transport->rpcFailure($response, $connection, $wire->error);
+        }
+
+        return get_object_vars($wire->result);
+    }
+
+    /** @param Closure():void $guard
+     * @return array{tools:list<mixed>,next_cursor:?string}
+     */
+    public function page(OutboundMcpConnection $connection, Closure $guard, ?string $cursor = null): array
+    {
+        $result = $this->request($connection, $guard, 'tools/list', $cursor === null ? [] : ['cursor' => $cursor]);
+        $tools = $result['tools'] ?? null;
+        $next = $result['nextCursor'] ?? null;
+        if (($connection->protocol->isModern() && ! OutboundMcpTransport::validCacheableResult($result))
+            || ! is_array($tools) || ! array_is_list($tools)
+            || ($next !== null && (! is_string($next) || $next === '' || preg_match('//u', $next) !== 1))) {
+            throw new OutboundMcpFailure('invalid_catalog', 'unknown', 'response',
+                'The downstream MCP catalog page is malformed.');
+        }
+
+        return ['tools' => $tools, 'next_cursor' => $next];
+    }
+
+    /**
+     * Malformed entries remain visible as catalog evidence, but an invalid
+     * wire schema cannot be used to mirror modern routing headers.
+     */
+    public function schemaProblem(mixed $tool, bool $modern): ?string
+    {
+        if (! $tool instanceof stdClass || ! is_string($tool->name ?? null) || $tool->name === ''
+            || preg_match('//u', $tool->name) !== 1
+            || ! ($tool->inputSchema ?? null) instanceof stdClass
+            || ($tool->inputSchema->type ?? null) !== 'object') {
+            return 'invalid_tool_schema';
+        }
+        if ($modern && McpHeader::checkAnnotations($this->schema($tool)) !== null) {
+            return 'invalid_header_annotation';
+        }
+
+        return null;
+    }
+
+    /** @return array<string,mixed> */
+    private function schema(stdClass $tool): array
+    {
+        return json_decode(json_encode($tool->inputSchema, JSON_THROW_ON_ERROR), true, 64, JSON_THROW_ON_ERROR);
+    }
+
+    /** @param Closure():void $guard */
+    public function find(OutboundMcpConnection $connection, Closure $guard, string $name): stdClass
+    {
+        $cursor = null;
+        $seen = [];
+        do {
+            $page = $this->page($connection, $guard, $cursor);
+            $matches = array_values(array_filter($page['tools'],
+                static fn (mixed $tool): bool => $tool instanceof stdClass && ($tool->name ?? null) === $name));
+            if (count($matches) > 1) {
+                throw new OutboundMcpFailure('ambiguous_tool_name', 'not_executed', 'catalog', 'The current catalog repeats the selected tool name.');
+            }
+            if ($matches !== []) {
+                return $matches[0];
+            }
+            $cursor = $page['next_cursor'];
+            if ($cursor !== null) {
+                $key = hash('sha256', $cursor);
+                if (isset($seen[$key])) {
+                    throw new OutboundMcpFailure('catalog_cursor_cycle', 'not_executed', 'catalog', 'The catalog cursor repeated before the tool was found.');
+                }
+                $seen[$key] = true;
+            }
+        } while ($cursor !== null);
+
+        throw new OutboundMcpFailure('tool_not_found', 'not_executed', 'catalog', 'The exact tool is not in the current catalog.');
+    }
+
+    /** @param Closure():void $guard
+     * @return array<string,mixed>
+     */
+    public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments): array
+    {
+        if ($this->schemaProblem($tool, $connection->protocol->isModern()) !== null) {
+            throw new OutboundMcpFailure('unsupported_tool_schema', 'not_executed', 'input',
+                'The selected downstream tool has an invalid schema or header annotation.');
+        }
+        $result = $this->request($connection, $guard, 'tools/call', [
+            'name' => $tool->name, 'arguments' => $arguments,
+        ], $this->schema($tool));
+        $this->transport->assertCompleteToolResult($result, $connection->protocol);
+
+        return $result;
+    }
+}

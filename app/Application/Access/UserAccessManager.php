@@ -21,7 +21,7 @@ final readonly class UserAccessManager
      * @param  array{name:string,email:string,password:string,role:string,target_scope_mode:string,access_enabled:bool,ai_access_enabled?:bool,self_created_target_access?:bool}  $attributes
      * @param  list<string>  $deniedPermissions
      */
-    public function create(array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false): User
+    public function create(array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false, bool $reviewedGenericMcp = false): User
     {
         $role = GatewayRole::from((string) $attributes['role']);
         $scope = $role === GatewayRole::Owner
@@ -30,7 +30,10 @@ final readonly class UserAccessManager
 
         // Default-deny new SSH accounts unless the actor explicitly reviewed
         // and confirmed grants. Scope independently determines reachability.
-        $defaults = $allowSshPermissionChanges ? [] : $this->defaultSshDenials($role);
+        $defaults = [
+            ...($allowSshPermissionChanges ? [] : $this->defaultSshDenials($role)),
+            ...($reviewedGenericMcp ? [] : $role->unreviewedGenericMcpDenials()),
+        ];
 
         $user = DB::transaction(function () use ($attributes, $role, $scope, $deniedPermissions, $defaults): User {
             $user = User::query()->create([
@@ -61,7 +64,7 @@ final readonly class UserAccessManager
      * @param  array{name:string,email:string,password?:string|null,role:string,target_scope_mode:string,access_enabled:bool,ai_access_enabled?:bool,self_created_target_access?:bool}  $attributes
      * @param  list<string>  $deniedPermissions
      */
-    public function update(User $user, array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false): User
+    public function update(User $user, array $attributes, array $deniedPermissions, bool $allowSshPermissionChanges = false, bool $reviewedGenericMcp = false): User
     {
         $role = GatewayRole::from((string) $attributes['role']);
         $enabled = (bool) $attributes['access_enabled'];
@@ -69,7 +72,7 @@ final readonly class UserAccessManager
             ? TargetScopeMode::All
             : TargetScopeMode::from((string) $attributes['target_scope_mode']);
 
-        DB::transaction(function () use ($user, $attributes, $role, $enabled, $scope, $deniedPermissions, $allowSshPermissionChanges): void {
+        DB::transaction(function () use ($user, $attributes, $role, $enabled, $scope, $deniedPermissions, $allowSshPermissionChanges, $reviewedGenericMcp): void {
             $enabledOwners = User::query()
                 ->where('role', GatewayRole::Owner->value)
                 ->where('access_enabled', true)
@@ -138,8 +141,13 @@ final readonly class UserAccessManager
                 static fn (string $permission): bool => $currentRole === GatewayRole::Owner
                     || ! $currentRole->allows(GatewayPermission::from($permission)),
             ));
+            $preservedMcp = $reviewedGenericMcp ? [] : $role->unreviewedGenericMcpDenials(
+                $currentRole,
+                $this->globalDenials($lockedUser),
+            );
             $nextDenials = array_values(array_unique([
                 ...$deniedPermissions,
+                ...$preservedMcp,
                 ...($allowSshPermissionChanges ? [] : $priorSsh),
                 ...($allowSshPermissionChanges ? [] : $newlyEligibleSsh),
             ]));

@@ -58,6 +58,7 @@ final readonly class GatewayMcpEndpoint
         app(TargetMcpToolRegistrar::class)->register($builder, $request);
         app(WordpressMcpToolRegistrar::class)->register($builder, $request);
         app(ArvanMcpToolRegistrar::class)->register($builder, $request);
+        app(GenericMcpToolRegistrar::class)->register($builder, $request);
         app(FileTransferMcpToolRegistrar::class)->register($builder, $request);
         app(SshMcpToolRegistrar::class)->register($builder, $request);
         app(TargetBatchMcpToolRegistrar::class)->register($builder, $request);

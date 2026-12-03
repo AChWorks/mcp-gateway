@@ -2,25 +2,17 @@
 
 namespace App\Http\Controllers\Admin;
 
-use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Access\OperationAdmission;
 use App\Application\Targets\ExternalAuthorizationDestination;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorRegistry;
 use App\Application\Targets\TargetConnectorResult;
 use App\Application\Targets\TargetOperationGate;
-use App\Application\Targets\WpAiBridgeTargetConnectionException;
-use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
-use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
-use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeMcpClient;
-use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetAdapter;
 use App\Models\User;
-use App\Support\CorrelationId;
-use App\Support\OperationDiagnostics;
 use Closure;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -32,7 +24,10 @@ use Throwable;
 
 final class TargetConnectionController extends Controller
 {
-    public function __construct(private readonly OperationAdmission $admission) {}
+    public function __construct(
+        private readonly OperationAdmission $admission,
+        private readonly TargetConnectionFeedback $feedback,
+    ) {}
 
     private const HANDOFF_SESSION_KEY = 'admin.external_authorization_handoffs';
 
@@ -45,9 +40,9 @@ final class TargetConnectionController extends Controller
         try {
             return $this->result($target, $connectors->forTarget($target)->connect($target, $this->controlGuard($target, 'connect')), 'connect');
         } catch (TargetConnectorFailure $exception) {
-            return $this->failed($target, $exception->getMessage(), 'target-connect', $exception->reason ?? 'connector_failure', $exception->diagnostics);
+            return $this->feedback->failed($target, $exception->getMessage(), 'target-connect', $exception->reason ?? 'connector_failure', $exception->diagnostics);
         } catch (Throwable $exception) {
-            return $this->unexpected($target, 'target-connect', $exception);
+            return $this->feedback->unexpected($target, 'target-connect', $exception);
         }
     }
 
@@ -60,9 +55,9 @@ final class TargetConnectionController extends Controller
         try {
             return $this->result($target, $connectors->forTarget($target)->reconnect($target, $this->controlGuard($target, 'reconnect')), 'reconnect');
         } catch (TargetConnectorFailure $exception) {
-            return $this->failed($target, $exception->getMessage(), 'target-reconnect', $exception->reason ?? 'connector_failure', $exception->diagnostics);
+            return $this->feedback->failed($target, $exception->getMessage(), 'target-reconnect', $exception->reason ?? 'connector_failure', $exception->diagnostics);
         } catch (Throwable $exception) {
-            return $this->unexpected($target, 'target-reconnect', $exception);
+            return $this->feedback->unexpected($target, 'target-reconnect', $exception);
         }
     }
 
@@ -72,158 +67,9 @@ final class TargetConnectionController extends Controller
         try {
             return $this->result($target, $connectors->forTarget($target)->disconnect($target, $this->controlGuard($target, 'disconnect')), 'disconnect');
         } catch (TargetConnectorFailure $exception) {
-            return $this->failed($target, $exception->getMessage(), 'target-disconnect', $exception->reason ?? 'connector_failure', $exception->diagnostics);
+            return $this->feedback->failed($target, $exception->getMessage(), 'target-disconnect', $exception->reason ?? 'connector_failure', $exception->diagnostics);
         } catch (Throwable $exception) {
-            return $this->unexpected($target, 'target-disconnect', $exception);
-        }
-    }
-
-    public function finishDisconnect(
-        Request $request,
-        Target $target,
-        WpAiBridgeTargetConnectionService $connections,
-        WpAiBridgeTargetAdapter $adapter,
-    ): RedirectResponse {
-        Gate::authorize(GatewayPermission::TargetsDisconnect->value, $target);
-        $validated = $request->validate(['intent_id' => ['required', 'ulid']]);
-
-        try {
-            $connections->disconnect($target, (string) $validated['intent_id'], $this->controlGuard($target, 'disconnect'));
-
-            return redirect()->route('admin.targets.show', ['target' => $target->target_id])
-                ->with('status', __('Disconnect confirmed. The old authorization is removed locally; you can now authorize WordPress again.'));
-        } catch (WpAiBridgeTargetConnectionException $exception) {
-            return $this->failed($target, $adapter->connectionFailureMessage($exception), 'wordpress-disconnect-finish', $exception->reason, $exception->diagnostics);
-        } catch (Throwable $exception) {
-            return $this->unexpected($target, 'wordpress-disconnect-finish', $exception);
-        }
-    }
-
-    public function cancelDisconnect(
-        Request $request,
-        Target $target,
-        WpAiBridgeTargetConnectionService $connections,
-        WpAiBridgeMcpClient $bridge,
-        WpAiBridgeTargetAdapter $adapter,
-        AdministratorPasswordConfirmation $confirmation,
-        ActivityRecorder $activity,
-    ): RedirectResponse {
-        Gate::authorize(GatewayPermission::TargetsDisconnect->value, $target);
-        Gate::authorize(GatewayPermission::TargetsConnect->value, $target);
-
-        $validated = $request->validate([
-            'intent_id' => ['required', 'ulid'],
-            'confirm_target_id' => ['required', 'string', 'max:64'],
-        ]);
-        if (! hash_equals($target->target_id, (string) $validated['confirm_target_id'])) {
-            return back()->withErrors(['confirm_target_id' => __('Target ID confirmation does not match.')]);
-        }
-        $confirmation->confirm($request);
-
-        $actor = $request->user();
-        abort_unless($actor instanceof User, 403);
-        $authorize = $this->admission->targetGuard($actor, $target,
-            [GatewayPermission::TargetsDisconnect, GatewayPermission::TargetsConnect]);
-        try {
-            $connections->cancelNeverSentDisconnect(
-                $target,
-                (string) $validated['intent_id'],
-                static fn (array $routing) => $bridge->verifyExistingAuthorization($routing, CorrelationId::current(), $authorize),
-                static fn (Target $locked) => $activity->recordRequired(
-                    CorrelationId::current(), 'wordpress-disconnect-cancel-verified', 'success', $locked,
-                ),
-                $authorize,
-            );
-
-            return redirect()->route('admin.targets.show', ['target' => $target->target_id])
-                ->with('status', __('Disconnect cancellation confirmed: no revoke was sent and the existing WordPress authorization passed a fresh authenticated catalog check.'));
-        } catch (WpAiBridgeTargetConnectionException $exception) {
-            return $this->failed($target, $adapter->connectionFailureMessage($exception), 'wordpress-disconnect-cancel', $exception->reason, $exception->diagnostics);
-        } catch (Throwable $exception) {
-            return $this->unexpected($target, 'wordpress-disconnect-cancel', $exception);
-        }
-    }
-
-    public function reconcileDisconnect(
-        Request $request,
-        Target $target,
-        WpAiBridgeTargetConnectionService $connections,
-        WpAiBridgeTargetAdapter $adapter,
-        AdministratorPasswordConfirmation $confirmation,
-        ActivityRecorder $activity,
-    ): RedirectResponse {
-        Gate::authorize(GatewayPermission::TargetsDisconnect->value, $target);
-
-        $validated = $request->validate([
-            'intent_id' => ['required', 'ulid'],
-            'confirm_target_id' => ['required', 'string', 'max:64'],
-            'wordpress_client_revoked' => ['required', 'in:yes'],
-            'other_clients_affected' => ['required', 'in:yes'],
-        ]);
-        if (! hash_equals($target->target_id, (string) $validated['confirm_target_id'])) {
-            return back()->withErrors(['confirm_target_id' => __('Target ID confirmation does not match.')]);
-        }
-        $confirmation->confirm($request);
-
-        try {
-            $connections->reconcileRevokedDisconnect(
-                $target, (string) $validated['intent_id'],
-                static fn (Target $locked) => $activity->recordRequired(
-                    CorrelationId::current(), 'wordpress-disconnect-remote-revocation-attested',
-                    'operator-attested', $locked,
-                ),
-                $this->controlGuard($target, 'disconnect'),
-            );
-
-            return redirect()->route('admin.targets.show', ['target' => $target->target_id])
-                ->with('status', __('Local authorization was cleared based on your WordPress-side revocation attestation, not independent Gateway proof. Authorize a new WordPress session when ready.'));
-        } catch (WpAiBridgeTargetConnectionException $exception) {
-            return $this->failed($target, $adapter->connectionFailureMessage($exception), 'wordpress-disconnect-reconcile', $exception->reason, $exception->diagnostics);
-        } catch (Throwable $exception) {
-            return $this->unexpected($target, 'wordpress-disconnect-reconcile', $exception);
-        }
-    }
-
-    public function reconcileRefresh(
-        Request $request,
-        Target $target,
-        WpAiBridgeTargetConnectionService $connections,
-        WpAiBridgeTargetAdapter $adapter,
-        AdministratorPasswordConfirmation $confirmation,
-        ActivityRecorder $activity,
-    ): RedirectResponse {
-        Gate::authorize(GatewayPermission::TargetsDisconnect->value, $target);
-
-        $validated = $request->validate([
-            'intent_id' => ['required', 'ulid'],
-            'confirm_target_id' => ['required', 'string', 'max:64'],
-            'wordpress_client_revoked' => ['required', 'in:yes'],
-            'other_clients_affected' => ['required', 'in:yes'],
-        ]);
-        if (! hash_equals($target->target_id, (string) $validated['confirm_target_id'])) {
-            return back()->withErrors(['confirm_target_id' => __('Target ID confirmation does not match.')]);
-        }
-        $confirmation->confirm($request);
-
-        try {
-            $connections->reconcileRevokedRefresh(
-                $target,
-                (string) $validated['intent_id'],
-                static function (Target $locked) use ($activity): void {
-                    $activity->recordRequired(
-                        CorrelationId::current(),
-                        'wordpress-refresh-remote-revocation-attested',
-                        'operator-attested',
-                        $locked,
-                    );
-                },
-                $this->controlGuard($target, 'disconnect'),
-            );
-
-            return redirect()->route('admin.targets.show', ['target' => $target->target_id])
-                ->with('status', __('Local WordPress credential cleared on your remote-revocation attestation. This Gateway did not verify remote revocation. Reapprove the Gateway client in WordPress, then authorize this Target again.'));
-        } catch (WpAiBridgeTargetConnectionException $exception) {
-            return $this->failed($target, $adapter->connectionFailureMessage($exception), 'wordpress-refresh-reconcile', $exception->reason, $exception->diagnostics);
+            return $this->feedback->unexpected($target, 'target-disconnect', $exception);
         }
     }
 
@@ -253,9 +99,9 @@ final class TargetConnectionController extends Controller
 
             return $this->result($target, $check, 'test');
         } catch (TargetConnectorFailure $exception) {
-            return $this->failed($target, $exception->getMessage(), $operation, $exception->reason ?? 'connector_failure', $exception->diagnostics);
+            return $this->feedback->failed($target, $exception->getMessage(), $operation, $exception->reason ?? 'connector_failure', $exception->diagnostics);
         } catch (Throwable $exception) {
-            return $this->unexpected($target, $operation, $exception);
+            return $this->feedback->unexpected($target, $operation, $exception);
         }
     }
 
@@ -380,54 +226,5 @@ final class TargetConnectionController extends Controller
             'test' => [GatewayPermission::TargetsTest],
             default => [],
         };
-    }
-
-    private function unexpected(Target $target, string $operation, Throwable $exception): RedirectResponse
-    {
-        // A test only authenticates the endpoint and writes local verification
-        // evidence; no SSH command or remote credential revocation takes place.
-        // Other connector operations can have uncertain side effects.
-        $message = match ($operation) {
-            'target-endpoint-reachability' => __('The unauthenticated HTTPS endpoint check could not be confirmed. No API key or mutating request was sent and authentication status was not updated. Review the diagnostic reference and configured API root before retrying.'),
-            'target-metadata-test' => $target->connector_type === 'ssh_direct'
-                ? __('SSH verification did not complete reliably. No remote command or credential revocation was requested. The saved verification state may be incomplete; reload Target details and review the diagnostic reference before deciding to verify again.')
-                : __('The remote connection check did not complete reliably. Its saved verification result may be incomplete; reload Target details and inspect diagnostics before deciding whether a fresh check is safe.'),
-            'target-connect', 'target-reconnect' => __('Gateway could not confirm the connection or reconnection result. Inspect current Target authorization and connection status before attempting it again.'),
-            default => __('Gateway could not durably confirm this operation. Reload the Target recovery status. Do not repeat an uncertain remote revoke or restore the old credential.'),
-        };
-
-        return $this->failed(
-            $target,
-            $message,
-            $operation,
-            'operation_unconfirmed',
-            [
-                'retry_safe' => false,
-                'failure_origin' => 'unknown',
-                'failure_stage' => 'operation',
-                // Distinguish read-only SSH authentication verification from
-                // side-effecting remote operations in ALL rendered guidance.
-                'operation_kind' => $operation === 'target-metadata-test'
-                    && $target->connector_type === 'ssh_direct' ? 'ssh_verify' : null,
-                // Only safe type: raw internal errors may contain SQL parameters.
-                'exception_class' => $exception::class,
-            ],
-        );
-    }
-
-    /** @param array<string,mixed> $diagnostics */
-    private function failed(Target $target, string $message, string $operation, string $code, array $diagnostics): RedirectResponse
-    {
-        $reference = OperationDiagnostics::failure($operation, $code, $target, $diagnostics);
-        $stage = $diagnostics['failure_stage'] ?? null;
-        $safeStage = is_string($stage) && preg_match('/^[a-z_]{2,32}$/D', $stage) === 1
-            ? $stage : null;
-
-        return redirect()->route('admin.targets.show', ['target' => $target->target_id])
-            ->withErrors(['target' => $message])
-            ->with('diagnostic_code', $code)
-            ->with('diagnostic_stage', $safeStage)
-            ->with('diagnostic_context', OperationDiagnostics::safeContext($diagnostics))
-            ->with('diagnostic_reference', $reference);
     }
 }

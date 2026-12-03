@@ -14,6 +14,7 @@ final class TargetConnectorAdmin
         'wp_ai_bridge' => WordpressTargetAdminPresenter::class,
         'ssh_direct' => SshTargetAdminPresenter::class,
         'arvancloud' => ArvanTargetAdminPresenter::class,
+        'generic_mcp' => GenericMcpTargetAdminPresenter::class,
     ];
 
     /** @var array<string, TargetConnectorAdminPresenter> */

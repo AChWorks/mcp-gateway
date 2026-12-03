@@ -7,6 +7,7 @@ const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw new Error('A local browser fixture is required.');
 const ownerPassword = 'Group-Browser-Password!234';
 const sshDenials = ['ssh.command.run', 'ssh.file.read', 'ssh.file.write'];
+const mcpDenials = ['mcp.tools.execute', 'mcp.tools.inspect'];
 const checks = page => page.locator('input[type="checkbox"][name="denied_permissions[]"]');
 const checked = page => checks(page).evaluateAll(nodes => nodes.filter(node => node.checked).map(node => node.value).sort());
 
@@ -100,10 +101,10 @@ async function run(browser, javaScriptEnabled) {
     try {
         assert.equal((await page.goto(base + '/__browser__/group-workflows/owner')).status(), 200);
         await page.goto(base + '/admin/users/create');
-        await assertRestrictionSummary(page, 'Defaults', 3);
+        await assertRestrictionSummary(page, 'Defaults', sshDenials.length + mcpDenials.length);
         const name = 'Browser saved user ' + suffix;
         const email = 'browser-saved-user-' + suffix.toLowerCase() + '@example.test';
-        const saved = [...sshDenials, 'activity.view', 'targets.view'];
+        const saved = [...sshDenials, ...mcpDenials, 'activity.view', 'targets.view'];
         await page.locator('#name').fill(name);
         await page.locator('#email').fill(email);
         await page.locator('#password').fill('User-Browser-Password!234');
@@ -136,7 +137,7 @@ async function run(browser, javaScriptEnabled) {
         assert.equal(await page.getByRole('link', { name: 'Manage ' + name, exact: true }).count(), 0,
             'Rejected Create must not persist an account');
         await page.goto(base + '/admin/users/create');
-        await assertRestrictionSummary(page, 'Defaults', 3);
+        await assertRestrictionSummary(page, 'Defaults', sshDenials.length + mcpDenials.length);
 
         // A subsequent successful Create must use only the fresh form.
         await page.locator('#name').fill(name);
@@ -319,7 +320,13 @@ async function run(browser, javaScriptEnabled) {
         await state(page, { role: 'administrator', scope: 'all', enabled: false, ai: false, denials: saved });
 
         // An intentionally empty SAVED set requires the existing explicit Owner SSH review.
-        await page.locator('#role').selectOption('operator');
+        // Native role transitions use the actual rendered permission review for that role.
+        if (javaScriptEnabled) {
+            await page.locator('#role').selectOption('operator');
+        } else {
+            await page.locator('noscript a[href*="preview_role=operator"]').click();
+            await page.waitForLoadState('networkidle');
+        }
         await page.locator('#target_scope_mode').selectOption('selected');
         await setDenials(page, []);
         await page.locator('#confirm_ssh_permission_changes').check();
@@ -369,8 +376,8 @@ async function run(browser, javaScriptEnabled) {
 
         if (javaScriptEnabled) {
             await page.locator('#role').selectOption('operator');
-            await assertRestrictionSummary(page, 'Unsaved', 3);
-            for (const key of sshDenials) {
+            await assertRestrictionSummary(page, 'Unsaved', 4);
+            for (const key of [...sshDenials, 'mcp.tools.execute']) {
                 const input = page.locator('input[name="denied_permissions[]"][value="' + key + '"]');
                 assert.ok(await input.isChecked(), key + ' initially denied after Viewer promotion');
                 assert.ok(await input.isEnabled(), key + ' editable by Owner');
@@ -382,12 +389,12 @@ async function run(browser, javaScriptEnabled) {
             await page.locator('#role').selectOption('operator');
             assert.equal(await sftpRead.isChecked(), false,
                 'Deliberate unsaved SSH draft survives a later Role round trip');
-            await assertRestrictionSummary(page, 'Unsaved', 2);
+            await assertRestrictionSummary(page, 'Unsaved', 3);
         } else {
             await page.locator('noscript a[href*="preview_role=operator"]').click();
             await page.waitForLoadState('networkidle');
-            await assertRestrictionSummary(page, 'Unsaved', 3);
-            for (const key of sshDenials) {
+            await assertRestrictionSummary(page, 'Unsaved', 4);
+            for (const key of [...sshDenials, 'mcp.tools.execute']) {
                 assert.ok(await page.locator('input[name="denied_permissions[]"][value="' + key + '"]').isChecked(),
                     key + ' defaults to DENY on native Viewer-to-Operator preview');
             }
@@ -395,6 +402,64 @@ async function run(browser, javaScriptEnabled) {
         }
         await page.goto(editUrl);
         await state(page, { role: 'viewer', scope: 'selected', enabled: false, ai: false, denials: [] });
+
+        // Do not follow a preview link here: reproduce native Role select
+        // -> unrelated validation error -> corrected retry. JS intentionally
+        // reviews the new Role and unchecks execute, while native has no
+        // newly eligible checkbox until the server renders the failed draft.
+        const reviewedRole = page.locator('input[name="generic_mcp_reviewed_role"]');
+        await page.locator('#role').selectOption('operator');
+        if (javaScriptEnabled) {
+            assert.equal(await reviewedRole.inputValue(), 'operator');
+            await page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]').uncheck();
+        } else {
+            assert.equal(await reviewedRole.inputValue(), 'viewer');
+            assert.ok(await page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]').isDisabled());
+        }
+        await page.locator('#current_password').fill('Wrong-Owner-Password!234');
+        await post(page, 'Save user access');
+        assert.equal(await page.locator('#current_password-error').count(), 1);
+        assert.equal(await reviewedRole.inputValue(), 'operator');
+        const executionDeny = page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]');
+        assert.equal(await executionDeny.isChecked(), !javaScriptEnabled);
+        assert.ok(await executionDeny.isEnabled());
+        const corrected = [...sshDenials, ...(javaScriptEnabled ? [] : ['mcp.tools.execute'])];
+        await setDenials(page, corrected);
+        await page.locator('#current_password').fill(ownerPassword);
+        await post(page, 'Save user access');
+        await reopen(page, name);
+        await state(page, { role: 'operator', scope: 'selected', enabled: false, ai: false, denials: corrected });
+
+        // Same native mismatch on a fresh Create form; compare a deliberately
+        // reviewed JS removal. Both retry the real server-rendered controls.
+        const retryName = 'Browser role retry ' + suffix;
+        await page.goto(base + '/admin/users/create?preview_role=viewer');
+        await page.locator('#name').fill(retryName);
+        await page.locator('#email').fill('browser-role-retry-' + suffix.toLowerCase() + '@example.test');
+        await page.locator('#password').fill('User-Browser-Password!234');
+        await page.locator('#password_confirmation').fill('User-Browser-Password!234');
+        await page.locator('#role').selectOption('operator');
+        if (javaScriptEnabled) {
+            await expand(page);
+            await page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]').uncheck();
+        } else {
+            assert.equal(await reviewedRole.inputValue(), 'viewer');
+        }
+        await page.locator('#current_password').fill('Wrong-Owner-Password!234');
+        await post(page, 'Create user');
+        assert.equal(await page.locator('#current_password-error').count(), 1);
+        assert.equal(await reviewedRole.inputValue(), 'operator');
+        assert.equal(await executionDeny.isChecked(), !javaScriptEnabled);
+        assert.ok(await page.locator('input[value="mcp.tools.inspect"][name="denied_permissions[]"]').isChecked());
+        const createCorrected = [...corrected, 'mcp.tools.inspect'];
+        await setDenials(page, createCorrected);
+        await page.locator('#password').fill('User-Browser-Password!234');
+        await page.locator('#password_confirmation').fill('User-Browser-Password!234');
+        await page.locator('#current_password').fill(ownerPassword);
+        await post(page, 'Create user');
+        await reopen(page, retryName);
+        await state(page, { role: 'operator', scope: 'selected', enabled: true, ai: false, denials: createCorrected });
+        console.log('PASS: native unreviewed Role failure/retry and deliberate reviewed JS draft preservation on both Edit and Create; ' + suffix);
 
         // Group editors reuse the same permission-category divider style,
         // but must not inherit User role-specific SSH control initialization.
@@ -410,7 +475,7 @@ async function run(browser, javaScriptEnabled) {
             'Shared Target Group permission divider has breathing room: ' + groupGap);
         assert.deepEqual(errors, []);
         assert.deepEqual(external, []);
-        console.log('PASS: User Create/Edit safe SSH defaults, first Viewer-to-Operator promotion, draft preservation, native Role preview, shared section/card spacing, Group sibling spacing, save/reopen and unsaved/failure recovery; ' + suffix);
+        console.log('PASS: User Create/Edit safe SSH defaults, first Viewer-to-Operator promotion with new MCP execute denied, draft preservation, native Role preview, shared section/card spacing, Group sibling spacing, save/reopen and unsaved/failure recovery; ' + suffix);
     } finally { await context.close(); }
 }
 (async () => {

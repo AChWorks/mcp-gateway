@@ -153,9 +153,13 @@ if ($evidenceColumns !== ["target_record_id", "kind", "transport_revision", "att
     "error_code", "last_failure_at", "last_failure_code"]) {
     throw new RuntimeException("Invalid installed Target check evidence schema.");
 }
-if ((int) $count !== 47 || (int) $owner !== 1 || $historic !== []) {
+$genericMcpColumns = $pdo->query("SHOW COLUMNS FROM generic_mcp_target_configs")->fetchAll(PDO::FETCH_COLUMN);
+if ($genericMcpColumns !== ["target_record_id", "endpoint_url", "auth_mode", "binding_id", "created_at", "updated_at"]) {
+    throw new RuntimeException("Invalid installed Generic MCP Target configuration schema.");
+}
+if ((int) $count !== 48 || (int) $owner !== 1 || $historic !== []) {
     throw new RuntimeException(sprintf("Invalid installed schema/users: tables=%d owners=%d", $count, $owner));
 }
-printf("PASS: packaged v3 fresh installation, 47 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
+printf("PASS: packaged v3 fresh installation, 48 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
     count($migrations));
 '

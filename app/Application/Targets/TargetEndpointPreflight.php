@@ -21,11 +21,11 @@ final readonly class TargetEndpointPreflight
         private SshDialAddressPolicy $ssh,
     ) {}
 
-    public function publicHttpsOrigin(string $url): TargetPreflightResult
+    public function publicHttpsOrigin(string $url, int $maxLength = 1024, string $field = 'base_url'): TargetPreflightResult
     {
         // One bounded policy lookup, not an unbounded preliminary DNS query.
-        // The 1024-byte limit matches HTTPS registration's canonical base URL.
-        $checked = $this->https->validate($url, 1024, hrtime(true) + self::DNS_BUDGET_NS);
+        // The connector supplies the same URL length contract as registration.
+        $checked = $this->https->validate($url, $maxLength, hrtime(true) + self::DNS_BUDGET_NS);
 
         return new TargetPreflightResult(
             __('Gateway approved these public HTTPS destination addresses under the outbound policy: :addresses.', [
@@ -33,7 +33,7 @@ final readonly class TargetEndpointPreflight
             ]),
             __('Public-address policy only; DNS is checked for hostnames. This does not verify TLS, remote service identity, authentication, or a future connection. Registration and dispatch check again.'),
             $checked->url,
-            ['base_url' => $url],
+            [$field => $url],
         );
     }
 

@@ -59,7 +59,7 @@ if [[ "${1:-}" == inside ]]; then
   source "$ROOT/secrets/fixture-env"
   cd "$ROOT"
   ip link set lo up
-  for ip in 11.22.33.44 11.22.33.45 11.22.33.46; do ip addr add "$ip/32" dev lo; done
+  for ip in 11.22.33.44 11.22.33.45 11.22.33.46 11.22.33.48; do ip addr add "$ip/32" dev lo; done
   local_pids=()
   finish_netns() {
     for pid in "${local_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -79,6 +79,12 @@ if [[ "${1:-}" == inside ]]; then
   local_pids+=("$!")
   socat "OPENSSL-LISTEN:443,bind=11.22.33.45,reuseaddr,fork,cert=$ROOT/secrets/tls.pem,verify=0" \
     "TCP:127.0.0.1:53802" >"$ROOT/logs/gateway-tls.log" 2>&1 &
+  local_pids+=("$!")
+  runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" php -S 127.0.0.1:53803 \
+    "$ROOT/gateway/tests/Support/installed-mixed/generic-mcp-peer.php" >"$ROOT/logs/generic-mcp-http.log" 2>&1 &
+  local_pids+=("$!")
+  socat "OPENSSL-LISTEN:443,bind=11.22.33.48,reuseaddr,fork,cert=$ROOT/secrets/tls.pem,verify=0" \
+    "TCP:127.0.0.1:53803" >"$ROOT/logs/generic-mcp-tls.log" 2>&1 &
   local_pids+=("$!")
   /usr/sbin/sshd -D -e -f "$ROOT/secrets/sshd.conf" >"$ROOT/logs/sshd.log" 2>&1 &
   local_pids+=("$!")
@@ -140,6 +146,12 @@ if [[ "${1:-}" == inside ]]; then
     php "$ROOT/client/file-client.php" >"$MIXED_EVIDENCE/file-client.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
     python3 "$ROOT/client/file-client.py" >"$MIXED_EVIDENCE/python-file-client.json"
+  echo 'Stage: actual installed Generic MCP HTTPS Direct, modern bearer and legacy None'
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php -d "curl.cainfo=$ROOT/secrets/tls.crt" -d "openssl.cafile=$ROOT/secrets/tls.crt" \
+    tests/Support/installed-mixed/seed.php generic-mcp register >"$MIXED_EVIDENCE/generic-mcp-register.json"
+  runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" \
+    php "$ROOT/gateway/tests/Support/installed-mixed/generic-mcp-client.php" direct >"$MIXED_EVIDENCE/generic-mcp-direct.json"
   source "$ROOT/gateway/tests/Support/installed-mixed/relay-stage.sh"
   run_installed_relay
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
@@ -216,7 +228,7 @@ cleanup() {
 }
 trap cleanup EXIT
 [[ ! -d "/home/$MIXED_SSH_USER" ]] && ! getent passwd "$MIXED_SSH_USER" >/dev/null || { echo "Disposable SSH account name already exists." >&2; exit 2; }
-mkdir -p "$ROOT"/{wp,gateway,secrets,db,client,logs,wp-private-tmp}
+mkdir -p "$ROOT"/{wp,gateway,secrets,db,client,logs,wp-private-tmp,peer}
 chmod 700 "$ROOT/wp-private-tmp"
 chmod 700 "$ROOT" "$ROOT/secrets"
 # Export only version-controlled bytes from the exact commit. Git-ignored
@@ -288,7 +300,7 @@ EOF_PROVIDERS
 # Trust is scoped to copies in this disposable namespace: normal TLS checks stay ON.
 openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 \
     -subj '/CN=disposable-mixed-acceptance' \
-    -addext 'subjectAltName=IP:11.22.33.44,IP:11.22.33.45' \
+    -addext 'subjectAltName=IP:11.22.33.44,IP:11.22.33.45,IP:11.22.33.48' \
     -keyout "$ROOT/secrets/tls.key" -out "$ROOT/secrets/tls.crt" >"$ROOT/logs/tls-gen.log" 2>&1
 cat "$ROOT/secrets/tls.crt" "$ROOT/secrets/tls.key" >"$ROOT/secrets/tls.pem"
 cat "$ROOT/secrets/tls.crt" >>"$ROOT/wp/wp-includes/certificates/ca-bundle.crt"
@@ -306,6 +318,7 @@ ssh-keygen -q -t ed25519 -N '' -f "$ROOT/secrets/ssh_host"
 awk '{print $1" "$2}' "$ROOT/secrets/ssh_host.pub" >"$ROOT/secrets/ssh_host.pin"
 openssl rand -hex 16 >"$ROOT/secrets/ssh-password"
 openssl rand -hex 16 >"$ROOT/secrets/wp-password"
+openssl rand -hex 32 >"$ROOT/secrets/generic-mcp-token"
 chmod 600 "$ROOT/secrets/"*
 useradd -m -s /bin/bash "$MIXED_SSH_USER"
 CREATED_USER=1

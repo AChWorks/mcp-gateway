@@ -17,8 +17,10 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Activity\ActivityAttribution;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
+use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\ChatGptClientMetadata;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\League\ResponseTypes\RecoverableBearerTokenResponse;
@@ -32,10 +34,12 @@ use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -71,6 +75,154 @@ final class ChatGptOAuthFlowTest extends TestCase
         Artisan::call('gateway:oauth-keygen', ['--force' => true]);
         [$this->clientPrivateKey, $this->clientJwk] = $this->newClientKeypair();
         $this->bindClientMetadataFixture();
+    }
+
+    public function test_authenticated_generic_mcp_tools_use_registered_target_and_current_consent(): void
+    {
+        $user = $this->operator();
+        $user->forceFill(['target_scope_mode' => 'all'])->save();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return ['1.1.1.1'];
+            }
+        });
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $target = $adapter->register([
+            'target_id' => 'generic-oauth-test', 'display_name' => 'Generic fixture',
+            'mcp_endpoint_url' => 'https://peer.example.test/mcp', 'mcp_auth_mode' => 'bearer',
+            'mcp_bearer_token' => 'fixture-downstream-only',
+        ]);
+        $calls = 0;
+        $scenario = 'success';
+        $authorizationId = DB::table('oauth_access_tokens')->where('id', $this->accessTokenIdentifier($bearer))->value('authorization_id');
+        self::assertNotNull($authorizationId);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use (&$calls, &$scenario, $user, $authorizationId) {
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-downstream-only'));
+            $json = json_decode($request->body());
+            if ($json->method === 'tools/list') {
+                // Simulate a committed Owner decision while the live
+                // catalog request is returning, before the effect dispatch.
+                if ($scenario === 'revoke-grant') {
+                    DB::table('user_permission_denials')->insert(['user_id' => $user->id, 'permission' => 'mcp.tools.execute']);
+                } elseif ($scenario === 'revoke-consent') {
+                    DB::table('oauth_authorizations')->where('id', $authorizationId)->update(['revoked_at' => now()]);
+                }
+            }
+            if ($json->method === 'tools/call' && $scenario === 'rpc-error') {
+                $calls++;
+
+                return Http::response(['jsonrpc' => '2.0', 'id' => $json->id, 'error' => [
+                    'code' => -32000, 'message' => 'Peer rejected after attempt: fixture-downstream-only',
+                    'data' => ['detail' => 'retained context', 'echo' => 'fixture-downstream-only'],
+                ]], 200, ['Content-Type' => 'application/json']);
+            }
+            $result = match ($json->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => []]],
+                'tools/list' => ['tools' => [['name' => 'new.inspect', 'inputSchema' => ['type' => 'object']]]],
+                'tools/call' => (function () use ($json, &$calls, &$scenario) {
+                    $calls++;
+                    self::assertSame('{"a":{},"b":[]}', json_encode($json->params->arguments));
+
+                    if ($scenario === 'tool-error') {
+                        return ['isError' => true, 'content' => [['type' => 'text', 'text' => 'Application failure after attempt: fixture-downstream-only']]];
+                    }
+
+                    return ['content' => [], 'structuredContent' => ['a' => (object) [], 'b' => []]];
+                })(),
+            };
+
+            return Http::response([
+                'jsonrpc' => '2.0', 'id' => $json->id, 'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result],
+            ], 200, ['Content-Type' => 'application/json']);
+        });
+        $adapter->test($target);
+        $request = fn (string $method, array $params) => $this->withHeaders([
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            'MCP-Protocol-Version' => '2026-07-28', 'Mcp-Method' => $method,
+            ...($method === 'tools/call' ? ['Mcp-Name' => $params['name']] : []),
+        ])->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 21, 'method' => $method,
+            'params' => [...$params, '_meta' => [
+                'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities' => (object) [],
+                'io.modelcontextprotocol/clientInfo' => ['name' => 'generic-fixture', 'version' => '1.0'],
+            ]],
+        ]);
+        $tools = $request('tools/list', [])->assertOk()->json('result.tools');
+        foreach (['mcp-tools-list', 'mcp-tool-detail', 'mcp-tool-call'] as $name) {
+            self::assertContains($name, array_column($tools, 'name'));
+        }
+        $arguments = ['target_id' => 'generic-oauth-test', 'name' => 'new.inspect', 'arguments_json' => '{"a":{},"b":[]}'];
+        $response = $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk();
+        $response->assertJsonPath('result.structuredContent.ok', true);
+        $body = json_decode($response->streamedContent());
+        self::assertSame('{"a":{},"b":[]}', json_encode($body->result->structuredContent->result->structuredContent));
+        self::assertSame(1, $calls);
+        $invoke = fn () => $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk();
+        $observe = static function (TestResponse $response, string $expectedError, string $expectedOutcome): array {
+            $event = DB::table('activity_events')->where('operation', 'mcp-tool-call')
+                ->where('correlation_id', $response->headers->get(CorrelationId::HEADER))->sole();
+            self::assertSame($expectedError, $event->error_code);
+            self::assertSame($expectedOutcome, $event->outcome);
+            self::assertStringNotContainsString('fixture-downstream-only', (string) $event->diagnostic_context);
+            self::assertStringNotContainsString('fixture-downstream-only', $response->streamedContent());
+
+            return json_decode((string) $event->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
+        };
+        $scenario = 'tool-error';
+        $failed = $invoke()->assertJsonPath('result.structuredContent.ok', false)
+            ->assertJsonPath('result.structuredContent.error', 'downstream_tool_error')
+            ->assertJsonPath('result.structuredContent.outcome', 'unknown')
+            ->assertJsonPath('result.structuredContent.retry_safe', false)
+            ->assertJsonPath('result.structuredContent.result.isError', true)
+            ->assertJsonPath('result.structuredContent.projection.complete', false);
+        $details = $observe($failed, 'downstream_tool_error', 'unknown');
+        self::assertFalse($details['request_not_sent']);
+        self::assertTrue($details['effect_unconfirmed']);
+        self::assertFalse($details['retry_safe']);
+        self::assertStringContainsString('Application failure after attempt', json_encode($details['source_error_details']));
+        self::assertSame(2, $calls);
+
+        $scenario = 'rpc-error';
+        $failed = $invoke()->assertJsonPath('result.structuredContent.ok', false)
+            ->assertJsonPath('result.structuredContent.error', 'downstream_rpc_error')
+            ->assertJsonPath('result.structuredContent.outcome', 'unknown')
+            ->assertJsonPath('result.structuredContent.retry_safe', false)
+            ->assertJsonPath('result.structuredContent.diagnostics.source_error_code', -32000);
+        $details = $observe($failed, 'downstream_rpc_error', 'unknown');
+        self::assertTrue($details['effect_unconfirmed']);
+        self::assertFalse($details['retry_safe']);
+        self::assertFalse($details['request_not_sent']);
+        self::assertStringContainsString('retained context', json_encode($details['source_error_details']));
+        self::assertSame(3, $calls);
+
+        // Current per-send admission must notice a grant removed AFTER
+        // discovery, not only on the next authenticated Gateway request.
+        $scenario = 'revoke-grant';
+        $blocked = $invoke()->assertJsonPath('result.structuredContent.error', 'forbidden')
+            ->assertJsonPath('result.structuredContent.outcome', 'not_executed')
+            ->assertJsonPath('result.structuredContent.retry_safe', true);
+        $details = $observe($blocked, 'forbidden', 'failure');
+        self::assertTrue($details['request_not_sent']);
+        self::assertSame(3, $calls);
+        $invoke()->assertJsonPath('result.structuredContent.ok', false);
+        self::assertSame(3, $calls);
+
+        DB::table('user_permission_denials')->where('user_id', $user->id)->where('permission', 'mcp.tools.execute')->delete();
+        $scenario = 'revoke-consent';
+        $blocked = $invoke()->assertJsonPath('result.structuredContent.error', 'forbidden')
+            ->assertJsonPath('result.structuredContent.outcome', 'not_executed')
+            ->assertJsonPath('result.structuredContent.retry_safe', true);
+        $details = $observe($blocked, 'forbidden', 'failure');
+        self::assertTrue($details['request_not_sent']);
+        self::assertSame(3, $calls);
+        $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertUnauthorized();
+        self::assertSame(3, $calls);
     }
 
     public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void
@@ -900,6 +1052,9 @@ final class ChatGptOAuthFlowTest extends TestCase
             'wordpress-ability-execute',
             'arvan-api-catalog',
             'arvan-api-request',
+            'mcp-tools-list',
+            'mcp-tool-detail',
+            'mcp-tool-call',
             'ssh-command-run',
             'ssh-script-run',
             'ssh-job-start',
@@ -1107,6 +1262,9 @@ final class ChatGptOAuthFlowTest extends TestCase
             'wordpress-ability-execute',
             'arvan-api-catalog',
             'arvan-api-request',
+            'mcp-tools-list',
+            'mcp-tool-detail',
+            'mcp-tool-call',
             'ssh-command-run',
             'ssh-script-run',
             'ssh-job-start',

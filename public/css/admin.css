@@ -1714,6 +1714,8 @@ td input[type="checkbox"] {
 [data-target-preflight][hidden],
 [data-target-preflight-help][hidden],
 [data-relay-owner-group][hidden],
+[data-generic-mcp-token][hidden],
+[data-generic-mcp-enrollment-password][hidden],
 [data-edit-ssh-credential][hidden],
 [data-target-actions][hidden],
 .operations-reset[hidden] {

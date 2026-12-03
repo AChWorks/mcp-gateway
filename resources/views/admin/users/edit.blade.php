@@ -12,7 +12,7 @@
         ?? \App\Domain\Access\GatewayRole::Operator;
     $previewIsUnsaved = ! $hasSubmittedRestrictions && $selectedUserRole !== $managedUser->role;
     $selectedDenials = old('denied_permissions', $hasSubmittedRestrictions ? [] : $deniedPermissions);
-    $selectedDenials = is_array($selectedDenials) ? $selectedDenials : [];
+    $selectedDenials = is_array($selectedDenials) ? array_values(array_filter($selectedDenials, 'is_string')) : [];
     // A first-time promotion from Viewer or unrestricted Owner must show
     // fail-closed SSH defaults in native Role preview. Never overwrite an
     // explicit failed draft or an SSH-eligible account's stored grant choices.
@@ -23,6 +23,16 @@
             ...$selectedDenials,
             ...array_map(static fn ($permission): string => $permission->value,
                 \App\Domain\Access\GatewayPermission::sshCapabilities()),
+        ]));
+    }
+    // Old input selects the requested Role, not evidence that its permission
+    // choices were displayed/reviewed. Reconcile unreviewed draft choices
+    // with the same policy used by the write path before issuing a marker.
+    if ($previewIsUnsaved || ($hasSubmittedRestrictions && (old('role') !== $selectedUserRole->value
+        || old('generic_mcp_reviewed_role') !== $selectedUserRole->value))) {
+        $selectedDenials = array_values(array_unique([
+            ...$selectedDenials,
+            ...$selectedUserRole->unreviewedGenericMcpDenials($managedUser->role, $deniedPermissions),
         ]));
     }
     $checkedRestrictionCount = count(array_filter($permissions, static fn ($permission): bool =>
@@ -140,6 +150,7 @@
             <legend>{{ __('Permission restrictions (deny only)') }}</legend>
             <p class="field-help">{{ __('Checked permissions are denied beneath the role ceiling. Target-scoped denials apply across every Target in the user\'s scope. SSH can be authorized for either Target scope with explicit Owner confirmation. Owner restrictions are intentionally ignored and cleared.') }}</p>
             @error('denied_permissions')<p class="field-error" id="denied_permissions-error" role="alert">{{ $message }}</p>@enderror
+            <input type="hidden" name="generic_mcp_reviewed_role" value="{{ $selectedUserRole->value }}">
             <input type="hidden" name="ssh_permissions_reviewed" value="1">
             @include('admin.partials.permission-groups', [
                 'permissions' => $permissions,

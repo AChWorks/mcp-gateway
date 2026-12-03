@@ -5,6 +5,7 @@ namespace Tests\Feature\Migration;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetConfig;
+use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -17,7 +18,7 @@ final class GatewayV3FreshSchemaTest extends TestCase
     public function test_clean_v3_schema_has_all_supported_connectors_and_no_historical_site_tables(): void
     {
         foreach (['targets', 'target_credentials', 'target_groups', 'ssh_direct_target_configs',
-            'wp_ai_bridge_target_configs', 'arvan_api_target_configs', 'connection_relays',
+            'wp_ai_bridge_target_configs', 'arvan_api_target_configs', 'generic_mcp_target_configs', 'connection_relays',
             'ssh_command_jobs', 'oauth_authorizations', 'oauth_refresh_tokens',
             'oauth_dcr_clients', 'activity_events', 'operational_settings', 'target_batches', 'target_batch_items', 'target_check_evidence'] as $table) {
             self::assertTrue(Schema::hasTable($table), $table.' missing');
@@ -41,7 +42,26 @@ final class GatewayV3FreshSchemaTest extends TestCase
         self::assertSame($expectedMigrations, DB::table('migrations')->orderBy('migration')->pluck('migration')->all());
         self::assertTrue(Schema::hasColumns('target_check_evidence', ['target_record_id', 'kind', 'transport_revision',
             'attempt_id', 'observed_at', 'error_code', 'last_failure_at', 'last_failure_code']));
-        self::assertSame(46, count(Schema::getTables()) - 1);
+        self::assertSame(47, count(Schema::getTables()) - 1);
+    }
+
+    public function test_generic_mcp_permission_upgrade_preserves_existing_denials_and_does_not_grant_new_capabilities(): void
+    {
+        $owner = User::query()->create([
+            'name' => 'Upgrade owner', 'email' => 'upgrade-owner@example.test',
+            'password' => 'Test-only-password-123!', 'role' => 'owner', 'target_scope_mode' => 'all',
+        ]);
+        $operator = User::query()->create([
+            'name' => 'Upgrade operator', 'email' => 'upgrade-operator@example.test',
+            'password' => 'Test-only-password-123!', 'role' => 'operator', 'target_scope_mode' => 'all',
+        ]);
+        DB::table('user_permission_denials')->insert(['user_id' => $operator->id, 'permission' => 'targets.view']);
+        $migration = require database_path('migrations/0001_01_01_000012_default_deny_new_generic_mcp_capabilities.php');
+        $migration->up();
+        $migration->up();
+        self::assertSame(['mcp.tools.execute', 'mcp.tools.inspect', 'targets.view'],
+            DB::table('user_permission_denials')->where('user_id', $operator->id)->orderBy('permission')->pluck('permission')->all());
+        self::assertSame(0, DB::table('user_permission_denials')->where('user_id', $owner->id)->count());
     }
 
     public function test_target_check_evidence_has_native_unique_identity_and_cascades_on_target_deletion(): void

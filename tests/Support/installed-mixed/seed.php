@@ -235,6 +235,9 @@ if ($mode === 'init') {
         throw new RuntimeException('Unsupported disposable parity setting operation.');
     }
     echo json_encode($result, JSON_THROW_ON_ERROR)."\n";
+} elseif ($mode === 'generic-mcp') {
+    require __DIR__.'/generic-mcp-seed.php';
+    echo json_encode(qualifyGenericMcpSeed(installedMixedFixtureRoot($stateFile), $argv[2] ?? ''), JSON_THROW_ON_ERROR)."\n";
 } elseif ($mode === 'relay') {
     require __DIR__.'/relay-seed.php';
     $result = installedRelaySeed(installedMixedFixtureRoot($stateFile), $argv[2] ?? '', $read(), $save);

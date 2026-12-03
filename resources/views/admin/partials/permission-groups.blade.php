@@ -31,6 +31,12 @@
             'status' => __('Available'),
             'future' => false,
         ],
+        'generic_mcp' => [
+            'title' => __('Generic MCP'),
+            'help' => __('Inspect and execute are separate Target-scoped capabilities. Non-Owner accounts initially deny these new capabilities; the Owner can remove account-wide denials intentionally. Target and group denials can still narrow access. The registered service credential governs downstream effects.'),
+            'status' => __('Available'),
+            'future' => false,
+        ],
         'arvancloud' => [
             'title' => __('ArvanCloud API'),
             'help' => __('These permissions govern the registered ArvanCloud API Target only. Checked boxes DENY catalog inspection or the corresponding API request class; the user Role, Target scope, group rules and Machine User key still constrain access.'),
@@ -52,6 +58,7 @@
         'wp_ai_bridge' => 'wordpress',
         'ssh_direct' => 'ssh',
         'arvancloud' => 'arvancloud',
+        'generic_mcp' => 'generic_mcp',
     ];
     $connectorGroup = $connectorPermissionGroups[$connectorType ?? ''] ?? null;
     $visiblePermissions = collect($permissions);
@@ -144,6 +151,7 @@
                             'roleChoiceAllowed' => ! $roleAwareUser || $isRestrictable($permission),
                             'roleChoiceAllowedRoles' => $roleAwareUser ? $rolesAllowingRestriction($permission) : '',
                             'roleChoiceIsSsh' => $roleAwareUser && $group === 'ssh',
+                            'roleChoiceDefaultDeny' => $roleAwareUser && $group === 'generic_mcp',
                             'targetRoleUnavailable' => ($targetUserRole ?? null) instanceof \App\Domain\Access\GatewayRole
                                 && ! $targetUserRole->allows($permission),
                         ])

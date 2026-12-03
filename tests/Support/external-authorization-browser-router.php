@@ -96,12 +96,28 @@ $app->instance(DnsResolver::class, new class implements DnsResolver
 {
     public function resolve(string $host, ?int $deadlineNs = null): array
     {
-        return $host === 'provider.browser.test' ? ['1.1.1.1'] : [];
+        return in_array($host, ['provider.browser.test', 'mcp.browser.test'], true) ? ['1.1.1.1'] : [];
     }
 });
 
 Http::preventStrayRequests();
 Http::fake(static function (OutboundRequest $request) {
+    if ($request->url() === 'https://mcp.browser.test/mcp') {
+        if ($request->hasHeader('Authorization') && ! $request->hasHeader('Authorization', 'Bearer browser-fixture-mcp')) {
+            return Http::response([], 401);
+        }
+        $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+        $result = match ($wire->method) {
+            'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+            'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => ['type' => 'object']]]],
+            default => throw new RuntimeException('Browser connection test must not execute a tool.'),
+        };
+
+        return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => [
+            'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+        ]], 200, ['Content-Type' => 'application/json']);
+    }
+
     if (! str_starts_with($request->url(), 'https://provider.browser.test/')) {
         return Http::response([], 404);
     }

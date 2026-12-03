@@ -1,0 +1,94 @@
+<?php
+
+declare(strict_types=1);
+
+use GuzzleHttp\Client as Http;
+use Mcp\Client;
+use Mcp\Client\Transport\HttpTransport;
+
+$root = (string) getenv('MIXED_ROOT');
+if (PHP_SAPI !== 'cli' || ! str_starts_with(basename($root), 'mcp-gateway-installed-112-')) {
+    throw new RuntimeException('Expected the owned installed mixed fixture.');
+}
+require $root.'/gateway/vendor/autoload.php';
+$state = json_decode((string) file_get_contents($root.'/secrets/state.json'), true, 512, JSON_THROW_ON_ERROR);
+$mode = $argv[1] ?? '';
+if (! in_array($mode, ['direct', 'relay', 'offline', 'recovered'], true)) {
+    throw new RuntimeException('Unexpected generic acceptance mode.');
+}
+$check = static function (bool $condition, string $message): void {
+    if (! $condition) {
+        throw new RuntimeException($message);
+    }
+};
+$peer = $root.'/peer';
+$events = static fn (): array => file($peer.'/events', FILE_IGNORE_NEW_LINES) ?: [];
+$callCount = static fn (): int => count(array_filter($events(), static fn (string $line): bool => str_ends_with($line, ' tools/call')));
+$client = Client::builder()->setClientInfo('installed-generic-standalone-sdk', '1.0.0')->setMaxRetries(0)
+    ->setInitTimeout(8)->setRequestTimeout(30)->build();
+$http = new Http(['verify' => $root.'/secrets/tls.crt', 'proxy' => '', 'timeout' => 30, 'http_errors' => false]);
+$client->connect(new HttpTransport(endpoint: 'https://11.22.33.45/mcp',
+    headers: ['Authorization' => 'Bearer '.$state['owner_token']], httpClient: $http));
+$call = static function (string $tool, array $arguments) use ($client): array {
+    return $client->callTool($tool, $arguments)->structuredContent ?? [];
+};
+$report = [];
+try {
+    $names = array_map(static fn ($tool) => $tool->name, $client->listTools()->tools);
+    foreach (['mcp-tools-list', 'mcp-tool-detail', 'mcp-tool-call'] as $name) {
+        $check(in_array($name, $names, true), 'Missing public Generic MCP tool.');
+    }
+    $catalog = $call('targets-list', ['connector_type' => 'generic_mcp', 'limit' => 10]);
+    $ids = array_column($catalog['targets'] ?? [], 'target_id');
+    $check(in_array('mixed-generic-modern', $ids, true) && in_array('mixed-generic-legacy', $ids, true), 'Generic Targets not discoverable.');
+    if ($mode === 'direct') {
+        $check($callCount() === 0, 'Connection tests executed a downstream tool.');
+    }
+    if ($mode !== 'offline' && is_file($peer.'/dynamic')) {
+        unlink($peer.'/dynamic');
+    }
+    foreach (['modern' => '2026-07-28', 'legacy' => '2025-11-25'] as $profile => $version) {
+        $target = 'mixed-generic-'.$profile;
+        $before = $events();
+        if ($mode === 'offline') {
+            $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.echo', 'arguments_json' => '{"subject":"offline"}']);
+            $check(($result['ok'] ?? null) === false && ($result['outcome'] ?? null) === 'not_executed', 'Offline Relay result did not prove no effect.');
+            $check($events() === $before, 'Offline Relay reached the downstream server via fallback.');
+            $report[$profile] = ['offline_no_dispatch' => true];
+
+            continue;
+        }
+        $start = hrtime(true);
+        $list = $call('mcp-tools-list', ['target_id' => $target]);
+        $check(($list['ok'] ?? false) && ($list['protocol'] ?? '') === $version
+            && in_array('fixture.echo', array_column($list['tools'] ?? [], 'name'), true), 'Live peer catalog failed.');
+        $detail = $call('mcp-tool-detail', ['target_id' => $target, 'name' => 'fixture.echo']);
+        $check(($detail['ok'] ?? false) && ($detail['tool']['inputSchema']['properties']['subject']['type'] ?? '') === 'string', 'Exact tool schema missing.');
+        $count = $callCount();
+        $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.echo', 'arguments_json' => '{"subject":"hello"}']);
+        $check(($result['ok'] ?? false) && ($result['result']['structuredContent']['subject'] ?? null) === 'hello'
+            && ($result['result']['structuredContent']['profile'] ?? null) === $profile, 'Registered peer invocation failed.');
+        $check($callCount() === $count + 1, 'The peer call was not executed exactly once.');
+        $report[$profile] = ['protocol' => $version, 'calls' => 1, 'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2)];
+    }
+    if ($mode !== 'offline') {
+        file_put_contents($peer.'/dynamic', 'enabled', LOCK_EX);
+        foreach (['modern', 'legacy'] as $profile) {
+            $target = 'mixed-generic-'.$profile;
+            $list = $call('mcp-tools-list', ['target_id' => $target, 'search' => 'fixture.dynamic']);
+            $check(($list['ok'] ?? false) && array_column($list['tools'] ?? [], 'name') === ['fixture.dynamic'], 'Changed live catalog not discoverable.');
+            $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.dynamic']);
+            $check(($result['ok'] ?? false) && ($result['result']['structuredContent']['dynamic'] ?? null) === true, 'New tool was not usable without Gateway change.');
+            $report[$profile]['dynamic'] = true;
+        }
+        unlink($peer.'/dynamic');
+        $count = $callCount();
+        $removed = $call('mcp-tool-call', ['target_id' => 'mixed-generic-modern', 'name' => 'fixture.dynamic']);
+        $check(($removed['ok'] ?? null) === false && ($removed['error'] ?? '') === 'tool_not_found'
+            && $callCount() === $count, 'Removed tool was dispatched.');
+        $check((glob($peer.'/sessions/*') ?: []) === [], 'Downstream Legacy sessions leaked.');
+    }
+} finally {
+    $client->disconnect();
+}
+echo json_encode(['mode' => $mode, 'peers' => $report, 'legacy_sessions_cleaned' => (glob($peer.'/sessions/*') ?: []) === []], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";

@@ -55,6 +55,63 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     assert.equal(await page.locator('#target_id').inputValue(),'connector-draft');
     await page.locator('#target_id').fill('');
     pass('connector-first enrollment; SSH-only methods, standard action and shared draft preserved');
+    // Generic MCP shares the same registered Target workflows, not a second
+    // dashboard. Run real native POST/redirect/GET using the isolated fixture.
+    await page.goto(base+'/admin/targets/create?connector_type=generic_mcp');
+    const mcpForm=page.locator('#target-create-form');
+    const mcpAuth=mcpForm.locator('#mcp-create-auth');
+    const mcpToken=mcpForm.locator('#mcp-create-token');
+    const mcpPassword=mcpForm.locator('#mcp-create-password');
+    assert.equal(await mcpToken.isVisible(),true);
+    assert.equal(await mcpPassword.isEnabled(),true);
+    await mcpToken.fill('browser-fixture-mcp');
+    await mcpAuth.selectOption('none');
+    assert.equal(await mcpToken.isVisible(),false);
+    assert.equal(await mcpToken.isEnabled(),false);
+    assert.equal(await mcpToken.inputValue(),'');
+    assert.equal(await mcpPassword.isEnabled(),false);
+    const mcpRelay=mcpForm.locator('#connection_relay_id');
+    await mcpRelay.selectOption('ui-iran');
+    assert.equal(await mcpPassword.isEnabled(),true);
+    assert.equal(await mcpForm.locator('[name="current_password"]:enabled').count(),1);
+    await mcpRelay.selectOption('');
+    await mcpAuth.selectOption('bearer');
+    assert.equal(await mcpToken.isVisible(),true);
+    for (const width of [360,768,1440]) {
+      await page.setViewportSize({width,height:950});
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),
+        'Generic MCP enrollment must fit '+width+'px');
+    }
+    await mcpForm.locator('#target_id').fill('browser-generic-mcp');
+    await mcpForm.locator('#display_name').fill('Browser Generic MCP fixture');
+    await mcpForm.locator('#mcp-create-endpoint').fill('https://mcp.browser.test/mcp');
+    await mcpToken.fill('browser-fixture-mcp');
+    await mcpPassword.fill('isolated-browser-password');
+    await mcpPassword.locator('..').locator('[data-admin-owner-approval-input]').check();
+    await mcpForm.getByRole('button',{name:'Register Target',exact:true}).click();
+    await page.waitForURL('**/admin/targets/browser-generic-mcp**');
+    assert.equal(await page.getByText('Encrypted token stored',{exact:true}).count(),1);
+    assert.ok(!(await page.content()).includes('browser-fixture-mcp'));
+    await page.getByRole('button',{name:'Test connection',exact:true}).click();
+    await page.getByText('MCP connection verified',{exact:true}).waitFor();
+    await page.goto(base+'/admin/targets/browser-generic-mcp/edit?section=mcp-connection');
+    assert.equal(await page.locator('#mcp-edit-token').inputValue(),'');
+    await page.locator('#mcp-edit-auth').selectOption('none');
+    assert.equal(await page.locator('#mcp-edit-token').isEnabled(),false);
+    await page.locator('#mcp-edit-password').fill('isolated-browser-password');
+    const mcpEditForm=page.locator('#mcp-edit-password').locator('xpath=ancestor::form');
+    await mcpEditForm.locator('[data-admin-owner-approval-input]').check();
+    await mcpEditForm.getByRole('button',{name:'Save MCP connection settings',exact:true}).click();
+    await page.waitForLoadState('networkidle');
+    await page.goto(base+'/admin/targets/browser-generic-mcp');
+    await page.getByText('MCP connection not verified',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Test connection',exact:true}).click();
+    await page.getByText('MCP connection verified',{exact:true}).waitFor();
+    await page.getByText('Disconnect MCP Target (advanced)',{exact:true}).click();
+    await page.getByRole('button',{name:'Disconnect MCP Target',exact:true}).click();
+    await page.getByText('MCP connection not verified',{exact:true}).waitFor();
+    pass('Generic MCP responsive enrollment, bearer/None/Relay forms, real save/test/edit/disconnect round trips');
+
     await page.goto(base+'/admin/targets/create?connector_type=ssh_direct');
     assert.deepEqual(await summary(page),{
       route:'direct',manual:false,managed:false,standard:true,action:'/admin/targets',dirty:false,submitDisabled:false});
