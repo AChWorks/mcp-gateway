@@ -14,7 +14,7 @@ Each Target uses its own downstream identity and permissions. A visible Tool or 
 | --- | --- | --- |
 | **WordPress / WP AI Bridge** | Discover and execute WordPress Abilities; separately gated, single-site publish operation | [WordPress and client setup](#wordpress) · [Integration guide](docs/CONNECTOR-INTEGRATION-GUIDE.md) |
 | **Direct / Reverse SSH** | Verified SSH commands, bounded SFTP, retained Jobs and optional binary transfer; includes diagnostics and durable Batch | [SSH](#ssh) · [SSH/Jobs](docs/DIRECT-SSH-CONNECTOR.md) |
-| **Generic MCP** | Live discovery, schema inspection and tool execution on a registered HTTPS MCP server | [Generic MCP](#generic-mcp) · [Connector contract](docs/GENERIC-MCP-CONNECTOR.md) |
+| **Generic MCP** | Live discovery, schema inspection and tool execution on a registered public HTTPS or private SSH MCP service | [Generic MCP](#generic-mcp) · [Connector contract](docs/GENERIC-MCP-CONNECTOR.md) |
 | **ArvanCloud API** | Registered, fixed-origin REST calls with an encrypted Machine User key; optional OpenAPI catalog | [ArvanCloud](#arvancloud-api) · [Connector contract](docs/ARVANCLOUD-API-CONNECTOR.md) |
 
 The ArvanCloud REST connector does not implement S3 signing or general large-object streaming. WordPress Abilities are discovered dynamically, not registered as a new public Gateway Tool for every Ability name.
@@ -62,9 +62,9 @@ For an inbound-blocked host, use the [Managed Reverse SSH guide](docs/REVERSE-SS
 
 ### Generic MCP
 
-1. In **Targets → Add Target → Generic MCP**, enter a stable Target ID, display name and full HTTPS MCP endpoint.
-2. Select Bearer token or explicitly None, and the existing Direct or Relay connection route. Save, then Test connection to verify live tool discovery.
-3. Intentionally authorize non-Owner users for inspect and/or execute in the existing permission model. Use `mcp-tools-list`, `mcp-tool-detail` and `mcp-tool-call` without installing a separate Gateway connector for each downstream tool.
+1. In **Targets → Add Target → Generic MCP**, enter a stable Target ID, display name and select the transport.
+2. For **Public HTTPS**, enter the full endpoint, Bearer token or None, and Direct or Relay. For a **private SSH service**, select an existing authorized SSH Target and the configured subsystem, executable/arguments, or private HTTP endpoint. Private transport uses optional OpenSSH and inherits the parent's login, trust and route. See the connector contract for prerequisites and explicit service delegation.
+3. Save, then Test connection to verify live catalog discovery. Intentionally authorize non-Owner users for inspect and/or execute in the existing permission model. Use `mcp-tools-list`, `mcp-tool-detail` and `mcp-tool-call` without installing a separate Gateway connector for each downstream tool.
 
 See [Generic MCP connector](docs/GENERIC-MCP-CONNECTOR.md) for supported profiles and connection/credential semantics. Source availability does not establish installed-host or ChatGPT acceptance.
 

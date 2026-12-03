@@ -11,7 +11,8 @@
     $selected = is_string($requestedConnector) && array_key_exists($requestedConnector, $connectorOptions)
         ? $requestedConnector : '';
     $selectedSshMode = $selected === 'ssh_direct' && in_array($selectedSshMode, ['direct', 'manual', 'managed'], true) ? $selectedSshMode : 'direct';
-    $relaySupported = $selected !== '' && $selectedSshMode === 'direct';
+    $privateMcp = $selected === 'generic_mcp' && old('mcp_transport', 'https') !== 'https';
+    $relaySupported = $selected !== '' && $selectedSshMode === 'direct' && !$privateMcp;
     $connectorRequiresPassword = in_array($selected, $passwordRequiredTypes, true);
 @endphp
 <div class="page-heading">
@@ -71,7 +72,7 @@
 
         <div class="target-create-actions" data-target-actions @if($selected === '') hidden @endif>
             <button class="button button-primary" type="submit" data-target-submit @disabled($selected === 'ssh_direct' && $selectedSshMode === 'managed' && ! $managedReady)>{{ $selectedSshMode === 'managed' ? __('Create Pending Setup and installer command') : __('Register Target') }}</button>
-            <button class="button button-secondary" type="submit" data-target-preflight @if($selectedSshMode === 'managed') hidden disabled @endif
+            <button class="button button-secondary" type="submit" data-target-preflight @if($selectedSshMode === 'managed' || $privateMcp) hidden disabled @endif
                 formaction="{{ route('admin.targets.preflight') }}" formnovalidate>
                 {{ __('Check endpoint from Gateway (no registration)') }}
             </button>
@@ -103,7 +104,7 @@
                 <p id="target-preflight-stale" class="field-help" role="status" hidden>{{ __('The endpoint changed after preflight. The previous result no longer applies; check the new endpoint again.') }}</p>
             @endif
         @endif
-        <p class="field-help" data-target-preflight-help @if($selectedSshMode === 'managed') hidden @endif>{{ __('Preflight is optional and read-only. It uses the selected connector network policy and does not register, contact, authenticate or trust a Target. Actual connections independently recheck DNS and verify their required identity protections.') }}</p>
+        <p class="field-help" data-target-preflight-help @if($selectedSshMode === 'managed' || $privateMcp) hidden @endif>{{ __('Preflight is optional and read-only. It uses the selected connector network policy and does not register, contact, authenticate or trust a Target. Actual connections independently recheck DNS and verify their required identity protections.') }}</p>
     </form>
 </section>
 

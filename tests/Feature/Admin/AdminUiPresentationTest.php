@@ -1740,6 +1740,11 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="mcp_endpoint_url"])'));
         $css = file_get_contents(public_path('css/admin.css'));
         self::assertIsString($css);
+        self::assertSame(4, (int) $xpath->evaluate('count(//select[@name="mcp_transport"]/option)'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="mcp_ssh_target"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="mcp_remote_socket"])'));
+        self::assertStringContainsString('[data-mcp-modes][hidden]', $css);
+        self::assertStringContainsString('[data-mcp-unix-socket][hidden]', $css);
         self::assertStringContainsString('[data-generic-mcp-token][hidden]', $css);
         self::assertStringContainsString('[data-generic-mcp-enrollment-password][hidden]', $css);
     }

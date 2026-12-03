@@ -20,6 +20,9 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
+use App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
@@ -121,6 +124,9 @@ final class TargetController extends Controller
             'managedReady' => $managedState === 'Ready',
             'managedReadinessState' => $managedState,
             'connectionRelays' => $relays->selectable(),
+            'mcpSshTargets' => $request->user() instanceof User && array_key_exists(GenericMcpTargetConfig::TYPE, $options)
+                ? app(PrivateMcpBinding::class)->eligibleTargets($request->user()) : collect(),
+            'mcpNativeAvailable' => PrivateMcpNativeTransport::available(),
         ]);
     }
 
@@ -383,7 +389,11 @@ final class TargetController extends Controller
             'selectedRelay' => ! $canConfigure || $target->getAttribute('relay_record_id') === null ? null
                 : ConnectionRelay::query()
                     ->find($target->getAttribute('relay_record_id')),
-            'routeRevision' => $canConfigure ? $relayBindings->revision($target) : null,
+            'routeRevision' => $canConfigure && ! (($details['genericMcpConfig'] ?? null)?->isPrivate() ?? false)
+                ? $relayBindings->revision($target) : null,
+            'mcpSshTargets' => $canConfigure && $target->connector_type === GenericMcpTargetConfig::TYPE && request()->user() instanceof User
+                ? app(PrivateMcpBinding::class)->eligibleTargets(request()->user()) : collect(),
+            'mcpNativeAvailable' => PrivateMcpNativeTransport::available(),
             ...$details,
         ]);
     }

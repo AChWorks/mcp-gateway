@@ -48,7 +48,7 @@ final class TargetConfigurationController extends Controller
             abort_unless($actor instanceof User, 403);
             $result = $adapter->updateConfiguration($target, $validated, app(OperationAdmission::class)->targetGuard(
                 $actor, $target, [GatewayPermission::TargetsConfigure],
-            ));
+            ), $actor);
         } catch (ValidationException $exception) {
             if ($request->expectsJson()) {
                 throw $exception;

@@ -132,7 +132,7 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
         return $this->container->make(WpAiBridgeTargetReconfiguration::class)->revision($target);
     }
 
-    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null): TargetConnectorResult
+    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult
     {
         $changed = $this->container->make(WpAiBridgeTargetReconfiguration::class)->update($target, $input, $authorize);
 

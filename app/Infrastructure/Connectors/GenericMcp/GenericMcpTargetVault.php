@@ -33,6 +33,9 @@ final class GenericMcpTargetVault
             'connector_type' => $target->connector_type,
             'endpoint_url' => $config->endpoint_url,
             'binding_id' => $config->binding_id,
+            ...($config->isPrivate() ? ['transport' => $config->transport,
+                'ssh_target_record_id' => $config->ssh_target_record_id, 'ssh_binding' => $config->ssh_binding,
+                'service' => hash('sha256', json_encode($config->service()->toArray(), JSON_THROW_ON_ERROR))] : []),
         ];
     }
 

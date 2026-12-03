@@ -4,6 +4,7 @@ namespace App\Application\Targets;
 
 use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
 use App\Infrastructure\Connectors\SshDirect\SshManagedReverseEnrollment;
@@ -50,6 +51,10 @@ final readonly class TargetTransportBinding
             }
 
             $nextId = $relay?->getKey();
+            if ($nextId !== null && $locked->connector_type === GenericMcpTargetConfig::TYPE
+                && GenericMcpTargetConfig::forTarget($locked)?->isPrivate()) {
+                throw new TargetConnectorFailure(__('Private MCP inherits its SSH Target route.'), 'connection_relay_id', 'private_mcp_route_conflict');
+            }
             $currentId = $locked->getAttribute('relay_record_id');
             if ($nextId === $currentId) {
                 return false;

@@ -10,6 +10,10 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $endpoint_url
  * @property string $auth_mode
  * @property string $binding_id
+ * @property string $transport
+ * @property ?string $ssh_target_record_id
+ * @property ?string $ssh_binding
+ * @property ?array<string,mixed> $private_service
  */
 final class GenericMcpTargetConfig extends Model
 {
@@ -25,7 +29,42 @@ final class GenericMcpTargetConfig extends Model
 
     protected $keyType = 'string';
 
-    protected $fillable = ['target_record_id', 'endpoint_url', 'auth_mode', 'binding_id'];
+    protected $attributes = ['transport' => 'https'];
+
+    protected $fillable = ['target_record_id', 'endpoint_url', 'auth_mode', 'binding_id',
+        'transport', 'ssh_target_record_id', 'ssh_binding', 'private_service'];
+
+    protected $hidden = ['ssh_binding', 'private_service'];
+
+    protected function casts(): array
+    {
+        // Launcher arguments can contain operator-sensitive configuration.
+        // Never include their plaintext in generic model serialization.
+        return ['private_service' => 'encrypted:array'];
+    }
+
+    public function isPrivate(): bool
+    {
+        return $this->transport !== 'https';
+    }
+
+    public function service(): PrivateMcpService
+    {
+        $service = PrivateMcpService::fromArray($this->private_service ?? []);
+        if ($service->transport !== $this->transport || ($service->endpoint ?? '') !== $this->endpoint_url) {
+            throw new \InvalidArgumentException('Inconsistent private MCP service identity.');
+        }
+
+        return $service;
+    }
+
+    public function sameService(self $other): bool
+    {
+        return $this->transport === $other->transport
+            && $this->ssh_target_record_id === $other->ssh_target_record_id
+            && $this->ssh_binding === $other->ssh_binding
+            && $this->getRawOriginal('private_service') === $other->getRawOriginal('private_service');
+    }
 
     public static function forTarget(Target $target): ?self
     {

@@ -2,16 +2,21 @@
 
 namespace App\Infrastructure\Connectors\GenericMcp;
 
+use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\TargetOperationGate;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
+use App\Infrastructure\Connectors\SshDirect\SshNativeProcess;
 use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\PrivateMcpHttpRoute;
+use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
+use App\Infrastructure\Mcp\OutboundMcpLineChannel;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
 use App\Support\CorrelationId;
 use Closure;
@@ -26,6 +31,8 @@ final readonly class GenericMcpClient
         private OutboundMcpTransport $transport,
         private GenericMcpTargetVault $vault,
         private ConnectionRelayRoutes $relays,
+        private PrivateMcpBinding $privateBinding,
+        private PrivateMcpNativeTransport $native,
     ) {}
 
     private function reject(string $reason): never
@@ -62,13 +69,15 @@ final readonly class GenericMcpClient
             $this->reject('credential_unavailable');
         }
         try {
-            $relay = $this->relays->httpRouteForTarget($target);
+            $relay = $config->isPrivate() ? null : $this->relays->httpRouteForTarget($target);
             $check = function (bool $cleanup) use ($target, $config, $credential, $authorize, $verification, $relay): void {
                 if (! $cleanup && ! $authorize()) {
                     $this->reject('forbidden');
                 }
                 $this->assertBinding($target, $config, $credential, $verification, $cleanup);
-                $this->relays->httpRouteAtEpoch((string) $target->getKey(), (int) $target->transport_revision, $relay, true);
+                if (! $config->isPrivate()) {
+                    $this->relays->httpRouteAtEpoch((string) $target->getKey(), (int) $target->transport_revision, $relay, true);
+                }
             };
             $guard = static fn () => $check(false);
             $cleanup = static fn () => $check(true);
@@ -81,10 +90,38 @@ final readonly class GenericMcpClient
             }
             $budget = new OutboundHttpBudget($connect, max($connect, $request),
                 (int) config('generic_mcp.response_max_bytes'), $now + $duration * 1000000000);
-            $connection = new OutboundMcpConnection($config->endpoint_url, $authorization,
-                CorrelationId::current(), $relay, httpBudget: $budget, allowCompletedSse: true);
             $scope = implode(':', [$target->connector_type, $config->binding_id,
                 $target->transport_revision, $credential?->dispatchFingerprint() ?? 'none']);
+            if ($config->isPrivate()) {
+                try {
+                    $service = $config->service();
+                } catch (\Throwable) {
+                    $this->reject('private_mcp_binding_unavailable');
+                }
+                $parent = $this->privateBinding->current($config);
+
+                return $this->native->using($parent, $service, $budget, $guard,
+                    function (SshNativeProcess $process, ?string $forward, array $secrets) use ($target, $config, $authorization, $scope, $guard, $cleanup, $budget, $operation, $credential, $verification, $service): mixed {
+                        if ($forward === null) {
+                            $line = new OutboundMcpLineChannel($process->write(...), $process->read(...),
+                                min($budget->responseBytes, SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES), $budget->deadlineNs ?? throw new \LogicException('Missing MCP deadline.'));
+                            $connection = new OutboundMcpConnection('', null, CorrelationId::current(), httpBudget: $budget,
+                                line: $line, extraSecrets: $secrets);
+
+                            return $this->transport->withLineConnection($connection, $guard,
+                                static fn (OutboundMcpConnection $wire) => $operation($wire, $guard));
+                        }
+                        $connection = new OutboundMcpConnection($config->endpoint_url, $authorization, CorrelationId::current(),
+                            httpBudget: $budget, allowCompletedSse: true, privateRoute: PrivateMcpHttpRoute::forService($service, $process),
+                            extraSecrets: $secrets);
+
+                        return $this->transport->withConnection($connection, (string) $target->getKey(), $scope.':'.$config->ssh_binding,
+                            $guard, $cleanup, fn () => $this->assertBinding($target, $config, $credential, $verification, false),
+                            static fn (OutboundMcpConnection $wire) => $operation($wire, $guard));
+                    });
+            }
+            $connection = new OutboundMcpConnection($config->endpoint_url, $authorization,
+                CorrelationId::current(), $relay, httpBudget: $budget, allowCompletedSse: true);
 
             return $this->transport->withConnection($connection, (string) $target->getKey(), $scope,
                 $guard, $cleanup,
@@ -92,6 +129,10 @@ final readonly class GenericMcpClient
                 static fn (OutboundMcpConnection $wire) => $operation($wire, $guard));
         } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
             throw OutboundMcpTransport::transportFailure($exception, 'connection');
+        } catch (SshTargetConnectionException $exception) {
+            throw new OutboundMcpFailure($exception->reason, 'not_executed', 'transport',
+                'The registered private SSH transport is unavailable.',
+                ['failure_origin' => 'gateway_transport', 'failure_stage' => 'private_mcp_ssh', 'request_not_sent' => true, ...$exception->diagnostics], previous: $exception);
         }
     }
 
@@ -115,6 +156,7 @@ final readonly class GenericMcpClient
             || ! $current instanceof GenericMcpTargetConfig
             || $config->target_record_id !== (string) $target->getKey()
             || $current->binding_id !== $config->binding_id
+            || ! $current->sameService($config)
             || $current->endpoint_url !== $config->endpoint_url || $current->auth_mode !== $config->auth_mode
             || $key?->dispatchFingerprint() !== $credential?->dispatchFingerprint()) {
             $this->reject('target_changed');
@@ -124,6 +166,12 @@ final readonly class GenericMcpClient
         }
         if (! $verification && $fresh->getAttribute('connection_state') !== TargetConnectionState::Connected) {
             $this->reject('target_disconnected');
+        }
+        if ($config->isPrivate()) {
+            if ($fresh->transportKind() !== 'direct') {
+                $this->reject('private_mcp_route_conflict');
+            }
+            $this->privateBinding->current($config, $cleanup);
         }
     }
 
@@ -136,6 +184,15 @@ final readonly class GenericMcpClient
         array $params = [], ?array $schema = null): array
     {
         $id = bin2hex(random_bytes(8));
+        if ($connection->line !== null) {
+            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard)
+                ?? throw new OutboundMcpFailure('stdio_response_incomplete', 'unknown', 'response', 'Missing downstream MCP response.');
+            if (property_exists($wire, 'error')) {
+                throw $this->transport->rpcFailure(null, $connection, $wire->error);
+            }
+
+            return get_object_vars($wire->result);
+        }
         $response = $this->transport->post($connection, $method, $params, $id, $guard, toolSchema: $schema);
         $this->transport->requireHttpSuccess($response, $connection, $id);
         $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse);

@@ -116,6 +116,7 @@ final class OperationDiagnostics
             'remote_http', 'operation', 'admission', 'unknown',
             'batch_dispatch', 'batch_finalize', 'batch_reconciliation',
             'prepublication', 'discovery', 'initialize', 'initialized_notification',
+            'private_mcp_binding', 'private_mcp_ssh', 'stdio_transport', 'stdio_response', 'stdio_discovery', 'stdio_initialize', 'ssh_forward',
         ], true)) {
             $safe['failure_stage'] = $stage;
         }
@@ -317,6 +318,24 @@ final class OperationDiagnostics
         $exitCode = $details['remote_exit_code'] ?? null;
         if (is_int($exitCode) && $exitCode >= -1 && $exitCode <= 255) {
             $safe['remote_exit_code'] = $exitCode;
+        }
+
+        // Native client exit status is not a confirmed remote command exit.
+        $nativeExit = $details['native_ssh_exit_code'] ?? null;
+        if (is_int($nativeExit) && $nativeExit >= 0 && $nativeExit <= 255) {
+            $safe['native_ssh_exit_code'] = $nativeExit;
+        }
+        $stderrBytes = $details['native_ssh_stderr_bytes'] ?? null;
+        if (is_int($stderrBytes) && $stderrBytes >= 0) {
+            $safe['native_ssh_stderr_bytes'] = $stderrBytes;
+        }
+
+        $nativeLogBytes = $details['native_ssh_client_log_bytes'] ?? null;
+        if (is_int($nativeLogBytes) && $nativeLogBytes >= 0) {
+            $safe['native_ssh_client_log_bytes'] = $nativeLogBytes;
+        }
+        if (is_bool($details['native_ssh_channel_observed'] ?? null)) {
+            $safe['native_ssh_channel_observed'] = $details['native_ssh_channel_observed'];
         }
 
         // Explicit request identity for registered REST API operations.

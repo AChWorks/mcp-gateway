@@ -121,7 +121,9 @@
         const relaySelector = form.querySelector('#connection_relay_id');
         const relayPassword = form.querySelector('[data-relay-owner-password]');
         const relayPasswordGroup = form.querySelector('[data-relay-owner-group]');
-        const relaySupported = Boolean(connector.value) && !managed && !manual;
+        const mcpTransport = form.querySelector('[data-generic-mcp-transport]');
+        const privateMcp = connector.value === 'generic_mcp' && mcpTransport?.value !== 'https';
+        const relaySupported = Boolean(connector.value) && !managed && !manual && !privateMcp;
         const relaySection = form.querySelector('[data-target-relay]');
         if (relaySection) relaySection.hidden = !relaySupported;
         if (relaySelector) {
@@ -146,10 +148,10 @@
             submit.disabled = managed && form.dataset.managedReady !== 'true';
         }
         if (preflightAction) {
-            preflightAction.hidden = managed;
-            preflightAction.disabled = managed;
+            preflightAction.hidden = managed || privateMcp;
+            preflightAction.disabled = managed || privateMcp;
         }
-        if (preflightHelp) preflightHelp.hidden = managed;
+        if (preflightHelp) preflightHelp.hidden = managed || privateMcp;
         form.action = managed ? form.dataset.managedAction : form.dataset.standardAction;
     };
     if (submit) {
@@ -168,6 +170,7 @@
         syncAuthentication();
     });
     connector.addEventListener('change', syncRoute);
+    form.querySelector('[data-generic-mcp-transport]')?.addEventListener('change', syncRoute);
     form.querySelector('#connection_relay_id')?.addEventListener('change', syncRoute);
     syncRoute();
     const syncAuthentication = () => {
@@ -220,32 +223,56 @@
     }
 
     function initGenericMcpAuthentication(root) {
-        root.querySelectorAll('[data-generic-mcp-auth]').forEach(select => {
-            if (!claim(select, 'GenericMcpAuthentication')) return;
-            const form = select.closest('form');
-            const tokenGroup = form.querySelector('[data-generic-mcp-token]');
+        root.querySelectorAll('[data-generic-mcp-fields]').forEach(panel => {
+            if (!claim(panel, 'GenericMcpAuthentication')) return;
+            const form = panel.closest('form');
+            const transport = panel.querySelector('[data-generic-mcp-transport]');
+            const select = panel.querySelector('[data-generic-mcp-auth]');
+            const tokenGroup = panel.querySelector('[data-generic-mcp-token]');
             const token = tokenGroup?.querySelector('[data-generic-mcp-token-input]');
+            const socketKind = panel.querySelector('[data-mcp-socket-kind]');
+            const unixGroup = panel.querySelector('[data-mcp-unix-socket]');
+            const socket = unixGroup?.querySelector('input');
             const passwordGroup = form.querySelector('[data-generic-mcp-enrollment-password]');
             const password = passwordGroup?.querySelector('input');
             const relay = form.querySelector('#connection_relay_id');
             const connector = form.querySelector('#connector_type');
             const sync = () => {
-                const bearer = select.value === 'bearer';
+                const mode = transport.value;
+                const active = !connector || connector.value === 'generic_mcp';
+                const http = mode === 'https' || mode === 'ssh_http';
+                panel.querySelectorAll('[data-mcp-modes]').forEach(group => {
+                    const visible = group.dataset.mcpModes.split(' ').includes(mode);
+                    group.hidden = !visible;
+                    group.querySelectorAll('input,select,textarea').forEach(field => {
+                        field.disabled = !active || !visible;
+                        field.required = active && visible && field.hasAttribute('data-mcp-required');
+                    });
+                });
+                if (unixGroup && socket) {
+                    const unix = mode === 'ssh_http' && socketKind.value === 'unix';
+                    unixGroup.hidden = !unix;
+                    socket.disabled = !active || !unix;
+                    socket.required = active && unix;
+                }
+                const bearer = http && select.value === 'bearer';
                 if (tokenGroup && token) {
                     tokenGroup.hidden = !bearer;
-                    token.disabled = !bearer;
-                    token.required = bearer && token.hasAttribute('data-required-for-bearer');
+                    token.disabled = !active || !bearer;
+                    token.required = active && bearer && token.hasAttribute('data-required-for-bearer');
                     if (!bearer) token.value = '';
                 }
                 if (passwordGroup && password) {
-                    const needed = (!connector || connector.value === 'generic_mcp') && (bearer || Boolean(relay?.value));
+                    const needed = active && (mode !== 'https' || bearer || Boolean(relay?.value));
                     passwordGroup.hidden = !needed;
                     password.disabled = !needed;
                     password.required = needed;
                     if (!needed) password.value = '';
                 }
             };
+            transport.addEventListener('change', sync);
             select.addEventListener('change', sync);
+            socketKind?.addEventListener('change', sync);
             relay?.addEventListener('change', sync);
             connector?.addEventListener('change', sync);
             sync();

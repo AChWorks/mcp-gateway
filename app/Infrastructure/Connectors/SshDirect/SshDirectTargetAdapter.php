@@ -285,7 +285,7 @@ final readonly class SshDirectTargetAdapter implements TargetBatchBindingContrib
         return $this->container->make(SshTargetReconfiguration::class)->revision($target);
     }
 
-    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null): TargetConnectorResult
+    public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult
     {
         $changed = $this->container->make(SshTargetReconfiguration::class)->update($target, $input, $authorize);
 
