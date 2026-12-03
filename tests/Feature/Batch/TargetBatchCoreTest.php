@@ -283,6 +283,63 @@ final class TargetBatchCoreTest extends TestCase
         }
     }
 
+    public function test_history_groups_counts_for_only_visible_page_without_loading_payloads(): void
+    {
+        $user = $this->owner();
+        $other = $this->owner();
+        $targets = $this->targets(2);
+        $origin = $this->web($user);
+        $core = app(TargetBatchCoordinator::class);
+        $ids = [];
+        for ($i = 0; $i < 24; $i++) {
+            $ids[] = $this->create($user, $origin, $targets);
+        }
+        $core->cancel($user, $origin, $ids[0]);
+        self::assertSame('completed', app(TargetBatchWorker::class)->workOnce()['status']);
+        $foreign = $this->create($other, $this->web($other), $targets);
+        $expected = [];
+        rsort($ids);
+        foreach ($ids as $id) {
+            $summary = $core->status($user, $origin, $id, view: 'summary');
+            unset($summary['view']);
+            $expected[] = $summary;
+        }
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $first = $core->list($user, $origin, null, 20);
+            $queries = DB::getQueryLog();
+            DB::flushQueryLog();
+            $last = $core->list($user, $origin, $first['next_cursor'], 20);
+            $lastQueries = DB::getQueryLog();
+            DB::flushQueryLog();
+            $empty = $core->list($user, [...$origin, 'client_identity_hash' => str_repeat('0', 64)]);
+            $emptyQueries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertSame(array_slice($expected, 0, 20), $first['batches']);
+        self::assertSame($ids[19], $first['next_cursor']);
+        self::assertSame(array_slice($expected, 20), $last['batches']);
+        self::assertNull($last['next_cursor']);
+        self::assertSame(['ok' => true, 'batches' => [], 'next_cursor' => null], $empty);
+        self::assertSame([$foreign], array_column($core->list($other, $this->web($other))['batches'], 'batch_id'));
+        self::assertCount(2, $queries);
+        self::assertCount(2, $lastQueries);
+        self::assertCount(1, $emptyQueries);
+        foreach ([...$queries, ...$lastQueries, ...$emptyQueries] as $query) {
+            self::assertStringNotContainsString('select *', strtolower($query['query']));
+            self::assertStringNotContainsString('arguments_ciphertext', $query['query']);
+            self::assertStringNotContainsString('result_ciphertext', $query['query']);
+        }
+        // The look-ahead row and foreign actor never enter the grouped query.
+        self::assertEqualsCanonicalizing(array_slice($ids, 0, 20), $queries[1]['bindings']);
+        self::assertEqualsCanonicalizing(array_slice($ids, 20), $lastQueries[1]['bindings']);
+        self::assertCount(1, $this->fake->effects);
+    }
+
     public static function settlementObservations(): array
     {
         return [

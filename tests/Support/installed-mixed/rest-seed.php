@@ -109,7 +109,8 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
                 'Offline REST catalog reported false coverage.');
             $check($events() === $before, 'Offline REST route contacted peer or fell back to Direct.');
 
-            return ['offline_no_dispatch_or_fallback' => true, 'route_errors' => $errors];
+            return ['offline_no_dispatch_or_fallback' => true, 'route_errors' => $errors,
+                'personal_oauth' => qualifyInstalledRestPersonal($root, $state, $owner, $client, $connect, $check, $channels, $mode)];
         }
         if ($mode === 'recovered') {
             $assertHealth($staticId, 'healthy');
@@ -117,7 +118,8 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             $check($channels() - $channelStart === 2 && count($events()) - count($before) === 2,
                 'Recovered REST route did not use the selected native SOCKS channel for each request.');
 
-            return ['recovered_cached_grant' => true, 'selected_relay_channels' => 2];
+            return ['recovered_cached_grant' => true, 'selected_relay_channels' => 2,
+                'personal_oauth' => qualifyInstalledRestPersonal($root, $state, $owner, $client, $connect, $check, $channels, $mode)];
         }
         if ($mode === 'restore') {
             $check($transport->change($static, $transport->revision($static), null)
@@ -129,7 +131,8 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             $assertHealth($staticId, 'healthy');
             $check($channels() === $channelStart, 'Explicit Direct unexpectedly used Relay.');
 
-            return ['explicit_direct' => true, 'old_service_profile_fenced' => true];
+            return ['explicit_direct' => true, 'old_service_profile_fenced' => true,
+                'personal_oauth' => qualifyInstalledRestPersonal($root, $state, $owner, $client, $connect, $check, $channels, $mode)];
         }
         if ($mode === 'relay') {
             $credential = GenericRestTargetConfig::credential($static)?->dispatchFingerprint();
@@ -269,11 +272,14 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
                 $operator->disconnect();
             }
         }
-        $personal = $mode === 'direct' ? qualifyInstalledRestPersonal($root, $state, $owner, $client, $connect, $check) : null;
         $wireRequests = count($events()) - count($before);
         $observedChannels = $channels() - $channelStart;
         $check($wireRequests > 0 && $observedChannels === ($mode === 'relay' ? $wireRequests : 0),
             'Actual REST peer requests did not match selected native route evidence.');
+
+        // The personal provider has a separate event ledger. Compare static
+        // and service request/channel counts before exercising that provider.
+        $personal = qualifyInstalledRestPersonal($root, $state, $owner, $client, $connect, $check, $channels, $mode);
 
         return ['route' => $mode, 'catalog_reference' => true, 'ordered_query_and_form' => true,
             'json_targeted_redaction' => true, 'swagger_default_csv' => true, 'media_type_reference_and_partial' => true,
@@ -287,25 +293,32 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
 }
 
 /** Reuse the independent personal OAuth provider and existing second actor. */
-function qualifyInstalledRestPersonal(string $root, array $state, User $owner, RestMcp $ownerClient, Closure $connect, Closure $check): array
+function qualifyInstalledRestPersonal(string $root, array $state, User $owner, RestMcp $ownerClient, Closure $connect, Closure $check, Closure $channels, string $mode): array
 {
     $id = 'mixed-rest-personal';
     $resource = 'https://11.22.33.48/personal/rest';
     $issuer = 'https://11.22.33.48/issuer/rest';
-    $target = app(GenericRestTargetAdapter::class)->register(['target_id' => $id, 'display_name' => 'Installed REST personal',
-        'rest_base_url' => $resource, 'rest_auth_mode' => 'user_oauth', 'rest_probe_path' => '/health'], $owner);
     $other = User::query()->findOrFail($state['personal_actor_id']);
-    DB::table('user_target_access')->insert(['user_id' => $other->id, 'target_record_id' => $target->id, 'allowed' => true]);
+    $transport = app(TargetTransportBinding::class);
+    if ($mode === 'direct') {
+        $target = app(GenericRestTargetAdapter::class)->register(['target_id' => $id, 'display_name' => 'Installed REST personal',
+            'rest_base_url' => $resource, 'rest_auth_mode' => 'user_oauth', 'rest_probe_path' => '/health'], $owner);
+        DB::table('user_target_access')->insert(['user_id' => $other->id, 'target_record_id' => $target->id, 'allowed' => true]);
+    } else {
+        $target = Target::query()->where('target_id', $id)->sole();
+    }
     $oauth = app(GenericRestOAuth::class);
     $guard = static fn (User $actor): Closure => app(RestOAuthAccess::class)->guard($actor, $target);
     $secret = installedRestSecret($root, 'personal-client');
     $registration = ['client_id' => 'fixture-rest-personal', 'secret' => $secret,
         'redirect' => DownstreamOAuthClientDocument::redirectUri(DownstreamOAuthClientDocument::callbackKey($target->id, $issuer))];
-    file_put_contents($root.'/peer/rest-registration.json', json_encode($registration, JSON_THROW_ON_ERROR), LOCK_EX);
-    chmod($root.'/peer/rest-registration.json', 0600);
-    $metadata = $oauth->discover($target, $guard($owner), $issuer);
-    $oauth->configure($target, $guard($owner), $oauth->revision($target), $issuer, $metadata, $registration['client_id'],
-        'client_secret_post', $secret, ['read'], $resource);
+    $configure = static function () use ($root, $target, $guard, $owner, $oauth, $issuer, $registration, $secret, $resource): void {
+        file_put_contents($root.'/peer/rest-registration.json', json_encode($registration, JSON_THROW_ON_ERROR), LOCK_EX);
+        chmod($root.'/peer/rest-registration.json', 0600);
+        $metadata = $oauth->discover($target, $guard($owner), $issuer);
+        $oauth->configure($target, $guard($owner), $oauth->revision($target), $issuer, $metadata, $registration['client_id'],
+            'client_secret_post', $secret, ['read'], $resource);
+    };
     $http = new RestHttp(['verify' => $root.'/secrets/tls.crt', 'proxy' => '', 'timeout' => 30, 'http_errors' => false, 'allow_redirects' => false]);
     $events = static function () use ($root): array {
         $path = $root.'/peer/personal-events';
@@ -329,6 +342,57 @@ function qualifyInstalledRestPersonal(string $root, array $state, User $owner, R
     };
     $otherClient = $connect($state['personal_actor_token']);
     try {
+        $checkpoint = $events();
+        $channelStart = $channels();
+        if ($mode === 'offline') {
+            $unlinked = $invoke($ownerClient);
+            $denied = $invoke($otherClient);
+            $check(($unlinked['error']['code'] ?? '') === 'oauth_link_required'
+                && ($denied['ok'] ?? true) === false && ($denied['error']['code'] ?? '') === 'network_failure'
+                && $events() === $checkpoint, 'Offline personal REST route dispatched or fell back.');
+
+            return ['linked_peer_offline_no_dispatch_or_fallback' => true, 'unlinked_actor_denied' => true];
+        }
+        if ($mode === 'recovered') {
+            $unlinked = $invoke($ownerClient);
+            $check(($unlinked['error']['code'] ?? '') === 'oauth_link_required' && $events() === $checkpoint,
+                'Recovered Relay inherited the disconnected personal grant.');
+            $check(($invoke($otherClient)['data']['account'] ?? '') === 'beta'
+                && count($events()) === count($checkpoint) + 1 && $channels() - $channelStart === 1,
+                'Recovered personal REST did not use the selected native Relay.');
+
+            return ['linked_actor_recovered' => true, 'unlinked_actor_denied' => true, 'selected_relay_channels' => 1];
+        }
+        if (in_array($mode, ['relay', 'restore'], true)) {
+            $check($transport->change($target, $transport->revision($target), $mode === 'relay' ? 'mixed-native-relay' : null),
+                'Personal REST route change failed.');
+            $target->refresh();
+            foreach ([$ownerClient, $otherClient] as $actorClient) {
+                $stale = $invoke($actorClient);
+                $check(($stale['error']['code'] ?? '') === 'oauth_provider_required' && $events() === $checkpoint,
+                    'Old personal REST provider profile survived route change.');
+            }
+        }
+        $configure();
+        $check(array_slice($events(), count($checkpoint)) === ['rest issuer_metadata']
+            && $channels() - $channelStart === ($mode === 'relay' ? 1 : 0),
+            'Personal REST provider discovery did not follow the selected route.');
+        $checkpoint = $events();
+        foreach ([$ownerClient, $otherClient] as $actorClient) {
+            $unlinked = $invoke($actorClient);
+            $check(($unlinked['error']['code'] ?? '') === 'oauth_link_required' && $events() === $checkpoint,
+                'Prior personal REST grant survived provider/route reconfiguration.');
+        }
+        if ($mode === 'restore') {
+            $check($channels() === $channelStart, 'Restored personal REST Direct used Relay.');
+
+            return ['explicit_direct' => true, 'old_profile_and_both_grants_fenced' => true];
+        }
+
+        // Count provider events separately from browser consent. The token
+        // event counts each actual HTTP exchange once, unlike grant subevents.
+        $before = $events();
+        $beforeChannels = $channels();
         $link($owner, 'alpha');
         $checkpoint = $events();
         $unlinked = $invoke($otherClient);
@@ -337,6 +401,33 @@ function qualifyInstalledRestPersonal(string $root, array $state, User $owner, R
         $link($other, 'beta');
         $check(($invoke($ownerClient)['data']['account'] ?? '') === 'alpha'
             && ($invoke($otherClient)['data']['account'] ?? '') === 'beta', 'Personal REST accounts were not isolated.');
+        // Change only the owned fixture's access state. These are real
+        // subsequent SDK calls using the already linked accounts.
+        $access = DB::table('user_target_access')->where('user_id', $other->id)->where('target_record_id', $target->id);
+        $checkpoint = $events();
+        $check($access->update(['allowed' => false]) === 1, 'Personal fixture access rule missing.');
+        try {
+            $denied = $invoke($otherClient);
+            $check(($denied['error']['code'] ?? '') === 'target_not_found' && $events() === $checkpoint,
+                'Revoked personal Target access dispatched with a retained grant.');
+            $check(($invoke($ownerClient)['data']['account'] ?? '') === 'alpha', 'Other actor lost access after scoped denial.');
+        } finally {
+            $access->update(['allowed' => true]);
+        }
+        $check(($invoke($otherClient)['data']['account'] ?? '') === 'beta', 'Restored Target access lost the retained personal grant.');
+        $target->forceFill(['operations_paused' => true])->save();
+        try {
+            $checkpoint = $events();
+            foreach ([$ownerClient, $otherClient] as $actorClient) {
+                $paused = $invoke($actorClient);
+                $check(($paused['error']['code'] ?? '') === 'target_paused' && $events() === $checkpoint,
+                    'Paused personal REST dispatched to the peer.');
+            }
+        } finally {
+            $target->forceFill(['operations_paused' => false])->save();
+        }
+        $check(($invoke($otherClient)['data']['account'] ?? '') === 'beta', 'Resuming personal REST lost a valid account.');
+
         $short = $root.'/peer/rest-short-alpha';
         touch($short);
         try {
@@ -357,8 +448,17 @@ function qualifyInstalledRestPersonal(string $root, array $state, User $owner, R
             && ($invoke($otherClient)['data']['account'] ?? '') === 'beta',
             'Personal REST disconnect affected another user or allowed dispatch.');
 
-        return ['real_pkce_code_exchange' => true, 'two_actor_isolation' => true, 'actual_expiry_refresh' => true,
-            'provider_revocation' => true, 'unlinked_no_dispatch' => true];
+        $wire = count(array_filter(array_slice($events(), count($before)),
+            static fn (string $line): bool => preg_match('~^rest (token|revoke|rest (alpha|beta)|invalid_token)$~D', $line) === 1));
+        $observed = $channels() - $beforeChannels;
+        $check($wire > 0 && $observed === ($mode === 'relay' ? $wire : 0),
+            'Personal REST peer wire events did not match selected route channels.');
+        $check($target->fresh()->transportKind() === $mode, 'Wrong persisted personal REST route.');
+
+        return ['route' => $mode, 'real_pkce_code_exchange' => true, 'two_actor_isolation' => true, 'actual_expiry_refresh' => true,
+            'provider_revocation' => true, 'unlinked_no_dispatch' => true, 'old_profile_fenced' => $mode === 'relay',
+            'target_access_deny_and_restore' => true, 'pause_and_resume' => true, 'provider_discovery_selected_route' => true,
+            'gateway_peer_https_requests' => $wire + 1, 'observed_peer_socks_channels' => $observed + ($mode === 'relay' ? 1 : 0)];
     } finally {
         $otherClient->disconnect();
     }
