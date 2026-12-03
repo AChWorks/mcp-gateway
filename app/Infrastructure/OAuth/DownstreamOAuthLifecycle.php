@@ -55,7 +55,8 @@ final readonly class DownstreamOAuthLifecycle
             }
             $saved = DownstreamOAuthStore::replaceFlow($binding->scope, hash('sha256', $pkce->state),
                 $this->vault->seal($binding->scope, [
-                    'binding_hash' => $binding->bindingHash, 'session' => hash('sha256', $session),
+                    'binding_hash' => $binding->bindingHash, 'route' => $binding->target->transportAuthorityFingerprint(),
+                    'session' => hash('sha256', $session),
                     'redirect_uri' => $binding->registration->redirectUri, 'verifier' => $pkce->verifier,
                     'scopes' => $scopes, 'prior_authority' => $existing?->authorityFingerprint(),
                 ]), now()->addSeconds($ttlSeconds));
@@ -65,6 +66,25 @@ final readonly class DownstreamOAuthLifecycle
         });
 
         return $url;
+    }
+
+    /** A stale browser handoff cannot send a superseded authorization request. */
+    public function assertHandoff(DownstreamOAuthBinding $binding, string $state, string $session): void
+    {
+        $binding->assertCurrent();
+        $flow = $binding->scope->flows()->where('state_hash', hash('sha256', $state))
+            ->whereNull('consumed_at')->where('expires_at', '>', now())->first();
+        if ($flow === null) {
+            self::fail('invalid_state', 'The authorization handoff expired or was superseded.');
+        }
+        $context = $this->vault->open($binding->scope, $flow->encrypted_context);
+        if (($context['binding_hash'] ?? null) !== $binding->bindingHash
+            || ($context['route'] ?? null) !== $binding->target->transportAuthorityFingerprint()
+            || ($context['session'] ?? null) !== hash('sha256', $session)
+            || ($context['redirect_uri'] ?? null) !== $binding->registration->redirectUri
+            || ! $this->samePriorAuthority($binding, $context)) {
+            self::fail('invalid_state', 'The authorization handoff expired or was superseded.');
+        }
     }
 
     public function complete(DownstreamOAuthBinding $binding, string $state, string $session, string $callbackUri,
@@ -78,6 +98,7 @@ final readonly class DownstreamOAuthLifecycle
             }
             $context = $this->vault->open($binding->scope, $flow->encrypted_context);
             if (($context['binding_hash'] ?? null) !== $binding->bindingHash
+            || ($context['route'] ?? null) !== $binding->target->transportAuthorityFingerprint()
                 || ($context['session'] ?? null) !== hash('sha256', $session)
                 || ($context['redirect_uri'] ?? null) !== $callbackUri
                 || $binding->registration->redirectUri !== $callbackUri
@@ -135,10 +156,11 @@ final readonly class DownstreamOAuthLifecycle
             $binding->scope->credentials($binding->purpose)->delete();
             $binding->scope->refreshIntents()->delete();
             DownstreamOAuthStore::createCredential($binding->scope, $binding->purpose,
-                $this->seal($binding, $tokens), [
-                    'client_id' => $binding->registration->clientId, 'resource_url' => $binding->resource,
-                    'binding_hash' => $binding->bindingHash, ...$tokens->expiryMetadata(),
-                ]);
+                $this->seal($binding, $tokens, requiredScopes: array_values(array_diff($context['scopes'] ?? [], $tokens->scopes ?? [])),
+                    requestedScopes: $context['scopes'] ?? []), [
+                        'client_id' => $binding->registration->clientId, 'resource_url' => $binding->resource,
+                        'binding_hash' => $binding->bindingHash, ...$tokens->expiryMetadata(),
+                    ]);
             $binding->scope->flows()->where('id', $flow->id)->delete();
         });
     }
@@ -163,7 +185,7 @@ final readonly class DownstreamOAuthLifecycle
         return new DownstreamOAuthGrant($credential, DownstreamOAuthTokens::fromMaterial($material['tokens']),
             (int) $metadata->generation, ($material['refresh_required'] ?? false) === true,
             ($material['reconnect_required'] ?? false) === true,
-            OAuthScopeSet::fromList($material['required_scopes'] ?? []));
+            OAuthScopeSet::fromList($material['required_scopes'] ?? []), OAuthScopeSet::fromList($material['requested_scopes'] ?? []));
     }
 
     /** Prepare one current grant; ordinary access never creates background refresh work. */
@@ -221,7 +243,7 @@ final readonly class DownstreamOAuthLifecycle
                     }
                     if (! $exception->preDispatch) {
                         $current->credential->forceFill(['encrypted_payload' => $this->seal($binding, $grant->tokens,
-                            reconnectRequired: true, requiredScopes: $grant->requiredScopes)])->save();
+                            reconnectRequired: true, requiredScopes: $grant->requiredScopes, requestedScopes: $grant->requestedScopes)])->save();
                     }
                     $binding->scope->refreshIntents()->where('id', $refresh->intentId)->delete();
                 });
@@ -232,11 +254,11 @@ final readonly class DownstreamOAuthLifecycle
         return DB::transaction(function () use ($binding, $refresh, $grant, $tokens): DownstreamOAuthGrant {
             $this->lock($binding);
             if (! DownstreamOAuthStore::settleRefresh($refresh, $grant->credential,
-                $this->seal($binding, $tokens, requiredScopes: $grant->requiredScopes), $tokens->expiryMetadata())) {
+                $this->seal($binding, $tokens, requiredScopes: $grant->requiredScopes, requestedScopes: $grant->requestedScopes), $tokens->expiryMetadata())) {
                 self::fail('oauth_grant_changed', 'The provider refreshed the token, but the local grant was superseded.', false);
             }
 
-            return new DownstreamOAuthGrant($grant->credential, $tokens, $grant->generation + 1, false, false, $grant->requiredScopes);
+            return new DownstreamOAuthGrant($grant->credential, $tokens, $grant->generation + 1, false, false, $grant->requiredScopes, $grant->requestedScopes);
         });
     }
 
@@ -272,7 +294,7 @@ final readonly class DownstreamOAuthLifecycle
             $binding->scope->credentials($binding->purpose)->whereKey($grant->credential->getKey())->update([
                 'encrypted_payload' => $this->seal($binding, $grant->tokens,
                     refreshRequired: $grant->refreshRequired || $challenge->error === 'invalid_token',
-                    reconnectRequired: $grant->reconnectRequired, requiredScopes: $required),
+                    reconnectRequired: $grant->reconnectRequired, requiredScopes: $required, requestedScopes: $grant->requestedScopes),
             ]);
         });
     }
@@ -407,13 +429,15 @@ final readonly class DownstreamOAuthLifecycle
             'oauth_unauthorized_client', 'oauth_unsupported_grant_type', 'oauth_invalid_scope'], true);
     }
 
-    /** @param list<string> $requiredScopes */
+    /** @param list<string> $requiredScopes
+     * @param  list<string>  $requestedScopes
+     */
     private function seal(DownstreamOAuthBinding $binding, DownstreamOAuthTokens $tokens, bool $refreshRequired = false,
-        bool $reconnectRequired = false, array $requiredScopes = []): string
+        bool $reconnectRequired = false, array $requiredScopes = [], array $requestedScopes = []): string
     {
         return $this->vault->seal($binding->scope, [
             'binding_hash' => $binding->bindingHash, 'tokens' => $tokens->material(),
-            'refresh_required' => $refreshRequired, 'reconnect_required' => $reconnectRequired, 'required_scopes' => $requiredScopes,
+            'refresh_required' => $refreshRequired, 'reconnect_required' => $reconnectRequired, 'required_scopes' => $requiredScopes, 'requested_scopes' => $requestedScopes,
         ]);
     }
 

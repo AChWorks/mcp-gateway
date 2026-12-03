@@ -106,9 +106,10 @@
                 @error('mcp_auth_mode') aria-invalid="true" @enderror
                 aria-describedby="{{ $mcpPrefix }}-auth-help{{ $errors->has('mcp_auth_mode') ? ' '.$mcpPrefix.'-auth-error' : '' }}">
                 <option value="bearer" @selected($mcpMode === 'bearer')>{{ __('Bearer token') }}</option>
+                <option value="user_oauth" data-mcp-public-oauth @selected($mcpMode === 'user_oauth')>{{ __('User OAuth') }}</option>
                 <option value="none" @selected($mcpMode === 'none')>{{ __('None') }}</option>
             </select>
-            <p class="field-help" id="{{ $mcpPrefix }}-auth-help">{{ __('Select None only if the registered service accepts requests without authentication. Gateway access and Target permissions still apply.') }}</p>
+            <p class="field-help" id="{{ $mcpPrefix }}-auth-help">{{ __('User OAuth uses each user’s account on public HTTPS Targets. Save the Target, discover and review its provider, then link accounts. None is for services that accept unauthenticated requests. Gateway permissions still apply.') }}</p>
             @error('mcp_auth_mode')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-auth-error">{{ $message }}</p>@enderror
         </div>
         <div class="field" data-generic-mcp-token>

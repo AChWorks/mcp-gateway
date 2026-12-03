@@ -673,6 +673,7 @@ p {
 
 .form-stack {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
     margin-top: 1.25rem;
 }
@@ -684,6 +685,7 @@ fieldset {
 .field {
     min-width: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.45rem;
 }
 

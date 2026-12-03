@@ -9,5 +9,6 @@ final readonly class TargetOAuthCallbackResult
     public function __construct(
         public Target $target,
         public string $statusMessage,
+        public string $returnRoute = 'admin.targets.show',
     ) {}
 }

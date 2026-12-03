@@ -255,6 +255,12 @@
                     socket.disabled = !active || !unix;
                     socket.required = active && unix;
                 }
+                const oauthOption = select.querySelector('[data-mcp-public-oauth]');
+                if (oauthOption) {
+                    oauthOption.disabled = mode !== 'https';
+                    oauthOption.hidden = mode !== 'https';
+                    if (oauthOption.disabled && select.value === 'user_oauth') select.value = 'none';
+                }
                 const bearer = http && select.value === 'bearer';
                 if (tokenGroup && token) {
                     tokenGroup.hidden = !bearer;

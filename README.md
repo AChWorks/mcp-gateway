@@ -63,8 +63,8 @@ For an inbound-blocked host, use the [Managed Reverse SSH guide](docs/REVERSE-SS
 ### Generic MCP
 
 1. In **Targets → Add Target → Generic MCP**, enter a stable Target ID, display name and select the transport.
-2. For **Public HTTPS**, enter the full endpoint, Bearer token or None, and Direct or Relay. For a **private SSH service**, select an existing authorized SSH Target and the configured subsystem, executable/arguments, or private HTTP endpoint. Private transport uses optional OpenSSH and inherits the parent's login, trust and route. See the connector contract for prerequisites and explicit service delegation.
-3. Save, then Test connection to verify live catalog discovery. Intentionally authorize non-Owner users for inspect and/or execute in the existing permission model. Use `mcp-tools-list`, `mcp-tool-detail` and `mcp-tool-call` without installing a separate Gateway connector for each downstream tool.
+2. For **Public HTTPS**, enter the full endpoint, Bearer token, User OAuth or None, and Direct or Relay. For a **private SSH service**, select an existing authorized SSH Target and the configured subsystem, executable/arguments, or private HTTP endpoint. Private transport uses optional OpenSSH and inherits the parent's login, trust and route. See the connector contract for prerequisites and explicit service delegation.
+3. Save, then Test connection to verify live catalog discovery. For User OAuth, discover and review the provider once, link your personal account, then Test my connection. Intentionally authorize non-Owner users for inspect and/or execute in the existing permission model. Use `mcp-tools-list`, `mcp-tool-detail` and `mcp-tool-call` without installing a separate Gateway connector for each downstream tool.
 
 See [Generic MCP connector](docs/GENERIC-MCP-CONNECTOR.md) for supported profiles and connection/credential semantics. Source availability does not establish installed-host or ChatGPT acceptance.
 

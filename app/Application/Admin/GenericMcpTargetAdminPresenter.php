@@ -3,13 +3,16 @@
 namespace App\Application\Admin;
 
 use App\Application\Access\AccessControl;
+use App\Application\Targets\GenericMcpOAuthAccess;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
 
 final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresenter
@@ -79,8 +82,25 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
             }
         }
 
+        $oauthStatus = null;
+        $providerStatus = null;
+        if ($config?->auth_mode === 'user_oauth') {
+            $profile = DownstreamOAuthProfile::forTarget($target);
+            $providerStatus = $profile !== null && $profile->matches($target, $config->binding_id)
+                ? ($profile->encrypted_profile['state'] ?? 'not_configured') : 'not_configured';
+        }
+        $actor = request()->user();
+        if ($actor instanceof User && $config !== null) {
+            $guard = app(GenericMcpOAuthAccess::class)->guard($actor, $target);
+            $oauth = app(GenericMcpOAuth::class);
+            if (($config->auth_mode === 'user_oauth' && $guard()) || $oauth->hasPersonalState($target, $actor)) {
+                $oauthStatus = $oauth->status($target, $actor, $guard);
+            }
+        }
+
         return ['genericMcpConfig' => $config,
             'genericMcpHasCredential' => GenericMcpTargetConfig::credential($target) !== null,
+            'oauthStatus' => $oauthStatus, 'oauthProviderStatus' => $providerStatus,
             'genericMcpParentLabel' => $parentLabel, 'genericMcpParentId' => $parentId,
             'genericMcpPrivateService' => $service, 'genericMcpBindingProblem' => $bindingProblem];
     }
@@ -92,6 +112,19 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
 
     public function recovery(Target $target, array $details): array
     {
+        if (($details['genericMcpConfig'] ?? null)?->auth_mode === 'user_oauth') {
+            $configured = ($details['oauthProviderStatus'] ?? null) === 'ready';
+
+            return [
+                'title' => $configured ? __('OAuth provider configured') : __('OAuth provider setup required'),
+                'description' => __('Provider configuration and personal account authorization are independent. A saved configuration is not a live account connection test.'),
+                'reachability' => $configured ? __('Provider metadata was reviewed. Test your own connection to verify current access.') : __('Discover and review the provider.'),
+                'authorization' => __('Each eligible user links their own account.'),
+                'operation' => __('Current Target permissions and Pause state still apply.'),
+                'history' => null, 'tone' => $configured ? 'neutral' : 'caution',
+                'canFinish' => false, 'canCancel' => false, 'needsExternalProof' => false,
+            ];
+        }
         $problem = $details['genericMcpBindingProblem'] ?? null;
         $connected = $target->getAttribute('connection_state') === TargetConnectionState::Connected && $problem === null;
 

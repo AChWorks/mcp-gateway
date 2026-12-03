@@ -17,7 +17,7 @@
             <option value="{{ $relay->relay_id }}" @selected($initialRelayId === $relay->relay_id)>{{ $relay->display_name }}</option>
         @endforeach
     </select>
-    <p id="{{ $selectId }}-help" class="field-help">{{ __('Use Direct unless this Target needs an enabled, host-verified intermediary. A fixed Reverse listener can be selected or cleared in its route controls.') }}</p>
+    <p id="{{ $selectId }}-help" class="field-help">{{ __('Use Direct unless this Target needs an enabled, host-verified intermediary.') }} @if($reverseSelected ?? false){{ __('A fixed Reverse listener can be selected or cleared in its route controls.') }}@endif</p>
     @if ($showBlocked)
         <p class="field-help" role="status">{{ __('Saved Relay :name cannot be used until enabled. Choose Direct or another enabled Relay without changing Target authorization.', ['name' => $blockedRelay->display_name]) }}</p>
     @endif

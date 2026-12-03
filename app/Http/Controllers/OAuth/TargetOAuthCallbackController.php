@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\OAuth;
 
+use App\Application\Targets\IssuerBoundTargetOAuthCallbackHandler;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetOAuthCallbackRouter;
 use App\Http\Controllers\Controller;
@@ -21,7 +22,26 @@ final class TargetOAuthCallbackController extends Controller
         $handler = null;
         $state = is_string($state) ? $state : '';
         try {
+            if ($request->route('issuerKey') !== null) {
+                $seen = [];
+                foreach (explode('&', (string) $request->server->get('QUERY_STRING', '')) as $part) {
+                    $name = urldecode(explode('=', $part, 2)[0]);
+                    if (preg_match('/^(state|code|iss|error)(?:$|\[)/D', $name, $matches) === 1) {
+                        if ($name !== $matches[1] || isset($seen[$name])) {
+                            throw new TargetConnectorFailure('Ambiguous OAuth callback parameters.', reason: 'invalid_state');
+                        }
+                        $seen[$name] = true;
+                    }
+                }
+                if (($code !== null && ! is_string($code)) || ($issuer !== null && ! is_string($issuer))
+                    || ($error !== null && ! is_string($error)) || ($code !== null && $error !== null)) {
+                    throw new TargetConnectorFailure('Invalid OAuth callback parameters.', reason: 'invalid_state');
+                }
+            }
             $handler = $callbacks->resolve($state);
+            if (($request->route('issuerKey') !== null) !== ($handler instanceof IssuerBoundTargetOAuthCallbackHandler)) {
+                throw new TargetConnectorFailure('The OAuth callback route does not match the registered provider.', reason: 'invalid_state');
+            }
             $result = $handler->completeOAuthCallback(
                 $state,
                 is_string($code) ? $code : null,
@@ -29,7 +49,7 @@ final class TargetOAuthCallbackController extends Controller
                 is_string($error) ? $error : null,
             );
 
-            return redirect()->route('admin.targets.show', ['target' => $result->target->target_id])
+            return redirect()->route($result->returnRoute, ['target' => $result->target->target_id])
                 ->with('status', $result->statusMessage);
         } catch (TargetConnectorFailure $exception) {
             // Public callback diagnostics retain the safe classification only,
