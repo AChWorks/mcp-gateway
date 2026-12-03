@@ -316,5 +316,21 @@ resumed_data="$(php "$tmp/snapshot.php" "$site")"
 [[ "$resumed_data" == "$before_data" ]] || { echo "Resumed installation identity mismatch." >&2; exit 1; }
 ( cd "$site" && php artisan gateway:check --no-interaction >/dev/null )
 echo "PASS: native $db_engine backup restored to an empty schema, exact row digest and native vaults verified, interrupted migrations resumed with identical schema and healthy runtime."
+# In addition to the released baseline, recover the populated candidate's
+# personal OAuth state with the original app key and native vault.
+php "$fixture" "$site" personal-seed "$tmp/personal-oauth.json"
+php "$fixture" "$site" personal-verify "$tmp/personal-oauth.json"
+candidate_digest="$(php "$fixture" "$site" digest "$tmp/populated.json")"
+( umask 077; db_native "$db_dump" --single-transaction --skip-lock-tables --no-tablespaces > "$tmp/candidate-personal.sql" )
+test -s "$tmp/candidate-personal.sql"
+( cd "$site" && php artisan db:wipe --force --no-interaction >/dev/null )
+db_native "$db_client" < "$tmp/candidate-personal.sql"
+[[ "$(php "$fixture" "$site" digest "$tmp/populated.json")" == "$candidate_digest" ]] || {
+  echo "Restored candidate database does not match populated personal OAuth snapshot." >&2; exit 1;
+}
+php "$fixture" "$site" personal-verify "$tmp/personal-oauth.json"
+( cd "$site" && php artisan gateway:check --no-interaction >/dev/null )
+echo "PASS: populated candidate personal OAuth native backup/restore, exact row digest and pending claim recovery."
+
 [[ -d "$site/storage/app/private/update-backups" ]] || { echo "Code backup not retained." >&2; exit 1; }
 printf 'PASS: verified released v%s -> v%s v3 browser updater stage+finish; persistent data, keys, grants, public host state, and health intact.\n' "$from" "$to"

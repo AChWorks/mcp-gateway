@@ -8,6 +8,7 @@ use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
 use App\Infrastructure\Connectors\SshDirect\SshManagedReverseEnrollment;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Support\CorrelationId;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder;
@@ -180,6 +181,13 @@ final readonly class TargetTransportBinding
         // Shared transport mutation only. Authentication and the outcome of
         // already dispatched protocol operations belong to the Target, not
         // to the path they happened to use.
+        // Availability-only transitions retain approved OAuth route identity.
+        // A material selection change irreversibly invalidates the profile
+        // until reviewed again, without deleting remote registration evidence.
+        if ($locked->getAttribute('relay_record_id') !== $relayId
+            || $locked->reverse_listener_port !== $port || $locked->reverse_tunnel_identity !== $identity) {
+            DownstreamOAuthProfile::invalidateConfiguredRoute($locked);
+        }
         DB::table('targets')->where('id', $locked->getKey())->update([
             'relay_record_id' => $relayId,
             'transport_revision' => $epoch,

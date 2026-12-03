@@ -382,7 +382,7 @@ final readonly class GenericMcpOAuth
         $scope = DownstreamOAuthGrantScope::forUser($target, $actor);
         $linked = $scope->credentials(self::PURPOSE)->exists();
         $pending = $scope->flows()->exists() || $scope->refreshIntents()->exists() || $scope->revocationIntents()->exists();
-        $status = ['linked' => $linked, 'has_local_state' => $linked || $pending, 'scopes' => []];
+        $status = ['linked' => $linked, 'has_local_state' => $linked || $pending, 'scopes' => [], 'scope_details_unknown' => false];
         if (! $authorize() || GenericMcpTargetConfig::forTarget($target)?->auth_mode !== 'user_oauth') {
             return ['state' => 'local_cleanup_only', ...$status];
         }
@@ -397,12 +397,12 @@ final readonly class GenericMcpOAuth
                 $scope->revocationIntents()->exists() => 'disconnect_pending',
                 $scope->refreshIntents()->exists() => 'refresh_pending',
                 $grant->reconnectRequired => 'reconnect_required',
-                $grant->requiredScopes !== [] => 'additional_scope',
+                $grant->requiredScopes !== [] || $grant->scopeDetailsUnknown => 'additional_scope',
                 $grant->refreshRequired || ! $grant->tokens->accessUsable(CarbonImmutable::now()) => $grant->tokens->refreshUsable(CarbonImmutable::now()) ? 'refresh_available' : 'reconnect_required',
                 default => 'connected',
             };
 
-            return ['state' => $state, ...$status, 'scopes' => $grant->requiredScopes];
+            return ['state' => $state, ...$status, 'scopes' => $grant->requiredScopes, 'scope_details_unknown' => $grant->scopeDetailsUnknown];
         } catch (\Exception) {
             return ['state' => 'provider_unavailable', ...$status];
         }

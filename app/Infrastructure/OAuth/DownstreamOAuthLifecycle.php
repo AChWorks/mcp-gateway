@@ -185,7 +185,7 @@ final readonly class DownstreamOAuthLifecycle
         return new DownstreamOAuthGrant($credential, DownstreamOAuthTokens::fromMaterial($material['tokens']),
             (int) $metadata->generation, ($material['refresh_required'] ?? false) === true,
             ($material['reconnect_required'] ?? false) === true,
-            OAuthScopeSet::fromList($material['required_scopes'] ?? []), OAuthScopeSet::fromList($material['requested_scopes'] ?? []));
+            OAuthScopeSet::fromList($material['required_scopes'] ?? []), OAuthScopeSet::fromList($material['requested_scopes'] ?? []), ($material['scope_details_unknown'] ?? false) === true);
     }
 
     /** Prepare one current grant; ordinary access never creates background refresh work. */
@@ -243,7 +243,7 @@ final readonly class DownstreamOAuthLifecycle
                     }
                     if (! $exception->preDispatch) {
                         $current->credential->forceFill(['encrypted_payload' => $this->seal($binding, $grant->tokens,
-                            reconnectRequired: true, requiredScopes: $grant->requiredScopes, requestedScopes: $grant->requestedScopes)])->save();
+                            reconnectRequired: true, requiredScopes: $grant->requiredScopes, requestedScopes: $grant->requestedScopes, scopeDetailsUnknown: $grant->scopeDetailsUnknown)])->save();
                     }
                     $binding->scope->refreshIntents()->where('id', $refresh->intentId)->delete();
                 });
@@ -254,11 +254,11 @@ final readonly class DownstreamOAuthLifecycle
         return DB::transaction(function () use ($binding, $refresh, $grant, $tokens): DownstreamOAuthGrant {
             $this->lock($binding);
             if (! DownstreamOAuthStore::settleRefresh($refresh, $grant->credential,
-                $this->seal($binding, $tokens, requiredScopes: $grant->requiredScopes, requestedScopes: $grant->requestedScopes), $tokens->expiryMetadata())) {
+                $this->seal($binding, $tokens, requiredScopes: $grant->requiredScopes, requestedScopes: $grant->requestedScopes, scopeDetailsUnknown: $grant->scopeDetailsUnknown), $tokens->expiryMetadata())) {
                 self::fail('oauth_grant_changed', 'The provider refreshed the token, but the local grant was superseded.', false);
             }
 
-            return new DownstreamOAuthGrant($grant->credential, $tokens, $grant->generation + 1, false, false, $grant->requiredScopes, $grant->requestedScopes);
+            return new DownstreamOAuthGrant($grant->credential, $tokens, $grant->generation + 1, false, false, $grant->requiredScopes, $grant->requestedScopes, $grant->scopeDetailsUnknown);
         });
     }
 
@@ -294,7 +294,8 @@ final readonly class DownstreamOAuthLifecycle
             $binding->scope->credentials($binding->purpose)->whereKey($grant->credential->getKey())->update([
                 'encrypted_payload' => $this->seal($binding, $grant->tokens,
                     refreshRequired: $grant->refreshRequired || $challenge->error === 'invalid_token',
-                    reconnectRequired: $grant->reconnectRequired, requiredScopes: $required, requestedScopes: $grant->requestedScopes),
+                    reconnectRequired: $grant->reconnectRequired, requiredScopes: $required, requestedScopes: $grant->requestedScopes,
+                    scopeDetailsUnknown: $grant->scopeDetailsUnknown || ($challenge->error === 'insufficient_scope' && ($challenge->scopes ?? []) === [])),
             ]);
         });
     }
@@ -433,11 +434,11 @@ final readonly class DownstreamOAuthLifecycle
      * @param  list<string>  $requestedScopes
      */
     private function seal(DownstreamOAuthBinding $binding, DownstreamOAuthTokens $tokens, bool $refreshRequired = false,
-        bool $reconnectRequired = false, array $requiredScopes = [], array $requestedScopes = []): string
+        bool $reconnectRequired = false, array $requiredScopes = [], array $requestedScopes = [], bool $scopeDetailsUnknown = false): string
     {
         return $this->vault->seal($binding->scope, [
             'binding_hash' => $binding->bindingHash, 'tokens' => $tokens->material(),
-            'refresh_required' => $refreshRequired, 'reconnect_required' => $reconnectRequired, 'required_scopes' => $requiredScopes, 'requested_scopes' => $requestedScopes,
+            'refresh_required' => $refreshRequired, 'reconnect_required' => $reconnectRequired, 'required_scopes' => $requiredScopes, 'requested_scopes' => $requestedScopes, 'scope_details_unknown' => $scopeDetailsUnknown,
         ]);
     }
 

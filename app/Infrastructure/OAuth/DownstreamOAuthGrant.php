@@ -18,5 +18,6 @@ final readonly class DownstreamOAuthGrant
         public bool $reconnectRequired,
         public array $requiredScopes,
         public array $requestedScopes = [],
+        public bool $scopeDetailsUnknown = false,
     ) {}
 }

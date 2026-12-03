@@ -7,6 +7,8 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetVault;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
 use App\Infrastructure\Connectors\SshDirect\SshManagedReverseGateway;
@@ -14,6 +16,19 @@ use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
+use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\OutboundTargetPolicy;
+use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
+use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
+use App\Infrastructure\OAuth\DownstreamOAuthProvider;
+use App\Infrastructure\OAuth\DownstreamOAuthRegistration;
+use App\Infrastructure\OAuth\DownstreamOAuthStore;
+use App\Infrastructure\OAuth\DownstreamOAuthTokens;
+use App\Infrastructure\OAuth\DownstreamOAuthVault;
+use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Carbon;
@@ -25,7 +40,7 @@ use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 
 $mode = $argv[2] ?? '';
-if (! in_array($mode, ['seed', 'verify', 'digest', 'manifest', 'schema', 'observations', 'restart', 'restart-unmatched', 'interrupt'], true)
+if (! in_array($mode, ['seed', 'verify', 'digest', 'manifest', 'schema', 'observations', 'restart', 'restart-unmatched', 'interrupt', 'personal-seed', 'personal-verify'], true)
     || $argc !== ($mode === 'interrupt' ? 6 : 4)) {
     throw new RuntimeException('Invalid populated migration fixture invocation.');
 }
@@ -237,6 +252,126 @@ function fixtureAssertOwnedDatabase(string $snapshot): void
             'Interrupted migration fixture must own the exact populated test database.');
     }
     requireFixture(count($data['targets']) > 0, 'Missing populated fixture identity.');
+}
+
+// Candidate-only recovery evidence: real native encrypted profile/grant
+// storage and durable pending claims. No provider call or fabricated remote
+// effect; the fixture verifies the exact local state restored from a dump.
+if ($mode === 'personal-seed' || $mode === 'personal-verify') {
+    requireFixture(Schema::hasTable('downstream_oauth_profiles'), 'Candidate OAuth schema is missing.');
+    $purpose = GenericMcpOAuth::PURPOSE;
+    $vault = app(DownstreamOAuthVault::class);
+    if ($mode === 'personal-seed') {
+        $target = fixtureTarget('qa-pop-personal-oauth', 'generic_mcp', 'disconnected');
+        $resource = 'https://peer.example.test/mcp';
+        $issuer = 'https://provider.example.test/tenant';
+        $config = GenericMcpTargetConfig::query()->create([
+            'target_record_id' => $target->id, 'endpoint_url' => $resource, 'auth_mode' => 'user_oauth', 'binding_id' => fixtureId(),
+        ]);
+        $provider = DownstreamOAuthProvider::fromMetadata($issuer, [
+            'issuer' => $issuer, 'authorization_endpoint' => $issuer.'/authorize?tenant=fixture',
+            'token_endpoint' => $issuer.'/token?tenant=fixture', 'revocation_endpoint' => $issuer.'/revoke',
+            'response_types_supported' => ['code'], 'code_challenge_methods_supported' => ['S256'],
+            'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'token_endpoint_auth_methods_supported' => ['client_secret_basic'],
+        ], app(OutboundTargetPolicy::class));
+        $key = DownstreamOAuthClientDocument::callbackKey($target->id, $issuer);
+        $registration = DownstreamOAuthRegistration::preRegistered($provider, 'fixture-client',
+            DownstreamOAuthClientDocument::redirectUri($key), 'client_secret_basic', bin2hex(random_bytes(24)));
+        $bindingHash = hash('sha256', fixtureId());
+        $profile = DownstreamOAuthProfile::query()->create([
+            'target_record_id' => $target->id, 'revision' => hash('sha256', fixtureId()), 'callback_key' => $key,
+            'binding_id' => $config->binding_id, 'route_hash' => DownstreamOAuthProfile::routeIdentity($target),
+            'encrypted_profile' => [
+                'provider' => $provider->material(), 'resource' => $resource, 'scopes' => ['read'],
+                'registration' => $registration->material(), 'state' => 'ready', 'grant_binding' => $bindingHash,
+                'mode' => 'pre_registered', 'method' => 'client_secret_basic', 'dcr_history' => [], 'dcr_key' => null,
+            ],
+        ]);
+        $evidence = ['target' => $target->id, 'profile_sha256' => hash('sha256', json_encode($profile->encrypted_profile, JSON_THROW_ON_ERROR)), 'users' => []];
+        foreach (['refresh', 'revocation'] as $pending) {
+            $actor = User::query()->create([
+                'name' => 'Recovery fixture '.$pending, 'email' => 'qa-personal-'.$pending.'@example.test',
+                'password' => bin2hex(random_bytes(24)), 'role' => 'operator',
+                'target_scope_mode' => 'all', 'access_enabled' => true, 'ai_access_enabled' => true,
+            ]);
+            $scope = DownstreamOAuthGrantScope::forUser($target, $actor);
+            $tokens = DownstreamOAuthTokens::fromResponse([
+                'token_type' => 'Bearer', 'access_token' => bin2hex(random_bytes(24)),
+                'refresh_token' => bin2hex(random_bytes(24)), 'expires_in' => 3600, 'scope' => 'read',
+            ], CarbonImmutable::now(), ['read']);
+            $material = ['binding_hash' => $bindingHash, 'tokens' => $tokens->material(),
+                'refresh_required' => false, 'reconnect_required' => false, 'required_scopes' => ['write'],
+                'requested_scopes' => ['read'], 'scope_details_unknown' => true];
+            $receipt = DB::transaction(static function () use ($target, $scope, $purpose, $vault, $material, $tokens, $registration, $resource, $bindingHash, $pending): array {
+                Target::query()->whereKey($target->id)->lockForUpdate()->firstOrFail();
+                $credential = DownstreamOAuthStore::createCredential($scope, $purpose, $vault->seal($scope, $material), [
+                    'client_id' => $registration->clientId, 'resource_url' => $resource,
+                    'binding_hash' => $bindingHash, ...$tokens->expiryMetadata(),
+                ]);
+                $flowDigest = null;
+                if ($pending === 'refresh') {
+                    $context = ['binding_hash' => $bindingHash, 'route' => $target->transportAuthorityFingerprint(),
+                        'session' => hash('sha256', 'fixture-session'), 'redirect_uri' => $registration->redirectUri,
+                        'verifier' => bin2hex(random_bytes(32)), 'scopes' => ['read', 'write'],
+                        'prior_authority' => $credential->authorityFingerprint()];
+                    requireFixture(DownstreamOAuthStore::replaceFlow($scope, hash('sha256', random_bytes(32)),
+                        $vault->seal($scope, $context), now()->addHour()), 'Cannot seed personal callback state.');
+                    requireFixture(DownstreamOAuthStore::claimFlow($scope, $scope->flows()->sole()), 'Cannot seed consumed callback claim.');
+                    $flowDigest = hash('sha256', json_encode($vault->open($scope, $scope->flows()->sole()->encrypted_context), JSON_THROW_ON_ERROR));
+                    $intent = DownstreamOAuthStore::beginRefresh($scope, $credential, 1, 5);
+                } else {
+                    $intent = DownstreamOAuthStore::beginRevocation($scope, $credential, 1, 2);
+                }
+
+                return ['credential' => $credential->id, 'intent' => $intent, 'flow_sha256' => $flowDigest,
+                    'grant_sha256' => hash('sha256', json_encode($vault->open($scope, $credential->encrypted_payload), JSON_THROW_ON_ERROR))];
+            });
+            $evidence['users'][$pending] = ['id' => $actor->id, ...$receipt];
+        }
+        requireFixture(file_put_contents($argv[3], json_encode($evidence, JSON_THROW_ON_ERROR), LOCK_EX) !== false, 'Cannot save recovery fixture evidence.');
+        requireFixture(chmod($argv[3], 0600), 'Cannot protect recovery fixture evidence.');
+        echo 'Seeded two native personal grants, approved provider, consumed callback and pending refresh/revocation claims.
+';
+        exit(0);
+    }
+    $evidence = json_decode(file_get_contents($argv[3]), true, 512, JSON_THROW_ON_ERROR);
+    $target = Target::query()->findOrFail($evidence['target']);
+    requireFixture($target->target_id === 'qa-pop-personal-oauth', 'Unexpected recovery fixture Target.');
+    $profile = DownstreamOAuthProfile::forTarget($target);
+    requireFixture($profile !== null && hash_equals($evidence['profile_sha256'], hash('sha256', json_encode($profile->encrypted_profile, JSON_THROW_ON_ERROR))),
+        'Restored provider profile or registration material changed.');
+    $oauth = app(GenericMcpOAuth::class);
+    $lifecycle = app(DownstreamOAuthLifecycle::class);
+    foreach ($evidence['users'] as $pending => $receipt) {
+        $actor = User::query()->findOrFail($receipt['id']);
+        $binding = $oauth->binding($target, $actor, static fn (): bool => true);
+        $grant = $lifecycle->current($binding);
+        requireFixture($grant !== null && $grant->credential->id === $receipt['credential'] && $grant->generation === 1,
+            'Restored personal grant identity changed.');
+        requireFixture($grant->scopeDetailsUnknown && $grant->requiredScopes === ['write'] && $grant->requestedScopes === ['read'],
+            'Restored personal authorization recovery state changed.');
+        requireFixture(hash_equals($receipt['grant_sha256'], hash('sha256', json_encode($vault->open($binding->scope, $grant->credential->encrypted_payload), JSON_THROW_ON_ERROR))),
+            'Restored personal grant cannot be opened by the native vault.');
+        if ($pending === 'refresh') {
+            $flow = $binding->scope->flows()->sole();
+            requireFixture($flow->consumed_at !== null && hash_equals($receipt['flow_sha256'], hash('sha256', json_encode($vault->open($binding->scope, $flow->encrypted_context), JSON_THROW_ON_ERROR)))
+                && $binding->scope->refreshIntents()->sole()->id === $receipt['intent'], 'Restored callback or refresh claim changed.');
+        } else {
+            requireFixture($binding->scope->revocationIntents()->sole()->id === $receipt['intent'], 'Restored revocation claim changed.');
+        }
+        requireFixture($oauth->status($target, $actor, static fn (): bool => true)['state'] === ($pending === 'refresh' ? 'refresh_pending' : 'disconnect_pending'),
+            'Restored pending state is not recognized.');
+        try {
+            $lifecycle->ready($binding);
+            throw new RuntimeException('Restored uncertain OAuth operation was treated as dispatchable.');
+        } catch (OutboundRequestException $exception) {
+            requireFixture($exception->reason === ($pending === 'refresh' ? 'oauth_refresh_pending' : 'oauth_disconnect_pending'), 'Restored claim did not fence dispatch.');
+        }
+    }
+    echo 'PASS: native personal OAuth profiles, both grants and pending recovery claims verified without remote replay.
+';
+    exit(0);
 }
 
 if ($mode === 'manifest') {

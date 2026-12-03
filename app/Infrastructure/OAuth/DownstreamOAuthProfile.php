@@ -49,6 +49,17 @@ final class DownstreamOAuthProfile extends Model
             $target->reverse_listener_port, $target->reverse_tunnel_identity], JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * Called under the Target lock in the configured-route transaction.
+     * An empty route hash is explicitly unapproved, even if the operator
+     * later returns to the original route. Preserve registration recovery
+     * evidence and existing encrypted personal grants for local cleanup.
+     */
+    public static function invalidateConfiguredRoute(Target $target): void
+    {
+        self::query()->whereKey($target->getKey())->update(['route_hash' => '']);
+    }
+
     public function matches(Target $target, string $bindingId): bool
     {
         return $this->target_record_id === (string) $target->getKey()

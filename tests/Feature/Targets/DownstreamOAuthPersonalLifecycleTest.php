@@ -216,6 +216,34 @@ final class DownstreamOAuthPersonalLifecycleTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_scope_details_unknown_survives_refresh_without_preventing_valid_operations(): void
+    {
+        $binding = $this->binding($this->target(), $this->user(), false);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $params = $this->start($binding, 'fixture');
+        Http::fake(function (Request $request) {
+            return $request['grant_type'] === 'refresh_token'
+                ? Http::response(['token_type' => 'Bearer', 'access_token' => 'access-new', 'expires_in' => 3600])
+                : Http::response(['token_type' => 'Bearer', 'access_token' => 'access-old', 'refresh_token' => 'refresh-old', 'expires_in' => 3600, 'scope' => 'read']);
+        });
+        $lifecycle->complete($binding, $params['state'], 'fixture', self::CALLBACK, 'code', self::ISSUER, null);
+        $unknown = OAuthBearerChallenge::fromResponse(new SafeHttpResponse(403, ['WWW-Authenticate' => ['Bearer error="insufficient_scope"']], ''));
+        $invalid = OAuthBearerChallenge::fromResponse(new SafeHttpResponse(401, ['WWW-Authenticate' => ['Bearer error="invalid_token"']], ''));
+        self::assertNotNull($unknown);
+        self::assertNotNull($invalid);
+        $lifecycle->observeChallenge($binding, $lifecycle->ready($binding), $unknown);
+        $grant = $lifecycle->ready($binding);
+        self::assertTrue($grant->scopeDetailsUnknown);
+        self::assertSame('access-old', $grant->tokens->accessToken());
+        $lifecycle->observeChallenge($binding, $grant, $invalid);
+        $refreshed = $lifecycle->ready($binding);
+        self::assertSame('access-new', $refreshed->tokens->accessToken());
+        self::assertTrue($refreshed->scopeDetailsUnknown);
+        self::assertTrue($lifecycle->current($binding)->scopeDetailsUnknown);
+        self::assertSame(['read'], $refreshed->tokens->scopes);
+        Http::assertSentCount(2);
+    }
+
     public function test_uncertain_refresh_is_not_automatically_replayed_and_other_user_stays_linked(): void
     {
         $target = $this->target();

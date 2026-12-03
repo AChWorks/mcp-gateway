@@ -10,11 +10,14 @@
     @if($oauthStatus['scopes'] !== [])
         <p class="field-help">{{ __('Additional requested permissions: :scopes', ['scopes' => implode(' ', $oauthStatus['scopes'])]) }}</p>
     @endif
+    @if($oauthStatus['scope_details_unknown'] ?? false)
+        <p class="field-help">{{ __('The provider rejected an operation but did not specify all required permissions. Check your permissions at the provider and reconnect. Other authorized operations may still work.') }}</p>
+    @endif
     @if(!in_array($oauthStatus['state'], ['provider_unavailable', 'local_cleanup_only'], true))
         <div class="filter-actions">
             <form method="post" action="{{ route('admin.targets.oauth-account.link', ['target' => $target->target_id]) }}">
                 @csrf
-                <button type="submit" class="button {{ $oauthStatus['state'] === 'connected' ? 'button-secondary' : 'button-primary' }}">{{ $oauthStatus['linked'] ? ($oauthStatus['state'] === 'additional_scope' ? __('Grant additional permission') : __('Reconnect')) : __('Link account') }}</button>
+                <button type="submit" class="button {{ $oauthStatus['state'] === 'connected' ? 'button-secondary' : 'button-primary' }}">{{ $oauthStatus['linked'] ? ($oauthStatus['state'] === 'additional_scope' && !($oauthStatus['scope_details_unknown'] ?? false) ? __('Grant additional permission') : __('Reconnect')) : __('Link account') }}</button>
             </form>
             @if($oauthStatus['linked'])
                 <form method="post" action="{{ route('admin.targets.oauth-account.test', ['target' => $target->target_id]) }}">

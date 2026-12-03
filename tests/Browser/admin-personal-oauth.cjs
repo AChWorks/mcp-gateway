@@ -33,6 +33,9 @@ const pass=x=>console.log('PASS: '+x);
       await pp.waitForURL(url=>url.pathname===new URL(target).pathname);
       await pp.getByRole('link',{name:'Discover provider',exact:true}).click();
       await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
+      await pp.getByRole('heading',{name:'Select authorization server'}).waitFor();
+      await pp.locator('#oauth-issuer').selectOption('https://provider.browser.test/personal');
+      await pp.getByRole('button',{name:'Review provider',exact:true}).click();
       await pp.getByRole('heading',{name:'Review discovered provider'}).waitFor();
       // Native navigation can expose headings before the linked stylesheet
       // has loaded. Require the actual production CSS, not an unstyled DOM.
@@ -59,10 +62,35 @@ const pass=x=>console.log('PASS: '+x);
       assert.ok(!(await pp.content()).includes('browser-personal-access'));
       await pp.getByRole('button',{name:'Test my connection'}).click();
       await pp.getByText('Your account connection was verified using the live catalog. No tool was executed.').first().waitFor();
+      // Rediscovery must keep the existing issuer, but allow intentional review of another.
+      await pp.goto(target+'/oauth-provider');
+      await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
+      await pp.getByRole('heading',{name:'Review discovered provider'}).waitFor();
+      assert.equal(await pp.locator('#oauth-issuer').inputValue(),'https://provider.browser.test/personal');
+      await pp.locator('#oauth-issuer').selectOption('https://provider.browser.test/alternative');
+      await pp.getByRole('button',{name:'Review provider',exact:true}).click();
+      await pp.waitForFunction(()=>document.querySelector('#oauth-issuer')?.value==='https://provider.browser.test/alternative' &&
+        document.querySelector('[aria-labelledby=provider-review-title]')?.innerText.includes('https://provider.browser.test/alternative/authorize'));
+      // Do not save. Returning to the account leaves the original grant untouched.
+      await pp.goto(target+'/oauth-account');
+      await pp.getByText('Connected',{exact:true}).waitFor();
       await pp.getByText('Disconnect',{exact:true}).first().click();
       await pp.getByLabel('Disconnect my personal account').check();
       await pp.getByRole('button',{name:'Disconnect',exact:true}).click();
       await pp.getByText('Not linked',{exact:true}).waitFor();
+      await pp.goto(target+'/oauth-provider');
+      await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
+      await pp.getByRole('heading',{name:'Review discovered provider'}).waitFor();
+      await pp.locator('#oauth-issuer').selectOption('https://provider.browser.test/alternative');
+      await pp.getByRole('button',{name:'Review provider',exact:true}).click();
+      await pp.waitForFunction(()=>document.querySelector('[aria-labelledby=provider-review-title]')?.innerText.includes('https://provider.browser.test/alternative/authorize'));
+      await pp.locator('#oauth-provider-password').fill('isolated-browser-password');
+      if(await pp.locator('[data-admin-owner-approval-input]').count()) await pp.locator('[data-admin-owner-approval-input]').check();
+      await pp.getByRole('button',{name:'Save provider configuration'}).click();
+      await pp.waitForURL(url=>url.pathname===new URL(target).pathname);
+      await pp.goto(target+'/oauth-provider');
+      assert.ok((await pp.locator('[aria-labelledby=provider-title]').innerText()).includes('https://provider.browser.test/alternative'));
+
       assert.deepEqual(errors,[]);
       await personal.close();
       pass('personal OAuth '+variant+': native register/review/link/catalog/disconnect, mobile/tablet/desktop and light/dark');

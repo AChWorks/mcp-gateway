@@ -32,7 +32,7 @@
         <p class="field-help">{{ __('Target operations are paused. Provider setup remains available; catalog and tool calls remain paused.') }}</p>
     @endif
 </section>
-@if($candidate !== null && !isset($candidate['provider']))
+@if($candidate !== null && (!isset($candidate['provider']) || count($candidate['issuers']) > 1))
     <section class="panel panel-wide" aria-labelledby="issuer-selection-title">
         <h2 id="issuer-selection-title">{{ __('Select authorization server') }}</h2>
         <p class="field-help">{{ __('Choose the advertised authorization server you intend to trust.') }}</p>
@@ -42,14 +42,15 @@
                 <label for="oauth-issuer">{{ __('Authorization server') }}</label>
                 <select id="oauth-issuer" name="issuer" required>
                     @foreach($candidate['issuers'] as $issuer)
-                        <option value="{{ $issuer }}">{{ $issuer }}</option>
+                        <option value="{{ $issuer }}" @selected(($candidate['issuer'] ?? $profileSummary['issuer']) === $issuer)>{{ $issuer }}</option>
                     @endforeach
                 </select>
             </div>
             <button class="button button-primary" type="submit">{{ __('Review provider') }}</button>
         </form>
     </section>
-@elseif(isset($candidate['provider']))
+@endif
+@if(isset($candidate['provider']))
     @php
         $provider = $candidate['provider'];
         $methods = array_values(array_intersect(['none', 'private_key_jwt', 'client_secret_basic', 'client_secret_post'], $provider['token_endpoint_auth_methods_supported']));
@@ -125,7 +126,7 @@
             <button class="button button-primary" type="submit">{{ __('Save provider configuration') }}</button>
         </form>
     </section>
-@elseif($review !== null)
+@elseif($review !== null && $candidate === null)
     <section class="panel panel-wide"><p role="status">{{ __('The provider review expired or is unavailable. Discover the provider again.') }}</p></section>
 @endif
 @endsection

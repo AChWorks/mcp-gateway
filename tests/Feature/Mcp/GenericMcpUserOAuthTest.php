@@ -4,15 +4,20 @@ namespace Tests\Feature\Mcp;
 
 use App\Application\Access\VerifiedExecutionContext;
 use App\Application\Targets\GenericMcpOperations;
+use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
 use App\Infrastructure\OAuth\DownstreamOAuthProfile;
+use App\Infrastructure\OAuth\OAuthBearerChallenge;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
@@ -278,6 +283,227 @@ final class GenericMcpUserOAuthTest extends TestCase
         self::assertSame($binding->bindingHash, $current->bindingHash);
         $current->assertCurrent();
         self::assertTrue(DownstreamOAuthProfile::forTarget($fresh)->matches($fresh, GenericMcpTargetConfig::forTarget($fresh)->binding_id));
+    }
+
+    public function test_material_route_round_trips_never_resurrect_either_users_grant(): void
+    {
+        $target = $this->target();
+        $users = [$this->user('route-owner'), $this->user('route-other', 'operator')];
+        $oauth = app(GenericMcpOAuth::class);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $routes = app(TargetTransportBinding::class);
+        $guard = static fn (): bool => true;
+        foreach (['a', 'b'] as $name) {
+            $relay = ConnectionRelay::query()->create([
+                'relay_id' => 'fixture-'.$name, 'display_name' => 'Fixture '.$name,
+                'control_host' => '1.1.1.1', 'control_port' => 22, 'control_user' => 'fixture',
+                'control_host_key' => 'ssh-ed25519 '.base64_encode(pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat($name, 32)),
+                'local_socks_port' => $name === 'a' ? 46081 : 46082,
+            ]);
+            DB::table('connection_relays')->where('id', $relay->id)->update(['enabled' => true]);
+        }
+        $change = static function (?string $next) use ($target, $routes): void {
+            $target->refresh();
+            self::assertTrue($routes->change($target, $routes->revision($target), $next));
+            $target->refresh();
+        };
+        $approve = static function () use ($target, $oauth, $guard): void {
+            $oauth->approve($target, $guard, $oauth->discover($target, $guard), 'pre_registered', 'none', 'fixture-client', null, 'endpoint');
+            $target->refresh();
+        };
+        $duringRefresh = null;
+        Http::fake(function (Request $request) use (&$duringRefresh) {
+            if (str_contains($request->url(), '/token?')) {
+                if ($request['grant_type'] === 'refresh_token') {
+                    self::assertNotNull($duringRefresh);
+                    $duringRefresh();
+
+                    return Http::response(['token_type' => 'Bearer', 'access_token' => 'stale-rotated', 'expires_in' => 3600]);
+                }
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'fixture-'.$request['code'], 'refresh_token' => 'fixture-refresh-'.$request['code'], 'expires_in' => 3600]);
+            }
+
+            return $this->providerResponse($request) ?? Http::response([], 401);
+        });
+        foreach ([[null, 'fixture-a'], ['fixture-a', 'fixture-b']] as [$start, $alternate]) {
+            if ($start !== null) {
+                $change($start);
+            }
+            $approve();
+            $bindings = [];
+            $pending = [];
+            foreach ($users as $i => $user) {
+                parse_str((string) parse_url($oauth->link($target, $user, $guard, 'session-'.$i), PHP_URL_QUERY), $params);
+                $binding = $oauth->binding($target, $user, $guard);
+                $lifecycle->complete($binding, $params['state'], 'session-'.$i, $binding->registration->redirectUri, 'code-'.$i, null, null);
+                self::assertSame('fixture-code-'.$i, $lifecycle->ready($binding)->tokens->accessToken());
+                $bindings[] = $oauth->binding($target->fresh(), $user, $guard);
+                parse_str((string) parse_url($oauth->link($target, $user, $guard, 'session-'.$i), PHP_URL_QUERY), $pending[$i]);
+            }
+            $oldProfile = DownstreamOAuthProfile::forTarget($target);
+            if ($start !== null) {
+                foreach ([false, true] as $enabled) {
+                    DB::transaction(function () use ($target, $routes, $enabled): void {
+                        $locked = Target::query()->whereKey($target->id)->lockForUpdate()->firstOrFail();
+                        DB::table('connection_relays')->where('id', $locked->relay_record_id)->update(['enabled' => $enabled]);
+                        $routes->changeBoundTargetAvailability($locked, $enabled);
+                    });
+                    $target->refresh();
+                }
+                foreach ($users as $i => $user) {
+                    $freshBinding = $oauth->binding($target, $user, $guard);
+                    self::assertSame($bindings[$i]->bindingHash, $freshBinding->bindingHash);
+                    self::assertSame('fixture-code-'.$i, $lifecycle->ready($freshBinding)->tokens->accessToken());
+                }
+            }
+            // Complete a remote refresh after a material round trip. The
+            // historical response must not overwrite even retained custody.
+            $refreshBinding = $oauth->binding($target->fresh(), $users[0], $guard);
+            $invalid = OAuthBearerChallenge::fromResponse(new SafeHttpResponse(401, ['WWW-Authenticate' => ['Bearer error="invalid_token"']], ''));
+            self::assertNotNull($invalid);
+            $lifecycle->observeChallenge($refreshBinding, $lifecycle->ready($refreshBinding), $invalid);
+            $cipher = $refreshBinding->scope->credentials(GenericMcpOAuth::PURPOSE)->sole()->encrypted_payload;
+            $duringRefresh = static function () use ($change, $alternate, $start): void {
+                $change($alternate);
+                $change($start);
+            };
+            try {
+                $lifecycle->ready($refreshBinding);
+                self::fail('A historical refresh response was adopted.');
+            } catch (OutboundRequestException $error) {
+                self::assertSame('target_changed', $error->reason);
+            }
+            self::assertSame($cipher, $refreshBinding->scope->credentials(GenericMcpOAuth::PURPOSE)->sole()->encrypted_payload);
+            self::assertTrue($refreshBinding->scope->refreshIntents()->exists());
+            self::assertFalse(DownstreamOAuthProfile::forTarget($target)->matches($target, GenericMcpTargetConfig::forTarget($target)->binding_id));
+            foreach ($users as $user) {
+                self::assertSame('provider_unavailable', $oauth->status($target, $user, $guard)['state']);
+            }
+            $approve();
+            $fresh = DownstreamOAuthProfile::forTarget($target);
+            self::assertSame($oldProfile->encrypted_profile['registration'], $fresh->encrypted_profile['registration']);
+            self::assertNotSame($oldProfile->encrypted_profile['grant_binding'], $fresh->encrypted_profile['grant_binding']);
+            $sent = Http::recorded()->count();
+            foreach ($users as $i => $user) {
+                $binding = $oauth->binding($target, $user, $guard);
+                self::assertNull($lifecycle->current($binding));
+                self::assertSame('reconnect_required', $oauth->status($target, $user, $guard)['state']);
+                foreach ([
+                    fn () => $bindings[$i]->assertCurrent(),
+                    fn () => $lifecycle->ready($binding),
+                    fn () => $lifecycle->complete($binding, $pending[$i]['state'], 'session-'.$i, $binding->registration->redirectUri, 'stale-code', null, null),
+                ] as $index => $operation) {
+                    try {
+                        $operation();
+                        self::fail('Historical OAuth authority was accepted.');
+                    } catch (OutboundRequestException $error) {
+                        self::assertSame(['target_changed', 'oauth_link_required', 'invalid_state'][$index], $error->reason);
+                    }
+                }
+            }
+            self::assertSame($sent, Http::recorded()->count());
+        }
+    }
+
+    public function test_unknown_scope_challenge_has_recovery_state_without_disabling_current_access(): void
+    {
+        $target = $this->target();
+        $users = [$this->user('scope-owner'), $this->user('scope-other', 'operator')];
+        $oauth = app(GenericMcpOAuth::class);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $guard = static fn (): bool => true;
+        Http::fake(function (Request $request) {
+            if (str_contains($request->url(), '/token?')) {
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'fixture-access', 'refresh_token' => 'fixture-refresh', 'expires_in' => 3600, 'scope' => 'read']);
+            }
+
+            return $this->providerResponse($request) ?? Http::response([], 401);
+        });
+        $oauth->approve($target, $guard, $oauth->discover($target, $guard), 'pre_registered', 'none', 'fixture-client', null, 'endpoint');
+        $target->refresh();
+        foreach ($users as $i => $user) {
+            parse_str((string) parse_url($oauth->link($target, $user, $guard, 'scope-session-'.$i), PHP_URL_QUERY), $params);
+            $binding = $oauth->binding($target, $user, $guard);
+            $lifecycle->complete($binding, $params['state'], 'scope-session-'.$i, $binding->registration->redirectUri, 'code-'.$i, null, null);
+        }
+        $binding = $oauth->binding($target, $users[0], $guard);
+        $other = $oauth->binding($target, $users[1], $guard);
+        $otherFingerprint = $lifecycle->ready($other)->credential->dispatchFingerprint();
+        $sent = Http::recorded()->count();
+        $challenge = OAuthBearerChallenge::fromResponse(new SafeHttpResponse(403, ['WWW-Authenticate' => ['Bearer error="insufficient_scope"']], ''));
+        self::assertNotNull($challenge);
+        $lifecycle->observeChallenge($binding, $lifecycle->ready($binding), $challenge);
+        $grant = $lifecycle->ready($binding);
+        self::assertTrue($grant->scopeDetailsUnknown);
+        self::assertSame([], $grant->requiredScopes);
+        self::assertSame(['read'], $grant->tokens->scopes);
+        self::assertSame(['read'], $grant->requestedScopes);
+        self::assertSame('additional_scope', $oauth->status($target, $users[0], $guard)['state']);
+        self::assertSame('connected', $oauth->status($target, $users[1], $guard)['state']);
+        self::assertSame($otherFingerprint, $lifecycle->ready($other)->credential->dispatchFingerprint());
+        self::assertSame($sent, Http::recorded()->count());
+        $this->actingAs($users[0])->get('/admin/targets/personal-peer/oauth-account')->assertOk()
+            ->assertSee('Additional permission required')->assertSee('did not specify all required permissions');
+        parse_str((string) parse_url($oauth->link($target, $users[0], $guard, 'scope-session-0'), PHP_URL_QUERY), $params);
+        self::assertSame('read', $params['scope']);
+        $lifecycle->complete($binding, $params['state'], 'scope-session-0', $binding->registration->redirectUri, 'code-new', null, null);
+        self::assertFalse($lifecycle->ready($binding)->scopeDetailsUnknown);
+        self::assertSame('connected', $oauth->status($target, $users[0], $guard)['state']);
+        self::assertSame($otherFingerprint, $lifecycle->ready($other)->credential->dispatchFingerprint());
+    }
+
+    public function test_explicit_alternative_issuer_review_does_not_replace_authority_until_approval(): void
+    {
+        $target = $this->target();
+        $users = [$this->user('issuer-owner'), $this->user('issuer-other', 'operator')];
+        $oauth = app(GenericMcpOAuth::class);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $guard = static fn (): bool => true;
+        $alternate = 'https://auth.example.test/alternative';
+        Http::fake(function (Request $request) use ($alternate) {
+            if (str_contains($request->url(), '/oauth-protected-resource/')) {
+                return Http::response(['resource' => self::ENDPOINT, 'authorization_servers' => [self::ISSUER, $alternate], 'scopes_supported' => ['read']]);
+            }
+            if (str_ends_with($request->url(), '/oauth-authorization-server/alternative')) {
+                return Http::response([...$this->metadata(), 'issuer' => $alternate,
+                    'authorization_endpoint' => 'https://auth.example.test/alternative/authorize',
+                    'token_endpoint' => 'https://auth.example.test/alternative/token']);
+            }
+            if (str_contains($request->url(), '/token?')) {
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'fixture-'.$request['code'], 'expires_in' => 3600]);
+            }
+
+            return $this->providerResponse($request) ?? Http::response([], 401);
+        });
+        $initial = $oauth->discover($target, $guard);
+        self::assertSame([self::ISSUER, $alternate], $initial['issuers']);
+        self::assertArrayNotHasKey('provider', $initial);
+        $oauth->approve($target, $guard, $oauth->discover($target, $guard, self::ISSUER), 'cimd', 'none', null, null, 'endpoint');
+        $target->refresh();
+        foreach ($users as $i => $user) {
+            parse_str((string) parse_url($oauth->link($target, $user, $guard, 'issuer-session-'.$i), PHP_URL_QUERY), $params);
+            $binding = $oauth->binding($target, $user, $guard);
+            $lifecycle->complete($binding, $params['state'], 'issuer-session-'.$i, $binding->registration->redirectUri, 'code-'.$i, null, null);
+        }
+        $old = DownstreamOAuthProfile::forTarget($target);
+        self::assertSame(self::ISSUER, $oauth->discover($target, $guard)['issuer']);
+        $candidate = $oauth->discover($target, $guard, $alternate);
+        self::assertSame($alternate, $candidate['issuer']);
+        self::assertSame($old->revision, DownstreamOAuthProfile::forTarget($target)->revision);
+        foreach ($users as $i => $user) {
+            self::assertSame('fixture-code-'.$i, $lifecycle->ready($oauth->binding($target, $user, $guard))->tokens->accessToken());
+        }
+        $oauth->approve($target, $guard, $candidate, 'cimd', 'none', null, null, 'endpoint');
+        $target->refresh();
+        $current = DownstreamOAuthProfile::forTarget($target);
+        self::assertNotSame($old->encrypted_profile['grant_binding'], $current->encrypted_profile['grant_binding']);
+        self::assertNotSame($old->callback_key, $current->callback_key);
+        foreach ($users as $user) {
+            self::assertNull($lifecycle->current($oauth->binding($target, $user, $guard)));
+            self::assertSame('reconnect_required', $oauth->status($target, $user, $guard)['state']);
+        }
+        Http::assertNotSent(static fn (Request $request): bool => str_contains($request->url(), '/alternative/token'));
     }
 
     public function test_confirmed_dcr_and_unchanged_preregistered_client_are_reused(): void

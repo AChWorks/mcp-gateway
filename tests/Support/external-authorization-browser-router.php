@@ -119,14 +119,17 @@ Http::fake(static function (OutboundRequest $request) {
     }
     if ($request->url() === 'https://mcp.browser.test/.well-known/oauth-protected-resource/personal') {
         return Http::response(['resource' => 'https://mcp.browser.test/personal',
-            'authorization_servers' => ['https://provider.browser.test/personal'], 'scopes_supported' => ['read']]);
+            'authorization_servers' => ['https://provider.browser.test/personal', 'https://provider.browser.test/alternative'], 'scopes_supported' => ['read']]);
     }
-    if ($request->url() === 'https://provider.browser.test/.well-known/oauth-authorization-server/personal') {
+    if (in_array($request->url(), ['https://provider.browser.test/.well-known/oauth-authorization-server/personal',
+        'https://provider.browser.test/.well-known/oauth-authorization-server/alternative'], true)) {
+        $issuer = 'https://provider.browser.test/'.basename($request->url());
+
         return Http::response([
-            'issuer' => 'https://provider.browser.test/personal',
-            'authorization_endpoint' => 'https://provider.browser.test/personal/authorize',
-            'token_endpoint' => 'https://provider.browser.test/personal/token?tenant=fixture',
-            'revocation_endpoint' => 'https://provider.browser.test/personal/revoke',
+            'issuer' => $issuer,
+            'authorization_endpoint' => $issuer.'/authorize',
+            'token_endpoint' => $issuer.'/token?tenant=fixture',
+            'revocation_endpoint' => $issuer.'/revoke',
             'response_types_supported' => ['code'], 'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'code_challenge_methods_supported' => ['S256'], 'token_endpoint_auth_methods_supported' => ['none'],
             'revocation_endpoint_auth_methods_supported' => ['none'],
