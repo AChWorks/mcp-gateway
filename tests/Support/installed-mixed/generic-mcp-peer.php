@@ -52,6 +52,19 @@ $builder = Server::builder()->setServerInfo('independent-installed-generic-fixtu
 if (! $modern) {
     $builder->withoutModernEra();
 }
+// Deliberate synthetic catalog in the existing owned fixture only.
+if ($personal === null && is_file($state.'/discovery-scale')) {
+    $builder->setPaginationLimit(25);
+    $properties = [];
+    for ($field = 0; $field < 30; $field++) {
+        $properties['field_'.$field] = ['type' => 'string', 'description' => 'Synthetic request field '.$field];
+    }
+    for ($i = 0; $i < 100; $i++) {
+        $builder->addTool(handler: static fn (): array => ['synthetic' => true],
+            name: sprintf('fixture.scale.%03d', $i), description: 'Synthetic catalog operation '.$i,
+            inputSchema: ['type' => 'object', 'properties' => $properties]);
+    }
+}
 if (is_file($state.'/dynamic')) {
     $builder->addTool(handler: static fn (): array => ['dynamic' => true], name: 'fixture.dynamic',
         description: 'Tool added without Gateway changes',

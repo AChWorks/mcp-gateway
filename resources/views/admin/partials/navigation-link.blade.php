@@ -15,6 +15,9 @@
             @case('targets')
                 <rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6h.01M7 17h.01M11 6h6M11 17h6"/>
                 @break
+            @case('search')
+                <circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>
+                @break
             @case('activity')
                 <path d="M2 12h5l3-8 4 16 3-8h5"/>
                 @break

@@ -63,6 +63,8 @@ final readonly class GatewayMcpEndpoint
         app(SshMcpToolRegistrar::class)->register($builder, $request);
         app(TargetBatchMcpToolRegistrar::class)->register($builder, $request);
 
+        app(DiscoveryMcpToolRegistrar::class)->register($builder, $request);
+
         $server = $builder->build();
 
         $host = parse_url((string) config('oauth.resource'), PHP_URL_HOST);

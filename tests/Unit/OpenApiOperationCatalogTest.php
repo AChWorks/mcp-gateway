@@ -145,6 +145,191 @@ JSON;
         self::assertSame('object', $catalog['operations'][2]['request_body']['content']['application/json']['schema']['type']);
     }
 
+    public function test_large_catalog_pagination_preserves_filtered_order_counts_and_resolved_schemas(): void
+    {
+        $catalog = new OpenApiOperationCatalog;
+        $spec = [
+            'openapi' => '3.1.0',
+            'paths' => [],
+            'components' => [
+                'schemas' => ['Payload' => ['type' => 'object', 'properties' => ['value' => ['type' => 'string']]]],
+                'parameters' => ['Tenant' => ['name' => 'tenant', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']]],
+            ],
+        ];
+        $expected = [];
+        for ($i = 0; $i < 137; $i++) {
+            $path = '/items/'.$i.'/{tenant}';
+            $spec['paths'][$path] = [
+                'parameters' => [['$ref' => '#/components/parameters/Tenant']],
+                'get' => ['operationId' => 'read.'.$i, 'summary' => 'Read item '.$i, 'tags' => ['read']],
+                'post' => [
+                    'operationId' => 'write.'.$i, 'summary' => 'Write item '.$i,
+                    'tags' => [$i % 2 === 0 ? 'selected' : 'other'],
+                    'requestBody' => ['required' => true, 'content' => ['application/json' => ['schema' => ['$ref' => '#/components/schemas/Payload']]]],
+                ],
+            ];
+            if ($i % 2 === 0) {
+                $expected[] = 'write.'.$i;
+            }
+        }
+        $seen = [];
+        $offset = 0;
+        do {
+            $page = $catalog->page($spec, $offset, 11, 'selected');
+            self::assertSame(count($expected), $page['total']);
+            foreach ($page['operations'] as $entry) {
+                $seen[] = $entry['operation_id'];
+                self::assertSame('POST', $entry['method']);
+                self::assertSame('tenant', $entry['parameters'][0]['name']);
+                self::assertSame(['type' => 'string'], $entry['request_body']['content']['application/json']['schema']['properties']['value']);
+            }
+            $offset = $page['next_offset'];
+        } while ($offset !== null);
+        self::assertSame($expected, $seen);
+        self::assertSame([
+            'operations' => [], 'next_offset' => null, 'total' => count($expected),
+        ], $catalog->page($spec, 100, 20, 'selected'));
+        self::assertSame([
+            'operations' => [], 'next_offset' => null, 'total' => 0,
+        ], $catalog->page($spec, search: 'not-present'));
+
+        $boundary = $catalog->page($spec, 1, 2);
+        self::assertSame(274, $boundary['total']);
+        self::assertSame(['write.0', 'read.1'], array_column($boundary['operations'], 'operation_id'));
+        self::assertSame(3, $boundary['next_offset']);
+    }
+
+    public function test_summary_and_exact_detail_at_catalog_scale(): void
+    {
+        $catalog = new OpenApiOperationCatalog;
+        foreach ([100, 1000, 5000] as $size) {
+            $paths = [];
+            for ($i = 0; $i < $size; $i++) {
+                $paths['/items/'.$i] = ['get' => ['operationId' => 'item.'.$i, 'parameters' => [['name' => 'filter', 'in' => 'query', 'schema' => ['type' => 'string']]]]];
+            }
+            $spec = ['openapi' => '3.1.0', 'paths' => $paths];
+            $last = $catalog->page($spec, $size - 10, 10, summaryOnly: true);
+            self::assertSame($size, $last['total']);
+            self::assertNull($last['next_offset']);
+            self::assertCount(10, $last['operations']);
+            self::assertArrayNotHasKey('parameters', $last['operations'][0]);
+            $summary = $last['operations'][9];
+            $exact = $catalog->page($spec, exactMethod: $summary['method'], exactPath: $summary['path']);
+            self::assertSame(1, $exact['total']);
+            self::assertSame($summary, array_intersect_key($exact['operations'][0], $summary));
+            self::assertSame('filter', $exact['operations'][0]['parameters'][0]['name']);
+        }
+    }
+
+    public function test_vendor_extensions_are_not_catalog_paths_or_operations(): void
+    {
+        $catalog = new OpenApiOperationCatalog;
+        $spec = ['openapi' => '3.1.0', 'paths' => [
+            'x-extra' => ['get' => ['operationId' => 'not-a-path']],
+            '/items' => [
+                'x-extra' => ['operationId' => 'not-an-operation'],
+                'get' => ['operationId' => 'list'],
+                'propfind' => ['operationId' => 'custom'],
+            ],
+        ]];
+        $page = $catalog->page($spec);
+        self::assertSame(['list', 'custom'], array_column($page['operations'], 'operation_id'));
+        self::assertSame(['GET', 'PROPFIND'], array_column($page['operations'], 'method'));
+        self::assertSame(2, $page['total']);
+        self::assertSame(0, $catalog->page($spec, exactMethod: 'X-EXTRA', exactPath: '/items')['total']);
+    }
+
+    public function test_reference_projection_distinguishes_path_coverage_from_definition_quality(): void
+    {
+        $reader = new OpenApiOperationCatalog;
+        $spec = [
+            'openapi' => '3.1.0',
+            'paths' => [
+                '/aliased/{id}' => ['$ref' => '#/components/pathItems/Alias'],
+                '/external' => ['$ref' => 'https://unreachable.example.test/other.yaml#/paths/~1hidden'],
+                '/mixed' => ['$ref' => '#/components/pathItems/Missing', 'get' => ['operationId' => 'known.inline']],
+                '/bad-parameter' => ['get' => ['operationId' => 'bad.param', 'parameters' => [['$ref' => '#/components/parameters/Missing']]]],
+                '/bad-body' => ['post' => ['operationId' => 'bad.body', 'requestBody' => ['$ref' => 'other.yaml#/Body']]],
+                '/bad-schema' => ['post' => ['operationId' => 'bad.schema', 'requestBody' => ['content' => ['application/json' => ['schema' => [
+                    'type' => 'object', 'properties' => ['value' => ['$ref' => '#/components/schemas/Missing']],
+                ]]]]]],
+                '/cycle' => ['$ref' => '#/components/pathItems/Cycle'],
+                '/conflict' => ['$ref' => '#/components/pathItems/Conflict', 'get' => ['operationId' => 'local.get']],
+            ],
+            'components' => [
+                'pathItems' => [
+                    'Alias' => ['$ref' => '#/components/pathItems/Item~1with~0escape'],
+                    'Item/with~escape' => ['parameters' => [['$ref' => '#/components/parameters/Alias']],
+                        'post' => ['operationId' => 'aliased', 'requestBody' => ['$ref' => '#/components/requestBodies/Node']]],
+                    'Cycle' => ['$ref' => '#/components/pathItems/Cycle'],
+                    'Conflict' => ['get' => ['operationId' => 'reference.get'], 'post' => ['operationId' => 'reference.post']],
+                ],
+                'parameters' => [
+                    'Alias' => ['$ref' => '#/components/parameters/Id'],
+                    'Id' => ['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']],
+                ],
+                'requestBodies' => ['Node' => ['required' => true, 'content' => ['application/json' => ['schema' => ['$ref' => '#/components/schemas/Node']]]]],
+                'schemas' => ['Node' => ['type' => 'object', 'properties' => [
+                    'next' => ['$ref' => '#/components/schemas/Node'],
+                    'closed' => ['$ref' => '#/components/schemas/Closed'],
+                    'data' => ['type' => 'object', 'example' => ['$ref' => 'not-a-schema-reference']],
+                ]], 'Closed' => false],
+            ],
+        ];
+        $summary = $reader->page($spec, summaryOnly: true, withProjection: true);
+        self::assertSame(['aliased', 'known.inline', 'bad.param', 'bad.body', 'bad.schema', 'local.get', 'reference.post'],
+            array_values(array_unique(array_column($summary['operations'], 'operation_id'))));
+        self::assertFalse($summary['catalog_projection']['complete']);
+        self::assertSame(['unresolved_path_item' => 3, 'conflicting_path_item' => 1], $summary['catalog_projection']['issues']);
+        $byId = array_combine(array_column($summary['operations'], 'operation_id'), $summary['definition_projections']);
+        self::assertNull($byId['aliased']['complete']);
+        self::assertFalse($byId['aliased']['schema_inspected']);
+        self::assertFalse($byId['known.inline']['complete']);
+        self::assertSame(['unresolved_parameter'], $byId['bad.param']['issues']);
+        self::assertSame(['unresolved_request_body'], $byId['bad.body']['issues']);
+        self::assertNull($byId['bad.schema']['complete']);
+        self::assertFalse($byId['local.get']['complete']);
+        foreach ($summary['operations'] as $item) {
+            self::assertArrayNotHasKey('parameters', $item);
+            self::assertArrayNotHasKey('request_body', $item);
+        }
+
+        $exact = $reader->page($spec, exactMethod: 'POST', exactPath: '/aliased/{id}', withProjection: true);
+        self::assertSame(1, $exact['total']);
+        self::assertFalse($exact['catalog_projection']['complete']);
+        self::assertTrue($exact['definition_projections'][0]['complete']);
+        self::assertTrue($exact['definition_projections'][0]['schema_inspected']);
+        self::assertSame('id', $exact['operations'][0]['parameters'][0]['name']);
+        self::assertSame($spec['components']['schemas']['Node'], $exact['operations'][0]['request_body']['content']['application/json']['schema']);
+        self::assertSame($reader->page($spec, exactMethod: 'POST', exactPath: '/aliased/{id}')['operations'], $exact['operations']);
+        foreach (['/bad-parameter' => 'GET', '/bad-body' => 'POST', '/bad-schema' => 'POST', '/mixed' => 'GET'] as $path => $method) {
+            $partial = $reader->page($spec, exactMethod: $method, exactPath: $path, withProjection: true);
+            self::assertSame(1, $partial['total']);
+            self::assertFalse($partial['definition_projections'][0]['complete']);
+        }
+        $missing = $reader->page($spec, exactPath: '/external', withProjection: true);
+        self::assertSame([], $missing['operations']);
+        self::assertFalse($missing['catalog_projection']['complete']);
+    }
+
+    public function test_swagger_local_path_and_body_references_preserve_native_definition(): void
+    {
+        $spec = ['swagger' => '2.0', 'paths' => [
+            '/source' => ['post' => ['operationId' => 'write', 'parameters' => [['$ref' => '#/parameters/Body']]]],
+            '/alias' => ['$ref' => '#/paths/~1source'],
+            '/broken' => ['$ref' => 'other.json#/paths/~1unknown'],
+            '/partial' => ['post' => ['parameters' => [['$ref' => '#/parameters/Missing']]]],
+        ], 'parameters' => ['Body' => ['name' => 'payload', 'in' => 'body', 'required' => true, 'schema' => ['$ref' => '#/definitions/Item']]],
+            'definitions' => ['Item' => ['type' => 'object', 'properties' => ['parent' => ['$ref' => '#/definitions/Item']]]]];
+        $reader = new OpenApiOperationCatalog;
+        $page = $reader->page($spec, withProjection: true);
+        self::assertSame(['/source', '/alias', '/partial'], array_column($page['operations'], 'path'));
+        self::assertFalse($page['catalog_projection']['complete']);
+        self::assertSame([true, true, false], array_column($page['definition_projections'], 'complete'));
+        self::assertSame($spec['definitions']['Item'], $page['operations'][1]['request_body']['content']['application/json']['schema']);
+        self::assertSame($reader->page($spec, exactMethod: 'POST', exactPath: '/alias')['operations'][0], $page['operations'][1]);
+    }
+
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void
     {
         $catalog = new OpenApiOperationCatalog;

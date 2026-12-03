@@ -32,7 +32,7 @@ final readonly class GenericMcpOperations
     ) {}
 
     /** @return array<string,mixed> */
-    public function catalog(User $user, string $targetId, ?string $cursor = null, ?string $search = null): array
+    public function catalog(User $user, string $targetId, ?string $cursor = null, ?string $search = null, ?Closure $discoveryGuard = null): array
     {
         return $this->run($user, $targetId, GatewayPermission::GenericMcpInspect, 'mcp-tools-list',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($cursor, $search): array {
@@ -83,7 +83,7 @@ final readonly class GenericMcpOperations
                     'search_scope' => 'current_page', 'page_complete' => true,
                     'catalog_complete' => $cursor === null && $next === null,
                     'protocol' => $connection->protocol->value];
-            });
+            }, $discoveryGuard);
     }
 
     /**
@@ -121,7 +121,7 @@ final readonly class GenericMcpOperations
     }
 
     /** @return array<string,mixed> */
-    public function detail(User $user, string $targetId, string $name): array
+    public function detail(User $user, string $targetId, string $name, ?Closure $discoveryGuard = null): array
     {
         return $this->run($user, $targetId, GatewayPermission::GenericMcpInspect, 'mcp-tool-detail',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name): array {
@@ -133,7 +133,7 @@ final readonly class GenericMcpOperations
                     'identity_available' => ! $projected['identity_redacted'], 'projection' => $projected['projection'],
                     'schema_problem' => $this->client->schemaProblem($tool, $connection->protocol->isModern()),
                     'protocol' => $connection->protocol->value];
-            });
+            }, $discoveryGuard);
     }
 
     /** @return array<string,mixed> */
@@ -169,7 +169,7 @@ final readonly class GenericMcpOperations
      * @param  callable(OutboundMcpConnection,Closure():void,Closure():void):array<string,mixed>  $operation
      * @return array<string,mixed>
      */
-    private function run(User $user, string $id, GatewayPermission $permission, string $label, callable $operation): array
+    private function run(User $user, string $id, GatewayPermission $permission, string $label, callable $operation, ?Closure $discoveryGuard = null): array
     {
         $context = $this->admission->capture($user);
         $target = $this->access->scopeTargets(Target::query(), $user, $permission)
@@ -181,7 +181,8 @@ final readonly class GenericMcpOperations
             return ['ok' => false, 'error' => 'target_not_found', 'outcome' => 'not_executed', 'diagnostic_reference' => $reference];
         }
 
-        $authorize = fn (): bool => $this->admission->allows($context, $user, $target, $permission, $context->channel === 'mcp');
+        $authorize = fn (): bool => $this->admission->allows($context, $user, $target, $permission, $context->channel === 'mcp')
+            && ($discoveryGuard === null || $discoveryGuard());
         $config = GenericMcpTargetConfig::forTarget($target);
         $attempted = false;
         $mark = static function () use (&$attempted): void {

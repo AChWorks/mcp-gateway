@@ -188,6 +188,15 @@ final class TargetInventory
         ];
     }
 
+    /** @return Builder<Target> A local, current-principal-scoped discovery query, without remote I/O. */
+    public function discoveryQuery(User $user, ?string $search = null, ?string $connectorType = null): Builder
+    {
+        $query = $this->access->scopeTargets(Target::query(), $user, GatewayPermission::TargetsView);
+        $this->applyFilters($query, $this->search($search), null, $this->connectorType($connectorType));
+
+        return $query;
+    }
+
     /** @param Builder<Target> $query */
     private function applyFilters(Builder $query, ?string $search, ?string $connectionState, ?string $connectorType): void
     {

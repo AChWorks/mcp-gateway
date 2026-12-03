@@ -88,10 +88,11 @@ See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported con
 
 ## MCP tools
 
-Gateway source registers **34 standard MCP Tools**, grouped below by purpose. Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
+Gateway source registers **36 standard MCP Tools**, grouped below by purpose. Query the authenticated `tools/list` for the currently installed release; tool discovery is not authorization.
 
 | Area | Tools | Purpose |
 | --- | --- | --- |
+| Discovery (2) | `capabilities-discover`, `capability-detail` | Optional local inventory, live projected catalog and exact native definitions |
 | General (3) | `targets-list`, `target-context`, `operation-diagnostics-read` | Authorized discovery and diagnostics |
 | WordPress (3) | `wordpress-abilities-read`, `wordpress-ability-execute`, `wordpress-content-publish-create` | Dynamic Abilities and separately gated publishing |
 | WordPress Batch (2) | `wordpress-bridge-batch-preview`, `wordpress-bridge-batch-read` | Fixed read-only information Batch |

@@ -37,7 +37,7 @@ UPDATER_CASES = (
 BROWSER_CASES = (
     "handoff-race", "external-authorization", "admin-experience",
     "managed-reverse", "admin-target-ux", "admin-group-workflows",
-    "admin-user-state", "admin-personal-oauth", "feedback-race",
+    "admin-user-state", "admin-personal-oauth", "admin-discovery", "feedback-race",
 )
 # These helpers have only PHPUnit consumers in the tracked tree. New shared
 # fixtures must not be assumed to have no shell/browser/installed consumers.
@@ -953,6 +953,8 @@ class Plan:
             # User/group/target pages have their own actual browser contracts.
             if matches(path, "resources/views/admin/users/*"):
                 self.browser("admin-user-state", "admin-experience")
+            elif matches(path, "resources/views/admin/discovery/*"):
+                self.browser("admin-discovery")
             elif matches(path, "resources/views/admin/target-groups/*"):
                 self.browser("admin-group-workflows", "admin-experience")
             elif matches(path, "resources/views/admin/targets/*"):

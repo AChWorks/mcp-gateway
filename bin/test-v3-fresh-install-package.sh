@@ -173,9 +173,13 @@ foreach (["access_expires_at", "refresh_expires_at", "refresh_due_at"] as $colum
         throw new RuntimeException("Installed OAuth expiry column must use datetime: ".$column);
     }
 }
-if ((int) $count !== 49 || (int) $owner !== 1 || $historic !== []) {
+$discoveryProfileColumns = $pdo->query("SHOW COLUMNS FROM discovery_profiles")->fetchAll(PDO::FETCH_COLUMN);
+if ($discoveryProfileColumns !== ["id", "owner_user_id", "name", "revision", "selection", "audience", "created_at", "updated_at"]) {
+    throw new RuntimeException("Invalid installed Discovery profile schema.");
+}
+if ((int) $count !== 50 || (int) $owner !== 1 || $historic !== []) {
     throw new RuntimeException(sprintf("Invalid installed schema/users: tables=%d owners=%d", $count, $owner));
 }
-printf("PASS: packaged v3 fresh installation, 49 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
+printf("PASS: packaged v3 fresh installation, 50 tables, %d exact migrations, 1 Owner, 0600 private keys, locked reinstall and gateway:check.\n",
     count($migrations));
 '

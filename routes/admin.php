@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\AdministrationAccessController;
 use App\Http\Controllers\Admin\AuthenticatedSessionController;
 use App\Http\Controllers\Admin\ConnectionRelayController;
 use App\Http\Controllers\Admin\DashboardController;
+use App\Http\Controllers\Admin\DiscoveryController;
 use App\Http\Controllers\Admin\GenericMcpOAuthController;
 use App\Http\Controllers\Admin\OAuthClientAuthorizationsController;
 use App\Http\Controllers\Admin\OperationalSettingsController;
@@ -52,6 +53,16 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
         ->where('batch', '[0-9A-HJKMNP-TV-Z]{26}')->name('target-batches.show');
     Route::post('/target-batches/{batch}/cancel', [TargetBatchController::class, 'cancel'])
         ->where('batch', '[0-9A-HJKMNP-TV-Z]{26}')->name('target-batches.cancel');
+
+    Route::get('/discovery', [DiscoveryController::class, 'index'])->name('discovery.index');
+    Route::get('/discovery/detail', [DiscoveryController::class, 'detail'])->name('discovery.detail');
+    Route::get('/discovery/profiles', [DiscoveryController::class, 'profiles'])->name('discovery.profiles');
+    Route::get('/discovery/profiles/create', [DiscoveryController::class, 'create'])->name('discovery.profiles.create');
+    Route::post('/discovery/profiles', [DiscoveryController::class, 'store'])->name('discovery.profiles.store');
+    Route::get('/discovery/profiles/{profile}/edit', [DiscoveryController::class, 'edit'])->name('discovery.profiles.edit');
+    Route::put('/discovery/profiles/{profile}', [DiscoveryController::class, 'update'])->name('discovery.profiles.update');
+    Route::post('/discovery/profiles/{profile}/members', [DiscoveryController::class, 'members'])->name('discovery.profiles.members');
+    Route::delete('/discovery/profiles/{profile}', [DiscoveryController::class, 'destroy'])->name('discovery.profiles.destroy');
 
     Route::get('/targets', [TargetController::class, 'index'])->name('targets.index');
     Route::get('/targets/create', [TargetController::class, 'create'])->name('targets.create');

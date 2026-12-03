@@ -4,6 +4,8 @@ namespace Tests\Feature\ArvanCloud;
 
 use App\Application\Access\OperationAdmission;
 use App\Application\Admin\TargetDashboardOverview;
+use App\Application\Discovery\CapabilityDiscovery;
+use App\Application\Discovery\DiscoveryProfiles;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Targets\ArvanApiOperations;
 use App\Application\Targets\ConnectionRelayAdministration;
@@ -63,6 +65,14 @@ final class ArvanApiConnectorTest extends TestCase
         self::assertSame('Target has no configured OpenAPI description URL.', $details['source_error_message']);
         self::assertSame('admission', $details['failure_stage']);
         self::assertTrue($details['request_not_sent']);
+        $projected = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($projected['ok']);
+        self::assertFalse($projected['coverage_complete']);
+        self::assertSame('catalog_unavailable', $projected['coverage'][0]['status']);
+        self::assertStringContainsString('optional OpenAPI description URL', $projected['coverage'][0]['evidence']['next_step']);
+        self::assertNotEmpty($projected['coverage'][0]['evidence']['diagnostic_reference']);
+        $this->actingAs($owner)->get('/admin/discovery?view=operations&target_id=arvan-cdn')
+            ->assertOk()->assertSee('optional OpenAPI description URL')->assertSee('Reference');
         Http::assertNothingSent();
     }
 
@@ -753,6 +763,143 @@ YAML, 200);
         self::assertSame('arvan-123', $updated['upstream_request_id']);
         self::assertSame('{"enabled":true}', $calls[2]->body());
         self::assertSame('PATCH', $calls[2]->method());
+    }
+
+    public function test_progressive_openapi_search_filters_before_pagination_at_catalog_scale(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $profile = app(DiscoveryProfiles::class)->save($owner, ['name' => 'Domain management',
+            'scope_mode' => 'all', 'query' => 'needle', 'category' => 'Selected']);
+        $discovery = app(CapabilityDiscovery::class);
+        $api = app(ArvanApiOperations::class);
+        $paths = [];
+        $requests = 0;
+        Http::fake(function (Request $request) use (&$paths, &$requests) {
+            $requests++;
+            self::assertStringContainsString('spec.example.test', $request->url());
+
+            return Http::response(['openapi' => '3.1.0', 'paths' => $paths], 200);
+        });
+        foreach ([100, 1000, 5000] as $size) {
+            $paths = [];
+            for ($i = 0; $i < $size; $i++) {
+                $paths['/items/'.$i] = ['get' => ['operationId' => 'ordinary.'.$i,
+                    'tags' => ['Other'], 'summary' => 'Ordinary operation']];
+            }
+            $paths['/items/'.($size - 3)]['get'] = ['operationId' => 'needle.first',
+                'tags' => ['Selected', 'Read'], 'summary' => 'Useful result'];
+            $paths['/items/'.($size - 2)]['get'] = ['operationId' => 'needle.excluded',
+                'tags' => ['Other'], 'summary' => 'Different group'];
+            $paths['/items/'.($size - 1)]['get'] = ['operationId' => 'needle.last',
+                'tags' => ['Selected', 'Read'], 'summary' => 'Useful result',
+                'parameters' => [['name' => 'filter', 'in' => 'query', 'schema' => ['type' => 'string']]]];
+            $requests = 0;
+            // Previously the post-pagination matcher needed every preceding
+            // page, up to 250 at 5,000 entries with limit 20.
+            $page = $discovery->discover($owner, 'operations', 'Useful result', $target->target_id,
+                profileId: $profile->id, category: 'Read', limit: 20);
+            self::assertTrue($page['ok'], json_encode($page));
+            self::assertSame(['needle.first', 'needle.last'], array_column($page['items'], 'title'));
+            self::assertTrue($page['coverage_complete']);
+            self::assertNull($page['next_cursor']);
+            self::assertSame(1, $requests);
+            $detail = $discovery->detail($owner, $target->target_id, $page['items'][1]['identity']);
+            self::assertSame('filter', $detail['operation']['parameters'][0]['name']);
+            self::assertSame(2, $requests);
+            $native = $api->catalog($owner, $target->target_id, search: 'needle.last');
+            self::assertSame($native['operations'][0], $detail['operation']);
+            self::assertSame(3, $requests);
+            $one = $discovery->discover($owner, 'operations', 'Useful result', $target->target_id,
+                profileId: $profile->id, category: 'Read', limit: 1);
+            self::assertSame(['needle.first'], array_column($one['items'], 'title'));
+            self::assertNotNull($one['next_cursor']);
+            $two = $discovery->discover($owner, 'operations', 'Useful result', $target->target_id,
+                profileId: $profile->id, category: 'Read', cursor: $one['next_cursor'], limit: 1);
+            self::assertSame(['needle.last'], array_column($two['items'], 'title'));
+            self::assertTrue($two['coverage_complete']);
+            self::assertSame(5, $requests);
+        }
+    }
+
+    public function test_discovery_reports_reference_loss_without_false_absence_or_native_invocation(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $spec = ['openapi' => '3.1.0', 'paths' => [
+            '/aliased' => ['$ref' => '#/components/pathItems/Local'],
+            '/external' => ['$ref' => 'https://unreachable.example.test/other.yaml'],
+            '/partial' => ['post' => ['operationId' => 'partial', 'requestBody' => ['$ref' => '#/components/requestBodies/Missing']]],
+            '/schema' => ['post' => ['operationId' => 'schema', 'requestBody' => ['content' => ['application/json' => ['schema' => ['properties' => ['item' => ['$ref' => '#/components/schemas/Missing']]]]]]]],
+        ], 'components' => ['pathItems' => ['Local' => ['get' => ['operationId' => 'aliased']]]]];
+        $requests = 0;
+        Http::fake(function (Request $request) use (&$requests, $spec) {
+            $requests++;
+            self::assertStringContainsString('spec.example.test', $request->url());
+
+            return Http::response($spec, 200);
+        });
+        $discovery = app(CapabilityDiscovery::class);
+        $api = app(ArvanApiOperations::class);
+        $page = $discovery->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($page['ok']);
+        self::assertSame(['aliased', 'partial', 'schema'], array_column($page['items'], 'title'));
+        self::assertSame([true, false, true], array_column($page['items'], 'detail_available'));
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame('projection_incomplete', $page['coverage'][0]['status']);
+        self::assertSame(['complete' => false, 'issues' => ['unresolved_path_item' => 1]], $page['coverage'][0]['evidence']['catalog_projection']);
+        self::assertNull($page['items'][0]['definition_projection']['complete']);
+        self::assertFalse($page['items'][1]['definition_projection']['complete']);
+        self::assertNull($page['items'][2]['definition_projection']['complete']);
+        self::assertSame(1, $requests);
+
+        $empty = $discovery->discover($owner, 'operations', 'nonexistent', $target->target_id);
+        self::assertSame([], $empty['items']);
+        self::assertTrue($empty['traversal_complete']);
+        self::assertFalse($empty['coverage_complete']);
+        $unknown = $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'GET', 'path' => '/external']);
+        self::assertSame('operation_unconfirmed', $unknown['error']);
+        self::assertArrayNotHasKey('invocation', $unknown);
+
+        foreach (array_slice($page['items'], 1) as $item) {
+            $partial = $discovery->detail($owner, $target->target_id, $item['identity']);
+            self::assertTrue($partial['ok']);
+            self::assertFalse($partial['definition_projection']['complete']);
+            self::assertTrue($partial['definition_projection']['schema_inspected']);
+            self::assertArrayNotHasKey('invocation', $partial);
+        }
+        $detail = $discovery->detail($owner, $target->target_id, $page['items'][0]['identity']);
+        self::assertTrue($detail['definition_projection']['complete']);
+        self::assertFalse($detail['catalog_projection']['complete']);
+        self::assertSame('arvan-api-request', $detail['invocation']['tool']);
+        self::assertSame($api->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/aliased')['operations'][0], $detail['operation']);
+        self::assertSame(7, $requests);
+    }
+
+    public function test_discovery_projects_openapi_and_resolves_exact_method_and_path(): void
+    {
+        [$target, $owner] = $this->fixture();
+        Http::fake(function (Request $request) {
+            self::assertStringContainsString('spec.example.test', $request->url());
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response([
+                'openapi' => '3.0.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+                'paths' => ['/domains/{id}' => [
+                    'get' => ['operationId' => 'read', 'tags' => ['Domains'], 'summary' => 'Read'],
+                    'patch' => ['operationId' => 'update', 'tags' => ['Domains'], 'summary' => 'Update'],
+                ]],
+            ], 200);
+        });
+        $discovery = app(CapabilityDiscovery::class);
+        $page = $discovery->discover($owner, 'operations', targetId: $target->target_id, category: 'Domains', limit: 1);
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertCount(1, $page['items']);
+        $next = $discovery->discover($owner, 'operations', targetId: $target->target_id, category: 'Domains', cursor: $page['next_cursor'], limit: 1);
+        self::assertTrue($next['coverage_complete']);
+        self::assertSame('PATCH', $next['items'][0]['identity']['method']);
+        $detail = $discovery->detail($owner, $target->target_id, $next['items'][0]['identity']);
+        self::assertTrue($detail['ok'], json_encode($detail));
+        self::assertSame('update', $detail['operation']['operation_id']);
+        self::assertSame('/domains/{id}', $detail['invocation']['arguments']['path']);
     }
 
     public function test_existing_json_and_new_patch_form_and_multipart_bodies_preserve_origin_auth_and_reconciliation(): void

@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Application\Access\AccessControl;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\TargetMcpToolHandlers;
 use App\Application\Mcp\WordpressTargetMcpToolHandlers;
@@ -44,6 +45,12 @@ final class WordpressTargetMcpRegressionTest extends TestCase
     private array $toolCalls = [];
 
     private User $principal;
+
+    private bool $duplicateCatalogItem = false;
+
+    private bool $lossyCatalogFixture = false;
+
+    private bool $malformedCatalogFixture = false;
 
     /** @var list<array<string,mixed>> */
     private array $publishInputs = [];
@@ -138,6 +145,95 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         self::assertSame(['alpha.example.test', 'beta.example.test'], array_column($this->toolCalls, 'host'));
         self::assertSame(['wp-ai-bridge/abilities-read', 'wp-ai-bridge/abilities-read'], array_column($this->toolCalls, 'ability'));
         self::assertSame(['Bearer alpha-access', 'Bearer beta-access'], array_column($this->toolCalls, 'authorization'));
+    }
+
+    public function test_discovery_reads_native_wordpress_catalog_and_exact_definition_without_execution(): void
+    {
+        $alpha = $this->createSite('alpha');
+        $this->pair($alpha);
+        $discovery = app(CapabilityDiscovery::class);
+        $page = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertSame('alpha/demo', $page['items'][0]['name']);
+        self::assertArrayNotHasKey('input_schema', $page['items'][0]);
+        $detail = $discovery->detail($this->principal, 'alpha', $page['items'][0]['identity']);
+        self::assertTrue($detail['ok'], json_encode($detail));
+        self::assertSame('object', $detail['ability']['input_schema']['type']);
+        self::assertSame('wordpress-ability-execute', $detail['invocation']['tool']);
+        self::assertSame(['wp-ai-bridge/abilities-read', 'wp-ai-bridge/abilities-read'], array_column($this->toolCalls, 'ability'));
+        $this->duplicateCatalogItem = true;
+        $ambiguous = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertFalse($ambiguous['coverage_complete']);
+        self::assertSame('projection_incomplete', $ambiguous['coverage'][0]['status']);
+        self::assertFalse($ambiguous['items'][0]['detail_available']);
+        self::assertSame('ambiguous_ability_name', $discovery->detail($this->principal, 'alpha', $page['items'][0]['identity'])['error']);
+        $this->duplicateCatalogItem = false;
+        $alpha->forceFill(['operations_paused' => true])->save();
+        $unavailable = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertSame('target_paused', $unavailable['coverage'][0]['status']);
+        self::assertFalse($unavailable['coverage_complete']);
+        self::assertNotEmpty($unavailable['coverage'][0]['evidence']['next_step']);
+        self::assertCount(4, $this->toolCalls);
+    }
+
+    public function test_discovery_preserves_loss_evidence_without_changing_native_wordpress_reads_or_execution(): void
+    {
+        $alpha = $this->createSite('alpha');
+        $this->pair($alpha);
+        $this->lossyCatalogFixture = true;
+        $native = app(WordpressTargetOperations::class);
+        $discovery = app(CapabilityDiscovery::class);
+        $legacy = $native->read($this->principal, 'alpha');
+        self::assertTrue($legacy['ok']);
+        self::assertSame(['[redacted]/read', '[redacted]/read', 'demo/read', 'alpha/valid'], array_column($legacy['catalog']['items'], 'name'));
+        self::assertArrayNotHasKey('projection', $legacy);
+
+        $page = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertSame(['[redacted]/read', 'demo/read', 'alpha/valid'], array_column($page['items'], 'name'));
+        self::assertSame([true, false, true], array_column($page['items'], 'detail_available'));
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame('projection_incomplete', $page['coverage'][0]['status']);
+        $evidence = $page['coverage'][0]['evidence'];
+        self::assertSame(1, $evidence['projection']['omitted_abilities']);
+        self::assertSame(2, $evidence['projection']['redacted_values']);
+        self::assertSame('ability_identity_unavailable', $evidence['catalog_issues'][0]['reason']);
+        self::assertArrayNotHasKey('name', $evidence['catalog_issues'][0]);
+
+        $redactedIdentity = $discovery->detail($this->principal, 'alpha', ['kind' => 'wordpress', 'name' => 'alpha-access/read']);
+        self::assertSame('ability_identity_unavailable', $redactedIdentity['error']);
+        self::assertFalse($redactedIdentity['projection']['complete']);
+        self::assertArrayNotHasKey('invocation', $redactedIdentity);
+        $partial = $discovery->detail($this->principal, 'alpha', ['kind' => 'wordpress', 'name' => 'demo/read']);
+        self::assertTrue($partial['ok']);
+        self::assertFalse($partial['projection']['complete']);
+        self::assertSame(1, $partial['projection']['omitted_members']);
+        self::assertSame(['[redacted]Arg' => ['type' => 'string'], 'safe' => ['description' => '[redacted]', 'type' => 'string']],
+            $partial['ability']['input_schema']['properties']);
+        self::assertArrayNotHasKey('invocation', $partial);
+        $literal = $discovery->detail($this->principal, 'alpha', $page['items'][0]['identity']);
+        self::assertTrue($literal['projection']['complete']);
+        self::assertSame('[redacted]/read', $literal['invocation']['arguments']['ability']);
+        $ordinary = $discovery->detail($this->principal, 'alpha', $page['items'][2]['identity']);
+        self::assertTrue($ordinary['projection']['complete']);
+        self::assertSame($native->read($this->principal, 'alpha', 'alpha/valid')['catalog']['items'][0], $ordinary['ability']);
+        self::assertStringNotContainsString('alpha-access', json_encode([$page, $redactedIdentity, $partial, $literal, $ordinary], JSON_THROW_ON_ERROR));
+        self::assertSame(['wp-ai-bridge/abilities-read'], array_values(array_unique(array_column($this->toolCalls, 'ability'))));
+
+        // Discovery presentation does not change the existing independent
+        // native execution/classification contract.
+        self::assertTrue($native->execute($this->principal, 'alpha', 'demo/read', [])['ok']);
+        self::assertSame('demo/read', end($this->toolCalls)['ability']);
+
+        $this->malformedCatalogFixture = true;
+        $malformed = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertSame([], $malformed['items']);
+        self::assertSame('invalid_catalog', $malformed['coverage'][0]['status']);
+        self::assertFalse($malformed['coverage_complete']);
+        $invalidDetail = $discovery->detail($this->principal, 'alpha', ['kind' => 'wordpress', 'name' => 'demo/read']);
+        self::assertSame('ability_identity_unavailable', $invalidDetail['error']);
+        self::assertArrayNotHasKey('invocation', $invalidDetail);
+        self::assertStringNotContainsString('alpha-access', json_encode([$malformed, $invalidDetail], JSON_THROW_ON_ERROR));
     }
 
     public function test_admin_and_mcp_share_readonly_bridge_execution(): void
@@ -2084,8 +2180,25 @@ final class WordpressTargetMcpRegressionTest extends TestCase
                 $item['output_schema'] = ['type' => 'object'];
             }
 
+            $items = $this->duplicateCatalogItem ? [$item, $item] : [$item];
+            if ($this->lossyCatalogFixture) {
+                if (! $exact) {
+                    $items = [];
+                    foreach (['alpha-access/read', '[redacted]/read', 'demo/read', 'alpha/valid'] as $name) {
+                        $items[] = [...$item, 'name' => $name, 'description' => $name === 'demo/read' ? 'Known fixture alpha-access' : $item['description']];
+                    }
+                } elseif ($itemName === 'demo/read') {
+                    $item['input_schema']['properties'] = (object) [
+                        'alpha-accessArg' => ['type' => 'integer'],
+                        '[redacted]Arg' => ['type' => 'string'],
+                        'safe' => ['description' => 'alpha-access', 'type' => 'string'],
+                    ];
+                    $items = [$item];
+                }
+            }
+
             $data = [
-                'items' => [$item],
+                'items' => $this->malformedCatalogFixture ? (object) ['entry' => $items[0]] : $items,
                 'page' => (int) ($parameters['page'] ?? 1),
                 'per_page' => (int) ($parameters['per_page'] ?? 25),
                 'total' => 1,
