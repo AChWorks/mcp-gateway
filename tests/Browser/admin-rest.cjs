@@ -77,7 +77,12 @@ async function confirm(page, selector) {
             await page.getByRole('button', {name: 'Check HTTPS endpoint (no credential)'}).click();
             await page.getByRole('button', {name: 'Verify configured GET request'}).click();
             await page.getByRole('link', {name: 'Discover API operations'}).click();
-            await page.getByText('/health', {exact: true}).first().waitFor();
+            await page.waitForURL(url => url.pathname === '/admin/discovery');
+            const health = page.getByRole('row').filter({hasText: id}).filter({hasText: '/health'});
+            await health.waitFor();
+            assert.equal(await health.count(), 1);
+            await health.getByRole('link', {name: 'Details'}).click();
+            await page.getByRole('heading', {name: 'GET /health', exact: true}).waitFor();
             await page.goto(target + '/edit?section=api-connection');
             await page.locator('#rest-edit-rest_auth_mode').selectOption('user_oauth');
             if (variant === 'js') assert.equal(await page.locator('#rest-edit-rest_auth_secret').isEnabled(), false);
