@@ -72,6 +72,38 @@ final class CapabilityDiscoveryTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_connector_filtered_discovery_does_not_check_unrelated_provider_permissions(): void
+    {
+        Http::preventStrayRequests();
+        $operator = $this->user('filtered@example.test', 'operator');
+        $ssh = $this->target('ssh');
+        $generic = Target::query()->create(['target_id' => 'generic', 'display_name' => 'Generic', 'connector_type' => 'generic_mcp', 'connection_state' => 'disconnected']);
+        $discovery = app(CapabilityDiscovery::class);
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $page = $discovery->discover($operator, 'targets', connector: 'generic_mcp');
+            $queries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertTrue($page['ok']);
+        self::assertSame(['generic'], array_column($page['targets'], 'target_id'));
+        $permissionReads = array_values(array_filter($queries, static fn (array $query): bool => str_contains($query['query'], 'user_permission_denials')));
+        foreach ($permissionReads as $query) {
+            self::assertNotContains(GatewayPermission::WordpressAbilitiesInspect->value, $query['bindings']);
+            self::assertNotContains(GatewayPermission::ArvanApiInspect->value, $query['bindings']);
+            self::assertNotContains(GatewayPermission::RestApiInspect->value, $query['bindings']);
+        }
+
+        DB::table('user_target_permission_denials')->insert(['user_id' => $operator->id, 'target_record_id' => $generic->id, 'permission' => GatewayPermission::GenericMcpInspect->value]);
+        self::assertSame([], $discovery->discover($operator, 'targets', connector: 'generic_mcp')['targets']);
+        self::assertSame([$ssh->target_id], array_column($discovery->discover($operator, 'targets')['targets'], 'target_id'));
+        Http::assertNothingSent();
+    }
+
     public function test_group_and_direct_denials_and_changed_profile_continuations_do_not_expand_scope(): void
     {
         Http::preventStrayRequests();

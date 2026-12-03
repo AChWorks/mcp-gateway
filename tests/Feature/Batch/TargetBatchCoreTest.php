@@ -217,6 +217,58 @@ final class TargetBatchCoreTest extends TestCase
             ['command' => 'different', 'timeout_seconds' => 10], $preview['preview_token'], 'rolling', false, 3);
     }
 
+    public function test_worker_and_status_reads_do_not_reload_encrypted_payloads_for_metadata(): void
+    {
+        $user = $this->owner();
+        $target = $this->targets(1)[0];
+        $origin = $this->web($user);
+        $core = app(TargetBatchCoordinator::class);
+        $ids = [$target->target_id];
+        $arguments = ['command' => str_repeat('x', 128 * 1024), 'timeout_seconds' => 10];
+        $preview = $core->preview($user, $origin, 'ssh.command.run', $ids, $arguments);
+        $request = (string) Str::uuid();
+        $id = $core->create($user, $origin, $request, 'ssh.command.run', $ids, $arguments, $preview['preview_token'])['batch_id'];
+        $reads = static function (): array {
+            return array_values(array_filter(array_column(DB::getQueryLog(), 'query'),
+                static fn (string $sql): bool => str_starts_with(strtolower($sql), 'select ')
+                    && (str_contains($sql, 'target_batches') || str_contains($sql, 'target_batch_items'))));
+        };
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $worked = app(TargetBatchWorker::class)->workOnce();
+            $workerReads = $reads();
+            DB::flushQueryLog();
+            $summary = $core->status($user, $origin, $id, view: 'summary');
+            $items = $core->status($user, $origin, $id, view: 'items');
+            $recovered = $core->create($user, $origin, $request, 'ssh.command.run', $ids, $arguments, $preview['preview_token']);
+            $metadataReads = $reads();
+            DB::flushQueryLog();
+            $full = $core->status($user, $origin, $id);
+            $fullReads = $reads();
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertSame('completed', $worked['status']);
+        self::assertSame([$target->target_id], $this->fake->effects);
+        self::assertSame($full['counts'], $summary['counts']);
+        self::assertSame($full['counts'], $recovered['counts']);
+        self::assertSame('retained_unchecked', $items['items'][0]['result_state']);
+        self::assertSame('fixture-private-output', $full['items'][0]['result']['result']['stdout']);
+        foreach ([...$workerReads, ...$metadataReads, ...$fullReads] as $sql) {
+            self::assertStringNotContainsString('select *', strtolower($sql));
+        }
+        self::assertCount(1, array_filter($workerReads, static fn (string $sql): bool => str_contains($sql, 'arguments_ciphertext')));
+        foreach ([...$metadataReads, ...$fullReads] as $sql) {
+            self::assertStringNotContainsString('arguments_ciphertext', $sql);
+        }
+        foreach ($workerReads as $sql) {
+            self::assertStringNotContainsString('result_ciphertext', $sql);
+        }
+        self::assertCount(1, array_filter($fullReads, static fn (string $sql): bool => str_contains($sql, 'result_ciphertext')));
+    }
+
     public function test_status_projections_poll_without_loading_result_bodies_and_preserve_exact_evidence(): void
     {
         $user = $this->owner();

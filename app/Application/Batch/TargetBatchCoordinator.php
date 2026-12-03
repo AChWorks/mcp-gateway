@@ -16,6 +16,11 @@ use Throwable;
  */
 final readonly class TargetBatchCoordinator
 {
+    private const SUMMARY_COLUMNS = [
+        'id', 'capability_key', 'status', 'execution_mode', 'parallelism',
+        'target_count', 'cancel_requested_at', 'created_at', 'finished_at',
+    ];
+
     public function __construct(
         private TargetBatchPlanner $planner,
         private DeferredBatchAuthority $authority,
@@ -134,7 +139,7 @@ final readonly class TargetBatchCoordinator
             return $this->recoverExisting($existing, $user, $origin, $intent);
         }
 
-        return $this->summary(DB::table('target_batches')->where('id', $id)->firstOrFail());
+        return $this->summary(DB::table('target_batches')->where('id', $id)->firstOrFail(self::SUMMARY_COLUMNS));
     }
 
     /** @param array<string,mixed> $origin
@@ -198,7 +203,7 @@ final readonly class TargetBatchCoordinator
     {
         $batch = $this->owned($user, $origin, $id);
         DB::transaction(function () use ($batch): void {
-            $current = DB::table('target_batches')->where('id', $batch->id)->lockForUpdate()->first();
+            $current = DB::table('target_batches')->where('id', $batch->id)->lockForUpdate()->first(['id', 'finished_at']);
             if ($current === null || $current->finished_at !== null) {
                 return;
             }
@@ -219,7 +224,7 @@ final readonly class TargetBatchCoordinator
             $this->journal->aggregate($current->id);
         }, 3);
 
-        return $this->summary(DB::table('target_batches')->where('id', $id)->firstOrFail());
+        return $this->summary(DB::table('target_batches')->where('id', $id)->firstOrFail(self::SUMMARY_COLUMNS));
     }
 
     /** @param array<string,mixed> $origin
@@ -238,10 +243,7 @@ final readonly class TargetBatchCoordinator
         if ($cursor !== null) {
             $query->where('id', '<', $cursor);
         }
-        $rows = $query->limit($limit + 1)->get([
-            'id', 'capability_key', 'status', 'execution_mode', 'parallelism',
-            'target_count', 'cancel_requested_at', 'created_at', 'finished_at',
-        ]);
+        $rows = $query->limit($limit + 1)->get(self::SUMMARY_COLUMNS);
         $hasMore = $rows->count() > $limit;
         $page = $rows->take($limit);
         // Aggregate only the actor/client-scoped visible page, not the
@@ -260,7 +262,7 @@ final readonly class TargetBatchCoordinator
             ->where('actor_user_id', $user->getKey())
             ->where('source_channel', $origin['source_channel'])
             ->where('client_identity_hash', $origin['client_identity_hash'])
-            ->where('request_id', $requestId)->first();
+            ->where('request_id', $requestId)->first([...self::SUMMARY_COLUMNS, 'request_intent_hash']);
     }
 
     /** @param array<string,mixed> $origin
@@ -331,7 +333,7 @@ final readonly class TargetBatchCoordinator
         $batch = DB::table('target_batches')->where('id', $id)
             ->where('actor_user_id', $user->getKey())
             ->where('source_channel', $origin['source_channel'])
-            ->where('client_identity_hash', $origin['client_identity_hash'])->first();
+            ->where('client_identity_hash', $origin['client_identity_hash'])->first(self::SUMMARY_COLUMNS);
         if ($batch === null) {
             throw new BatchRequestRejection('batch_unavailable', 'Batch not found or not authorized.');
         }

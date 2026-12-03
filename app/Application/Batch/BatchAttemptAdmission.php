@@ -12,6 +12,18 @@ use Illuminate\Support\Facades\DB;
 /** One current Batch attempt. A committed admission marker is not a remote acknowledgement. */
 final class BatchAttemptAdmission
 {
+    // Live authority checks need the current binding and attempt, not the
+    // encrypted input or retained result bodies. Keep the same fresh reads.
+    private const PARENT_COLUMNS = [
+        'id', 'actor_user_id', 'source_channel', 'client_id', 'client_identity_hash',
+        'client_profile_key', 'client_profile_generation', 'authorization_id',
+        'resource_hash', 'cancel_requested_at', 'finished_at',
+    ];
+
+    private const ITEM_COLUMNS = [
+        'id', 'batch_id', 'target_record_id', 'status', 'dispatch_attempt_id', 'lease_expires_at',
+    ];
+
     private ?string $denial = null;
 
     public function __construct(
@@ -31,8 +43,8 @@ final class BatchAttemptAdmission
 
     public function allows(): bool
     {
-        $batch = DB::table('target_batches')->where('id', $this->batch->id)->first();
-        $item = DB::table('target_batch_items')->where('id', $this->item->id)->first();
+        $batch = DB::table('target_batches')->where('id', $this->batch->id)->first(self::PARENT_COLUMNS);
+        $item = DB::table('target_batch_items')->where('id', $this->item->id)->first(self::ITEM_COLUMNS);
         $this->denial = $this->reason($batch, $item);
 
         return $this->denial === null;
@@ -46,8 +58,8 @@ final class BatchAttemptAdmission
     public function admit(Closure $verifyConnector): bool
     {
         return CurrentReadTransaction::run(function () use ($verifyConnector): bool {
-            $batch = DB::table('target_batches')->where('id', $this->batch->id)->lockForUpdate()->first();
-            $item = DB::table('target_batch_items')->where('id', $this->item->id)->lockForUpdate()->first();
+            $batch = DB::table('target_batches')->where('id', $this->batch->id)->lockForUpdate()->first(self::PARENT_COLUMNS);
+            $item = DB::table('target_batch_items')->where('id', $this->item->id)->lockForUpdate()->first(self::ITEM_COLUMNS);
             $this->denial = $this->reason($batch, $item);
             if ($this->denial !== null) {
                 return false;
@@ -60,7 +72,7 @@ final class BatchAttemptAdmission
             // Time moves during those checks, so the authoritative final
             // lease read/conditional marker follows all of them.
             $item = DB::table('target_batch_items')->where('id', $this->item->id)
-                ->lockForUpdate()->first();
+                ->lockForUpdate()->first([...self::ITEM_COLUMNS, 'effect_admitted']);
             $now = now();
             if ($item === null || $item->status !== 'dispatching'
                 || ! hash_equals((string) $item->dispatch_attempt_id, $this->attempt)) {

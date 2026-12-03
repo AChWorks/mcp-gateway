@@ -35,9 +35,14 @@ final readonly class CapabilityCatalog
     }
 
     /** @param Builder<Target> $query */
-    public function scope(Builder $query, User $user): void
+    public function scope(Builder $query, User $user, ?string $connector = null): void
     {
         $providers = $this->providers();
+        if ($connector !== null) {
+            // Other connector permissions cannot admit a row of this type.
+            // Keep fresh authorization and deny predicates for the selected provider.
+            $providers = array_intersect_key($providers, [$connector => true]);
+        }
         $query->where(function (Builder $query) use ($providers, $user): void {
             $query->whereRaw('1 = 0');
             foreach ($providers as $type => $provider) {
