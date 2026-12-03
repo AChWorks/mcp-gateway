@@ -44,14 +44,14 @@ final class GenericMcpTargetTest extends TestCase
         return User::query()->create(['name' => 'Fixture owner', 'email' => 'owner@example.test', 'password' => 'Test-only-password-123!', 'role' => 'owner', 'target_scope_mode' => 'all', 'access_enabled' => true, 'ai_access_enabled' => true]);
     }
 
-    private function register(string $mode = 'bearer'): Target
+    private function register(string $mode = 'bearer', string $token = 'fixture-secret-one'): Target
     {
         return app(GenericMcpTargetAdapter::class)->register([
             'target_id' => 'mcp-demo',
             'display_name' => 'MCP demo',
             'mcp_endpoint_url' => 'https://peer.example.test/mcp/',
             'mcp_auth_mode' => $mode,
-            'mcp_bearer_token' => $mode === 'bearer' ? 'fixture-secret-one' : null,
+            'mcp_bearer_token' => $mode === 'bearer' ? $token : null,
         ]);
     }
 
@@ -96,20 +96,136 @@ final class GenericMcpTargetTest extends TestCase
         $list = $operations->catalog($owner, 'mcp-demo');
         self::assertTrue($list['ok'], json_encode($list));
         self::assertSame('cursor-two', $list['next_cursor']);
+        self::assertTrue($list['projection']['complete']);
+        self::assertSame('first', $list['tools'][0]->name);
         self::assertTrue($list['has_more']);
         self::assertFalse($list['catalog_complete']);
         $detail = $operations->detail($owner, 'mcp-demo', 'new.echo');
         self::assertTrue($detail['ok'], json_encode($detail));
         self::assertTrue($secondPage);
+        self::assertTrue($detail['projection']['complete']);
+        self::assertSame('new.echo', $detail['tool']->name);
         $result = $operations->execute($owner, 'mcp-demo', 'new.echo', '{"object":{},"array":[],"nested":{"flag":false}}');
         self::assertTrue($result['ok'], json_encode($result));
         self::assertSame('completed', $result['outcome']);
         self::assertSame('{"object":{},"array":[],"echo":"[redacted]"}', json_encode($result['result']->structuredContent));
+        self::assertSame(['complete' => false, 'redacted_values' => 1, 'omitted_members' => 0], $result['projection']);
         self::assertSame(1, $calls);
         $adapter->disconnect($target);
         self::assertNull(GenericMcpTargetConfig::credential($target));
         $result = $operations->execute($owner, 'mcp-demo', 'new.echo');
         self::assertSame('not_executed', $result['outcome']);
+        self::assertSame(1, $calls);
+    }
+
+    public function test_projection_reports_credential_overlap_without_renaming_identities_or_colliding_members(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register('bearer', 'test');
+        $calls = 0;
+        $schema = ['type' => 'object', 'properties' => (object) [
+            'testArg' => ['type' => 'number'],
+            '[redacted]Arg' => ['type' => 'string'],
+            'safe' => ['type' => 'boolean'],
+        ]];
+        Http::fake(function (Request $request) use (&$calls, $schema) {
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer test'));
+            $wire = json_decode($request->body());
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [
+                    ['name' => 'test.echo', 'inputSchema' => ['type' => 'object']],
+                    ['name' => 'echo', 'inputSchema' => $schema],
+                    ['name' => 'normal', 'inputSchema' => ['type' => 'object']],
+                ]],
+                'tools/call' => (function () use ($wire, &$calls) {
+                    $calls++;
+                    self::assertSame($calls === 1 ? 'echo' : 'test.echo', $wire->params->name);
+                    self::assertSame('{"testArg":42,"[redacted]Arg":"safe","obj":{},"arr":[]}', json_encode($wire->params->arguments));
+
+                    return ['content' => [], 'structuredContent' => (object) [
+                        '[redacted]Key' => 'keep this',
+                        'testKey' => 'omit this',
+                        'emptyObject' => (object) [],
+                        'emptyList' => [],
+                        'echo' => 'Bearer test',
+                    ]];
+                })(),
+            };
+
+            return Http::response(json_encode(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => [
+                'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+            ]], JSON_THROW_ON_ERROR), 200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $operations = app(GenericMcpOperations::class);
+        $list = $operations->catalog($owner, 'mcp-demo');
+        self::assertTrue($list['ok']);
+        self::assertSame(['echo', 'normal'], array_map(static fn ($tool) => $tool->name, $list['tools']));
+        self::assertSame(['complete' => false, 'redacted_values' => 1, 'omitted_members' => 1, 'omitted_tools' => 1], $list['projection']);
+        self::assertSame(['redacted_tool_identity', 'redacted_tool_metadata'], array_column($list['catalog_issues'], 'reason'));
+        self::assertArrayNotHasKey('name', $list['catalog_issues'][0]);
+        self::assertSame('echo', $list['catalog_issues'][1]['name']);
+        $detail = $operations->detail($owner, 'mcp-demo', 'echo');
+        self::assertTrue($detail['identity_available']);
+        self::assertFalse($detail['projection']['complete']);
+        self::assertSame('{"[redacted]Arg":{"type":"string"},"safe":{"type":"boolean"}}', json_encode($detail['tool']->inputSchema->properties));
+        $hidden = $operations->detail($owner, 'mcp-demo', 'test.echo');
+        self::assertTrue($hidden['ok']);
+        self::assertFalse($hidden['identity_available']);
+        self::assertFalse(property_exists($hidden['tool'], 'name'));
+        self::assertFalse($hidden['projection']['complete']);
+        self::assertStringNotContainsString('test.echo', json_encode([$list, $hidden]));
+        self::assertStringNotContainsString('testArg', json_encode([$list, $detail]));
+        foreach (['echo', 'test.echo'] as $name) {
+            // Redaction applies only on return. A caller who legitimately
+            // knows the exact identity may still use it and its raw arguments.
+            $result = $operations->execute($owner, 'mcp-demo', $name, '{"testArg":42,"[redacted]Arg":"safe","obj":{},"arr":[]}');
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertSame('completed', $result['outcome']);
+            self::assertSame(['complete' => false, 'redacted_values' => 1, 'omitted_members' => 1], $result['projection']);
+            self::assertSame('{"[redacted]Key":"keep this","emptyObject":{},"emptyList":[],"echo":"[redacted]"}', json_encode($result['result']->structuredContent));
+        }
+        self::assertSame(2, $calls);
+    }
+
+    public function test_projection_reports_standard_member_name_overlap_without_disallowing_known_exact_call(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register('bearer', 'name');
+        $calls = 0;
+        Http::fake(function (Request $request) use (&$calls) {
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer name'));
+            $wire = json_decode($request->body());
+            if ($wire->method === 'tools/call') {
+                self::assertSame('plain.echo', $wire->params->name);
+                $calls++;
+            }
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'plain.echo', 'inputSchema' => ['type' => 'object']]]],
+                'tools/call' => ['content' => [], 'structuredContent' => ['value' => 'ok']],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => [
+                'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+            ]], 200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $operations = app(GenericMcpOperations::class);
+        $list = $operations->catalog($owner, 'mcp-demo');
+        self::assertTrue($list['ok']);
+        self::assertSame([], $list['tools']);
+        self::assertSame(['complete' => false, 'redacted_values' => 0, 'omitted_members' => 1, 'omitted_tools' => 1], $list['projection']);
+        self::assertSame('redacted_tool_identity', $list['catalog_issues'][0]['reason']);
+        $detail = $operations->detail($owner, 'mcp-demo', 'plain.echo');
+        self::assertFalse($detail['identity_available']);
+        self::assertFalse($detail['projection']['complete']);
+        self::assertSame('{"type":"object"}', json_encode($detail['tool']->inputSchema));
+        $result = $operations->execute($owner, 'mcp-demo', 'plain.echo');
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('completed', $result['outcome']);
+        self::assertTrue($result['projection']['complete']);
         self::assertSame(1, $calls);
     }
 

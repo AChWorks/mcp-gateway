@@ -39,10 +39,12 @@ final readonly class GenericMcpOperations
                 $page = $this->client->page($connection, $guard, $cursor);
                 $tools = [];
                 $issues = [];
+                $loss = ['redacted_values' => 0, 'omitted_members' => 0, 'omitted_tools' => 0];
                 foreach ($page['tools'] as $index => $tool) {
                     $problem = $this->client->schemaProblem($tool, $connection->protocol->isModern());
+                    $projected = $this->projectTool($connection, $tool);
                     if ($problem !== null) {
-                        $issues[] = ['index' => $index, 'name' => $tool instanceof stdClass ? ($tool->name ?? null) : null, 'reason' => $problem];
+                        $issues[] = ['index' => $index, 'name' => $projected['name'], 'reason' => $problem];
                     }
                     if ($search !== null && $search !== '') {
                         $matches = false;
@@ -55,19 +57,67 @@ final readonly class GenericMcpOperations
                             continue;
                         }
                     }
-                    $tools[] = $tool;
+                    $projection = $projected['projection'];
+                    $loss['redacted_values'] += $projection['redacted_values'];
+                    $loss['omitted_members'] += $projection['omitted_members'];
+                    if ($projected['identity_redacted']) {
+                        $loss['omitted_tools']++;
+                        $issues[] = ['index' => $index, 'reason' => 'redacted_tool_identity', 'projection' => $projection];
+
+                        continue;
+                    }
+                    if (! $projection['complete']) {
+                        $issues[] = ['index' => $index, 'name' => $projected['name'], 'reason' => 'redacted_tool_metadata', 'projection' => $projection];
+                    }
+                    $tools[] = $projected['tool'];
                 }
                 $next = $page['next_cursor'];
-                $safeNext = $connection->redactSecrets($next, true);
+                $cursorProjection = $connection->projectSecrets($next);
+                $cursorAvailable = $cursorProjection['redacted_values'] === 0;
 
-                return ['ok' => true, 'tools' => $connection->redactSecrets($tools, true),
-                    'catalog_issues' => $connection->redactSecrets($issues, true),
-                    'next_cursor' => $next === $safeNext ? $next : null,
-                    'has_more' => $next !== null, 'cursor_available' => $next === $safeNext,
+                return ['ok' => true, 'tools' => $tools,
+                    'catalog_issues' => $issues,
+                    'projection' => ['complete' => array_sum($loss) === 0, ...$loss],
+                    'next_cursor' => $cursorAvailable ? $next : null,
+                    'has_more' => $next !== null, 'cursor_available' => $cursorAvailable,
                     'search_scope' => 'current_page', 'page_complete' => true,
                     'catalog_complete' => $cursor === null && $next === null,
                     'protocol' => $connection->protocol->value];
             });
+    }
+
+    /**
+     * An exact tool name is either safely disclosed or unavailable; a
+     * redaction placeholder must never masquerade as a callable identity.
+     *
+     * @return array{tool:mixed,name:?string,identity_redacted:bool,projection:array{complete:bool,redacted_values:int,omitted_members:int}}
+     */
+    private function projectTool(OutboundMcpConnection $connection, mixed $tool): array
+    {
+        $projected = $connection->projectSecrets($tool);
+        $name = $tool instanceof stdClass && is_string($tool->name ?? null) ? $tool->name : null;
+        $safeTool = $projected['value'];
+        $identityRedacted = $name !== null && (
+            ! $safeTool instanceof stdClass || ($safeTool->name ?? null) !== $name
+            || $connection->projectSecrets($name)['redacted_values'] > 0
+        );
+        if ($identityRedacted && $safeTool instanceof stdClass) {
+            unset($safeTool->name);
+        }
+
+        return ['tool' => $safeTool, 'name' => $identityRedacted ? null : $name,
+            'identity_redacted' => $identityRedacted,
+            'projection' => $this->projectionEvidence($projected)];
+    }
+
+    /**
+     * @param  array{value:mixed,redacted_values:int,omitted_members:int}  $projected
+     * @return array{complete:bool,redacted_values:int,omitted_members:int}
+     */
+    private function projectionEvidence(array $projected): array
+    {
+        return ['complete' => $projected['redacted_values'] === 0 && $projected['omitted_members'] === 0,
+            'redacted_values' => $projected['redacted_values'], 'omitted_members' => $projected['omitted_members']];
     }
 
     /** @return array<string,mixed> */
@@ -77,7 +127,10 @@ final readonly class GenericMcpOperations
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name): array {
                 $tool = $this->client->find($connection, $guard, $name);
 
-                return ['ok' => true, 'tool' => $connection->redactSecrets($tool, true),
+                $projected = $this->projectTool($connection, $tool);
+
+                return ['ok' => true, 'tool' => $projected['tool'],
+                    'identity_available' => ! $projected['identity_redacted'], 'projection' => $projected['projection'],
                     'schema_problem' => $this->client->schemaProblem($tool, $connection->protocol->isModern()),
                     'protocol' => $connection->protocol->value];
             });
@@ -102,11 +155,12 @@ final readonly class GenericMcpOperations
                     $markCall();
                 }, $tool, $arguments);
                 $failed = ($result['isError'] ?? false) === true;
+                $projected = $connection->projectSecrets((object) $result);
 
                 return ['ok' => ! $failed, 'outcome' => $failed ? 'unknown' : 'completed',
                     ...($failed ? ['error' => 'downstream_tool_error', 'retry_safe' => false,
                         '_diagnostics' => $connection->redactSecrets($this->transport->toolErrorEvidence($result, $connection->authorizationHeader() ?? ''))] : []),
-                    'result' => $connection->redactSecrets((object) $result, true),
+                    'result' => $projected['value'], 'projection' => $this->projectionEvidence($projected),
                     'protocol' => $connection->protocol->value];
             });
     }
@@ -146,7 +200,8 @@ final readonly class GenericMcpOperations
             $details = $result['_diagnostics'] ?? [];
             unset($result['_diagnostics']);
             $this->activity->record($reference, $label, $ok ? 'success' : 'unknown', $target,
-                $ok ? null : 'downstream_tool_error', $ok ? [] : [...$details, 'request_not_sent' => false, 'retry_safe' => false]);
+                $ok ? null : 'downstream_tool_error', $ok ? [] : [...$details, 'request_not_sent' => false,
+                    'effect_unconfirmed' => true, 'retry_safe' => false, 'failure_origin' => 'downstream_mcp', 'failure_stage' => 'operation']);
 
             return ['target_id' => $target->target_id, ...$result, 'diagnostic_reference' => $reference];
         } catch (OutboundMcpFailure $exception) {

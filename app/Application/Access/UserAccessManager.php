@@ -32,7 +32,7 @@ final readonly class UserAccessManager
         // and confirmed grants. Scope independently determines reachability.
         $defaults = [
             ...($allowSshPermissionChanges ? [] : $this->defaultSshDenials($role)),
-            ...($reviewedGenericMcp ? [] : $this->defaultGenericMcpDenials($role)),
+            ...($reviewedGenericMcp ? [] : $role->unreviewedGenericMcpDenials()),
         ];
 
         $user = DB::transaction(function () use ($attributes, $role, $scope, $deniedPermissions, $defaults): User {
@@ -141,16 +141,10 @@ final readonly class UserAccessManager
                 static fn (string $permission): bool => $currentRole === GatewayRole::Owner
                     || ! $currentRole->allows(GatewayPermission::from($permission)),
             ));
-            $preservedMcp = [];
-            if (! $reviewedGenericMcp) {
-                $preservedMcp = DB::table('user_permission_denials')->where('user_id', $lockedUser->getKey())
-                    ->whereIn('permission', $this->defaultGenericMcpDenials($role))->pluck('permission')->all();
-                foreach (GatewayPermission::genericMcpCapabilities() as $permission) {
-                    if ($role->allows($permission) && ($currentRole === GatewayRole::Owner || ! $currentRole->allows($permission))) {
-                        $preservedMcp[] = $permission->value;
-                    }
-                }
-            }
+            $preservedMcp = $reviewedGenericMcp ? [] : $role->unreviewedGenericMcpDenials(
+                $currentRole,
+                $this->globalDenials($lockedUser),
+            );
             $nextDenials = array_values(array_unique([
                 ...$deniedPermissions,
                 ...$preservedMcp,
@@ -477,15 +471,6 @@ final readonly class UserAccessManager
             static fn (GatewayPermission $permission): string => $permission->value,
             array_filter(GatewayPermission::sshCapabilities(),
                 static fn (GatewayPermission $permission): bool => $role->allows($permission)),
-        ));
-    }
-
-    /** @return list<string> */
-    private function defaultGenericMcpDenials(GatewayRole $role): array
-    {
-        return $role === GatewayRole::Owner ? [] : array_values(array_map(
-            static fn (GatewayPermission $permission): string => $permission->value,
-            array_filter(GatewayPermission::genericMcpCapabilities(), $role->allows(...)),
         ));
     }
 

@@ -42,18 +42,54 @@ final readonly class OutboundMcpConnection
      */
     public function redactSecrets(mixed $value, bool $preserveObjects = false): mixed
     {
+        return self::redactValue($value, $this->secrets(), $preserveObjects);
+    }
+
+    /**
+     * Loss-aware projection of remote JSON. Redact values but omit affected
+     * member names rather than rename them: renaming can collide with another
+     * real member. Counts describe loss without exposing sensitive paths.
+     *
+     * @return array{value:mixed,redacted_values:int,omitted_members:int}
+     */
+    public function projectSecrets(mixed $value): array
+    {
+        $loss = ['redacted_values' => 0, 'omitted_members' => 0];
+        $projected = self::redactValue($value, $this->secrets(), true, $loss);
+
+        return ['value' => $projected, ...$loss];
+    }
+
+    /** @return list<string> */
+    private function secrets(): array
+    {
         $token = is_string($this->authorization) && str_starts_with($this->authorization, 'Bearer ') ? substr($this->authorization, 7) : '';
         $secrets = array_values(array_filter([$this->authorization, $token, $this->sessionId],
             static fn (?string $secret): bool => $secret !== null && $secret !== ''));
         usort($secrets, static fn (string $left, string $right): int => strlen($right) <=> strlen($left));
 
-        return self::redactValue($value, $secrets, $preserveObjects);
+        return $secrets;
     }
 
-    /** @param list<string> $secrets */
-    private static function redactValue(mixed $value, array $secrets, bool $preserveObjects): mixed
+    /**
+     * @param  list<string>  $secrets
+     * @param  array{redacted_values:int,omitted_members:int}|null  $loss
+     */
+    private static function redactValue(mixed $value, array $secrets, bool $preserveObjects, ?array &$loss = null): mixed
     {
         if (is_string($value)) {
+            if ($loss !== null) {
+                // Count matches even when the fixed marker equals the result.
+                // Simultaneous replacement avoids reprocessing our own marker.
+                if (self::containsSecret($value, $secrets)) {
+                    $loss['redacted_values']++;
+
+                    return strtr($value, array_fill_keys($secrets, '[redacted]'));
+                }
+
+                return $value;
+            }
+
             return str_replace($secrets, '[redacted]', $value);
         }
         $object = $value instanceof \stdClass;
@@ -65,11 +101,34 @@ final readonly class OutboundMcpConnection
         }
         $result = [];
         foreach ($value as $key => $item) {
-            $safeKey = is_string($key) ? str_replace($secrets, '[redacted]', $key) : $key;
-            $result[$safeKey] = self::redactValue($item, $secrets, $preserveObjects);
+            if ($loss !== null) {
+                // PHP converts numeric JSON object keys to integers when
+                // extracting members. They are still names, not list indices.
+                if (($object || is_string($key)) && self::containsSecret((string) $key, $secrets)) {
+                    $loss['omitted_members']++;
+
+                    continue;
+                }
+                $safeKey = $key;
+            } else {
+                $safeKey = is_string($key) ? str_replace($secrets, '[redacted]', $key) : $key;
+            }
+            $result[$safeKey] = self::redactValue($item, $secrets, $preserveObjects, $loss);
         }
 
         return $object && $preserveObjects ? (object) $result : $result;
+    }
+
+    /** @param list<string> $secrets */
+    private static function containsSecret(string $value, array $secrets): bool
+    {
+        foreach ($secrets as $secret) {
+            if (str_contains($value, $secret)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return array<string, mixed> */

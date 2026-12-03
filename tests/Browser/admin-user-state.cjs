@@ -403,6 +403,64 @@ async function run(browser, javaScriptEnabled) {
         await page.goto(editUrl);
         await state(page, { role: 'viewer', scope: 'selected', enabled: false, ai: false, denials: [] });
 
+        // Do not follow a preview link here: reproduce native Role select
+        // -> unrelated validation error -> corrected retry. JS intentionally
+        // reviews the new Role and unchecks execute, while native has no
+        // newly eligible checkbox until the server renders the failed draft.
+        const reviewedRole = page.locator('input[name="generic_mcp_reviewed_role"]');
+        await page.locator('#role').selectOption('operator');
+        if (javaScriptEnabled) {
+            assert.equal(await reviewedRole.inputValue(), 'operator');
+            await page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]').uncheck();
+        } else {
+            assert.equal(await reviewedRole.inputValue(), 'viewer');
+            assert.ok(await page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]').isDisabled());
+        }
+        await page.locator('#current_password').fill('Wrong-Owner-Password!234');
+        await post(page, 'Save user access');
+        assert.equal(await page.locator('#current_password-error').count(), 1);
+        assert.equal(await reviewedRole.inputValue(), 'operator');
+        const executionDeny = page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]');
+        assert.equal(await executionDeny.isChecked(), !javaScriptEnabled);
+        assert.ok(await executionDeny.isEnabled());
+        const corrected = [...sshDenials, ...(javaScriptEnabled ? [] : ['mcp.tools.execute'])];
+        await setDenials(page, corrected);
+        await page.locator('#current_password').fill(ownerPassword);
+        await post(page, 'Save user access');
+        await reopen(page, name);
+        await state(page, { role: 'operator', scope: 'selected', enabled: false, ai: false, denials: corrected });
+
+        // Same native mismatch on a fresh Create form; compare a deliberately
+        // reviewed JS removal. Both retry the real server-rendered controls.
+        const retryName = 'Browser role retry ' + suffix;
+        await page.goto(base + '/admin/users/create?preview_role=viewer');
+        await page.locator('#name').fill(retryName);
+        await page.locator('#email').fill('browser-role-retry-' + suffix.toLowerCase() + '@example.test');
+        await page.locator('#password').fill('User-Browser-Password!234');
+        await page.locator('#password_confirmation').fill('User-Browser-Password!234');
+        await page.locator('#role').selectOption('operator');
+        if (javaScriptEnabled) {
+            await expand(page);
+            await page.locator('input[value="mcp.tools.execute"][name="denied_permissions[]"]').uncheck();
+        } else {
+            assert.equal(await reviewedRole.inputValue(), 'viewer');
+        }
+        await page.locator('#current_password').fill('Wrong-Owner-Password!234');
+        await post(page, 'Create user');
+        assert.equal(await page.locator('#current_password-error').count(), 1);
+        assert.equal(await reviewedRole.inputValue(), 'operator');
+        assert.equal(await executionDeny.isChecked(), !javaScriptEnabled);
+        assert.ok(await page.locator('input[value="mcp.tools.inspect"][name="denied_permissions[]"]').isChecked());
+        const createCorrected = [...corrected, 'mcp.tools.inspect'];
+        await setDenials(page, createCorrected);
+        await page.locator('#password').fill('User-Browser-Password!234');
+        await page.locator('#password_confirmation').fill('User-Browser-Password!234');
+        await page.locator('#current_password').fill(ownerPassword);
+        await post(page, 'Create user');
+        await reopen(page, retryName);
+        await state(page, { role: 'operator', scope: 'selected', enabled: true, ai: false, denials: createCorrected });
+        console.log('PASS: native unreviewed Role failure/retry and deliberate reviewed JS draft preservation on both Edit and Create; ' + suffix);
+
         // Group editors reuse the same permission-category divider style,
         // but must not inherit User role-specific SSH control initialization.
         await page.goto(base + '/admin/target-groups/create');

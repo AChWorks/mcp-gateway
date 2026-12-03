@@ -11,7 +11,15 @@
     $selectedUserRole = \App\Domain\Access\GatewayRole::tryFrom((string) old('role', $previewRole?->value ?? 'operator'))
         ?? \App\Domain\Access\GatewayRole::Operator;
     $selectedDenials = old('denied_permissions', $hasSubmittedRestrictions ? [] : $defaultDenials);
-    $selectedDenials = is_array($selectedDenials) ? $selectedDenials : [];
+    $selectedDenials = is_array($selectedDenials) ? array_values(array_filter($selectedDenials, 'is_string')) : [];
+    // A failed native Role change may submit controls rendered for another
+    // Role. Repair the unreviewed choices before issuing a new form marker.
+    if ($hasSubmittedRestrictions && (old('role') !== $selectedUserRole->value
+        || old('generic_mcp_reviewed_role') !== $selectedUserRole->value)) {
+        $selectedDenials = array_values(array_unique([
+            ...$selectedDenials, ...$selectedUserRole->unreviewedGenericMcpDenials(),
+        ]));
+    }
     $checkedRestrictionCount = count(array_filter($permissions, static fn ($permission): bool =>
         $selectedUserRole !== \App\Domain\Access\GatewayRole::Owner
         && $selectedUserRole->allows($permission)

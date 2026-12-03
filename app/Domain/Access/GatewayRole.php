@@ -78,6 +78,27 @@ enum GatewayRole: string
         };
     }
 
+    /**
+     * The existing default-deny contract for a Role whose MCP choices have
+     * not been reviewed. Use the same policy for persisted writes and for
+     * repairing a failed native form before its new Role is presented.
+     *
+     * @param  list<string>  $storedDenials
+     * @return list<string>
+     */
+    public function unreviewedGenericMcpDenials(?self $previousRole = null, array $storedDenials = []): array
+    {
+        if ($this === self::Owner) {
+            return [];
+        }
+
+        return array_values(array_map(
+            static fn (GatewayPermission $permission): string => $permission->value,
+            array_filter(GatewayPermission::genericMcpCapabilities(), fn (GatewayPermission $permission): bool => $this->allows($permission) && ($previousRole === null || $previousRole === self::Owner
+                    || ! $previousRole->allows($permission) || in_array($permission->value, $storedDenials, true))),
+        ));
+    }
+
     public function allows(GatewayPermission $permission): bool
     {
         return in_array($permission, $this->permissions(), true);

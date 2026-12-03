@@ -12,7 +12,7 @@
         ?? \App\Domain\Access\GatewayRole::Operator;
     $previewIsUnsaved = ! $hasSubmittedRestrictions && $selectedUserRole !== $managedUser->role;
     $selectedDenials = old('denied_permissions', $hasSubmittedRestrictions ? [] : $deniedPermissions);
-    $selectedDenials = is_array($selectedDenials) ? $selectedDenials : [];
+    $selectedDenials = is_array($selectedDenials) ? array_values(array_filter($selectedDenials, 'is_string')) : [];
     // A first-time promotion from Viewer or unrestricted Owner must show
     // fail-closed SSH defaults in native Role preview. Never overwrite an
     // explicit failed draft or an SSH-eligible account's stored grant choices.
@@ -25,12 +25,15 @@
                 \App\Domain\Access\GatewayPermission::sshCapabilities()),
         ]));
     }
-    if ($previewIsUnsaved) {
-        foreach (\App\Domain\Access\GatewayPermission::genericMcpCapabilities() as $permission) {
-            if ($selectedUserRole->allows($permission) && ($managedUser->role === \App\Domain\Access\GatewayRole::Owner || ! $managedUser->role->allows($permission))) {
-                $selectedDenials[] = $permission->value;
-            }
-        }
+    // Old input selects the requested Role, not evidence that its permission
+    // choices were displayed/reviewed. Reconcile unreviewed draft choices
+    // with the same policy used by the write path before issuing a marker.
+    if ($previewIsUnsaved || ($hasSubmittedRestrictions && (old('role') !== $selectedUserRole->value
+        || old('generic_mcp_reviewed_role') !== $selectedUserRole->value))) {
+        $selectedDenials = array_values(array_unique([
+            ...$selectedDenials,
+            ...$selectedUserRole->unreviewedGenericMcpDenials($managedUser->role, $deniedPermissions),
+        ]));
     }
     $checkedRestrictionCount = count(array_filter($permissions, static fn ($permission): bool =>
         $selectedUserRole !== \App\Domain\Access\GatewayRole::Owner

@@ -138,7 +138,7 @@ final class UserController extends Controller
                     ->withInput($request->only([
                         'name', 'email', 'role', 'target_scope_mode',
                         'access_enabled', 'ai_access_enabled', 'self_created_target_access', 'denied_permissions',
-                        'ssh_permissions_reviewed', 'confirm_ssh_permission_changes',
+                        'ssh_permissions_reviewed', 'confirm_ssh_permission_changes', 'generic_mcp_reviewed_role',
                     ]))
                     ->withErrors([
                         'access_enabled' => __('Create or enable another owner before disabling or demoting the last recoverable owner.'),
