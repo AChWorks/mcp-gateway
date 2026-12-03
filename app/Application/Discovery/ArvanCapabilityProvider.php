@@ -36,58 +36,20 @@ final readonly class ArvanCapabilityProvider implements CapabilityProvider
     public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage
     {
         $result = $this->operations->catalog($user, $target->target_id, (int) ($cursor ?? 0), $limit,
-            summaryOnly: true, discoveryGuard: $guard, summaryFilter: $matches === null ? null : fn (array $operation): bool => $matches($this->entry($operation)), withProjection: true);
-        if (($result['ok'] ?? false) !== true) {
-            return CapabilityPage::failure($result);
-        }
-        $items = [];
-        $complete = ($result['catalog_projection']['complete'] ?? false) === true;
-        foreach ($result['operations'] as $index => $operation) {
-            $projection = $result['definition_projections'][$index];
-            $knownIncomplete = $projection['complete'] === false;
-            $complete = $complete && ! $knownIncomplete;
-            $items[] = [...$this->entry($operation, ! $knownIncomplete), 'definition_projection' => $projection];
-        }
+            summaryOnly: true, discoveryGuard: $guard, summaryFilter: $matches === null ? null : fn (array $operation): bool => $matches(HttpCapabilityProjection::entry($operation)), withProjection: true);
 
-        return new CapabilityPage($items, $result['next_offset'] === null ? null : (string) $result['next_offset'],
-            $complete, $complete ? 'available' : 'projection_incomplete',
-            ['catalog_projection' => $result['catalog_projection']]);
-    }
-
-    /**
-     * @param  array<string,mixed>  $operation
-     * @return array<string,mixed>
-     */
-    private function entry(array $operation, bool $detailAvailable = true): array
-    {
-        return CapabilityEntry::make(['kind' => 'http', 'method' => $operation['method'], 'path' => $operation['path']],
-            $operation['method'].' '.$operation['path'], $operation['operation_id'], $operation['summary'],
-            CapabilityEntry::groups($operation['tags']), [], $detailAvailable);
+        return HttpCapabilityProjection::page($result);
     }
 
     public function detail(User $user, Target $target, array $identity, Closure $guard): array
     {
-        if (($identity['kind'] ?? null) !== 'http' || ! is_string($identity['method'] ?? null)
-            || ! is_string($identity['path'] ?? null) || ! str_starts_with($identity['path'], '/')) {
+        if (! HttpCapabilityProjection::validIdentity($identity)) {
             return ['ok' => false, 'error' => 'invalid_identity'];
         }
         $result = $this->operations->catalog($user, $target->target_id, 0, 1,
             exactMethod: $identity['method'], exactPath: $identity['path'], discoveryGuard: $guard, withProjection: true);
-        if (($result['ok'] ?? false) !== true) {
-            return $result;
-        }
-        $catalogProjection = $result['catalog_projection'];
-        if ($result['total'] !== 1) {
-            return ['ok' => false, 'error' => $result['total'] === 0
-                ? ($catalogProjection['complete'] ? 'operation_not_found' : 'operation_unconfirmed') : 'ambiguous_operation',
-                'catalog_projection' => $catalogProjection];
-        }
 
-        $projection = $result['definition_projections'][0];
-
-        return ['ok' => true, 'operation' => $result['operations'][0], 'catalog_projection' => $catalogProjection, 'definition_projection' => $projection,
-            ...($projection['complete'] === true ? ['invocation' => ['tool' => 'arvan-api-request',
-                'arguments' => ['target_id' => $target->target_id, 'method' => $identity['method'], 'path' => $identity['path']],
-                'note' => 'Resolve path template parameters using the operation schema; the request path is relative to the registered API root.']] : [])];
+        return HttpCapabilityProjection::detail($result, $identity, $target->target_id, 'arvan-api-request',
+            'Resolve path template parameters using the operation schema; the request path is relative to the registered API root.');
     }
 }

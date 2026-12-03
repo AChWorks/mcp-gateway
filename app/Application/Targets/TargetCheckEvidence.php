@@ -21,6 +21,10 @@ final class TargetCheckEvidence
 
     public const ARVAN_AUTH = 'arvan_auth';
 
+    public const REST_HTTPS = 'rest_https';
+
+    public const REST_AUTH = 'rest_auth';
+
     public const GENERIC_MCP = 'generic_mcp_catalog';
 
     private static function slot(Target $target, string $kind): Builder

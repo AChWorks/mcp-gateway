@@ -5,6 +5,7 @@ namespace App\Application\Targets;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\SshDirect\SshDirectTargetAdapter;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetAdapter;
 use Illuminate\Contracts\Container\Container;
@@ -22,6 +23,7 @@ final class TargetConnectorRegistry
         'ssh_direct' => SshDirectTargetAdapter::class,
         'arvancloud' => ArvanApiTargetAdapter::class,
         'generic_mcp' => GenericMcpTargetAdapter::class,
+        'generic_rest' => GenericRestTargetAdapter::class,
     ];
 
     /** @var array<string, TargetConnectorAdapter> */

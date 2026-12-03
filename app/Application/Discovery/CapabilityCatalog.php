@@ -16,6 +16,7 @@ final readonly class CapabilityCatalog
         GenericMcpCapabilityProvider::class,
         WordpressCapabilityProvider::class,
         ArvanCapabilityProvider::class,
+        RestCapabilityProvider::class,
         SshCapabilityProvider::class,
     ];
 
