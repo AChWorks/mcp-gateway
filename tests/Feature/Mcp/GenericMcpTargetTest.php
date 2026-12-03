@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Application\Access\UserAccessManager;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Targets\GenericMcpOperations;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
@@ -166,6 +167,17 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame(['redacted_tool_identity', 'redacted_tool_metadata'], array_column($list['catalog_issues'], 'reason'));
         self::assertArrayNotHasKey('name', $list['catalog_issues'][0]);
         self::assertSame('echo', $list['catalog_issues'][1]['name']);
+        $discovery = app(CapabilityDiscovery::class);
+        $page = $discovery->discover($owner, 'operations', targetId: 'mcp-demo');
+        self::assertSame(['echo', 'normal'], array_column($page['items'], 'name'));
+        self::assertFalse($page['coverage_complete']);
+        self::assertFalse($page['items'][0]['detail_available']);
+        self::assertTrue($page['items'][1]['detail_available']);
+        self::assertSame($list['projection'], $page['coverage'][0]['evidence']['projection']);
+        $projectedDetail = $discovery->detail($owner, 'mcp-demo', $page['items'][0]['identity']);
+        self::assertFalse($projectedDetail['projection']['complete']);
+        self::assertArrayNotHasKey('invocation', $projectedDetail);
+        self::assertSame(0, $calls);
         $detail = $operations->detail($owner, 'mcp-demo', 'echo');
         self::assertTrue($detail['identity_available']);
         self::assertFalse($detail['projection']['complete']);

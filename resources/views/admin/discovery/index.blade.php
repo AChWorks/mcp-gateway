@@ -103,6 +103,9 @@
                     <span class="muted">{{ __('Reference') }}: <code>{{ $coverage['evidence']['diagnostic_reference'] }}</code></span>
                 @endif
             </p>
+            @if(isset($coverage['evidence']['next_step']))
+                <p class="muted">{{ __($coverage['evidence']['next_step']) }}</p>
+            @endif
         @endforeach
         @if($result['items'] === [])
             <p class="empty-state">{{ $result['next_cursor'] !== null ? __('No matching capabilities in this page. Continue to examine more.') : ($result['coverage_complete'] ? __('No matching capabilities in the examined live range.') : __('Results are incomplete. Unavailable catalogs may contain additional capabilities.')) }}</p>

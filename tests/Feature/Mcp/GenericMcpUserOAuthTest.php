@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Application\Access\VerifiedExecutionContext;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Targets\GenericMcpOperations;
 use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
@@ -192,6 +193,13 @@ final class GenericMcpUserOAuthTest extends TestCase
         }
         self::assertSame(2, $target->credentials()->count());
         self::assertNull(GenericMcpTargetConfig::credential($target));
+        $discovery = app(CapabilityDiscovery::class);
+        foreach ([$owner, $other] as $actor) {
+            $page = $discovery->discover($actor, 'operations', targetId: 'personal-peer');
+            self::assertTrue($page['coverage_complete']);
+            self::assertSame(['echo'], array_column($page['items'], 'name'));
+            self::assertTrue($discovery->detail($actor, 'personal-peer', $page['items'][0]['identity'])['ok']);
+        }
 
         $scopeRequired = true;
         $result = app(GenericMcpOperations::class)->execute($other, 'personal-peer', 'echo');
@@ -204,6 +212,12 @@ final class GenericMcpUserOAuthTest extends TestCase
         self::assertFalse(DownstreamOAuthGrantScope::forUser($target, $owner)->credentials(GenericMcpOAuth::PURPOSE)->exists());
         self::assertTrue(DownstreamOAuthGrantScope::forUser($target, $other)->credentials(GenericMcpOAuth::PURPOSE)->exists());
         $this->get($base.'/oauth-account')->assertOk()->assertSee('Not linked');
+        request()->attributes->remove(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
+        $unlinked = $discovery->discover($owner, 'operations', targetId: 'personal-peer');
+        self::assertFalse($unlinked['coverage_complete']);
+        self::assertSame('oauth_link_required', $unlinked['coverage'][0]['status']);
+        self::assertStringContainsString('/oauth-account', $unlinked['coverage'][0]['evidence']['account_connection_url']);
+        self::assertNotEmpty($unlinked['coverage'][0]['evidence']['next_step']);
         self::assertNotEmpty($calls);
         // Withdrawal of Target access must not trap the user's own saved grant.
         // The cleanup-only route cannot send tokens or authorize new operations.

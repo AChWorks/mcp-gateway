@@ -86,6 +86,79 @@ try {
         $check($callCount() === $count + 1, 'The peer call was not executed exactly once.');
         $report[$profile] = ['protocol' => $version, 'calls' => 1, 'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2), 'discovery' => $projectionEvidence];
     }
+    if ($mode === 'direct') {
+        // Real independent SDK pages in both eras, not a Gateway mock.
+        // Keep the existing fixture lifecycle and do not execute a scale tool.
+        file_put_contents($peer.'/discovery-scale', 'enabled', LOCK_EX);
+        try {
+            foreach (['modern', 'legacy'] as $profile) {
+                $target = 'mixed-generic-'.$profile;
+                $expected = array_map(static fn (int $i): string => sprintf('fixture.scale.%03d', $i), range(0, 99));
+                $beforeCalls = $callCount();
+                $nativeNames = [];
+                $nativeBytes = 0;
+                $nativeRequests = 0;
+                $nativeStarted = hrtime(true);
+                $cursor = null;
+                do {
+                    $args = ['target_id' => $target, 'search' => 'fixture.scale'];
+                    if ($cursor !== null) {
+                        $args['cursor'] = $cursor;
+                    }
+                    $native = $call('mcp-tools-list', $args);
+                    $check(($native['ok'] ?? false) && ($native['projection']['complete'] ?? false), 'Native synthetic SDK page failed.');
+                    $nativeBytes += strlen(json_encode($native, JSON_THROW_ON_ERROR));
+                    $nativeRequests++;
+                    array_push($nativeNames, ...array_column($native['tools'], 'name'));
+                    $cursor = $native['next_cursor'];
+                } while ($cursor !== null);
+                $check($nativeNames === $expected, 'Native SDK pagination lost or repeated an operation.');
+                $nativeDetail = $call('mcp-tool-detail', ['target_id' => $target, 'name' => $expected[99]]);
+                $check($nativeDetail['ok'] ?? false, 'Native last-page detail failed.');
+                $nativeBytes += strlen(json_encode($nativeDetail, JSON_THROW_ON_ERROR));
+                $nativeMs = (hrtime(true) - $nativeStarted) / 1e6;
+
+                $seen = [];
+                $summaryBytes = 0;
+                $summaryRequests = 0;
+                $summaryStarted = hrtime(true);
+                $cursor = null;
+                $identity = null;
+                do {
+                    $args = ['view' => 'operations', 'target_id' => $target, 'query' => 'fixture.scale', 'limit' => 20];
+                    if ($cursor !== null) {
+                        $args['cursor'] = $cursor;
+                    }
+                    $page = $call('capabilities-discover', $args);
+                    $check(($page['ok'] ?? false) && ($page['coverage'][0]['page_complete'] ?? false), 'Progressive SDK page failed.');
+                    $summaryBytes += strlen(json_encode($page, JSON_THROW_ON_ERROR));
+                    $summaryRequests++;
+                    foreach ($page['items'] as $item) {
+                        $seen[] = $item['name'];
+                        $check(! array_key_exists('inputSchema', $item), 'Full schema leaked into compact summary.');
+                        if ($item['name'] === $expected[99]) {
+                            $identity = $item['identity'];
+                        }
+                    }
+                    $cursor = $page['next_cursor'];
+                } while ($cursor !== null);
+                $check($seen === $expected && $page['coverage_complete'] && $identity !== null, 'Progressive SDK pagination lost/repeated an operation or misreported coverage.');
+                $exact = $call('capability-detail', ['target_id' => $target, 'identity' => $identity]);
+                $check(($exact['ok'] ?? false) && $exact['tool'] === $nativeDetail['tool']
+                    && $callCount() === $beforeCalls, 'Synthetic exact detail differs or discovery executed a tool.');
+                $summaryBytes += strlen(json_encode($exact, JSON_THROW_ON_ERROR));
+                $report[$profile]['synthetic_scale'] = [
+                    'operation_count' => 100, 'native_gateway_requests' => $nativeRequests + 1,
+                    'discovery_gateway_requests' => $summaryRequests + 1, 'native_json_bytes' => $nativeBytes,
+                    'discovery_json_bytes' => $summaryBytes, 'native_ms' => round($nativeMs, 2),
+                    'discovery_ms' => round((hrtime(true) - $summaryStarted) / 1e6, 2),
+                    'exact_order_and_detail' => true, 'executed' => false,
+                ];
+            }
+        } finally {
+            unlink($peer.'/discovery-scale');
+        }
+    }
     if ($mode !== 'offline') {
         file_put_contents($peer.'/dynamic', 'enabled', LOCK_EX);
         foreach (['modern', 'legacy'] as $profile) {

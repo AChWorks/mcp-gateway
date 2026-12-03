@@ -40,13 +40,41 @@ if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixt
             await page.getByText('Profile selection',{exact:true}).waitFor();
             assert.equal(await page.getByLabel('Target selection').inputValue(),'selected');
             await assertLayout();
+
+            // A second tab must not overwrite the first tab's saved revision.
+            const stale = await context.newPage();
+            stale.on('pageerror', e => errors.push(e.message));
+            await stale.goto(page.url());
+            await stale.getByLabel('Profile name').waitFor();
+            await page.getByLabel('Profile name').fill('Browser '+variant+' updated');
+            await page.getByRole('button',{name:'Save profile',exact:true}).click();
+            await page.getByText('Discovery profile saved.',{exact:true}).waitFor();
+            await stale.getByLabel('Profile name').fill('Stale '+variant);
+            await stale.getByRole('button',{name:'Save profile',exact:true}).click();
+            await stale.getByText('The saved profile changed. Current settings are shown; review before saving.').waitFor();
+            assert.equal(await stale.getByLabel('Profile name').inputValue(),'Browser '+variant+' updated');
+            await stale.close();
+
             await page.getByRole('link',{name:'Back to profiles'}).click();
-            await page.getByText('Browser '+variant,{exact:true}).waitFor();
-            await page.getByRole('row').filter({hasText:'Browser '+variant}).getByRole('link',{name:'Browse'}).click();
+            await page.getByText('Browser '+variant+' updated',{exact:true}).waitFor();
+            await page.getByRole('row').filter({hasText:'Browser '+variant+' updated'}).getByRole('link',{name:'Browse'}).click();
             await page.getByText('Discovery fixture '+variant,{exact:true}).waitFor();
+            // Keyboard-accessible scroll container at the narrow breakpoint.
+            await page.setViewportSize({width:360,height:950});
+            await page.locator('.table-wrap').focus();
+            assert.equal(await page.evaluate(() => document.activeElement.classList.contains('table-wrap')),true);
+
+            await page.goto(base+'/admin/discovery?view=operations&target_id=browser-discovery-nospec-'+variant);
+            await page.getByText(/Configure an optional OpenAPI description URL/).waitFor();
+            await page.getByText('Traversal ended with incomplete coverage.').waitFor();
+            await assertLayout();
+            await page.goto(base+'/admin/discovery?view=operations&target_id=browser-discovery-'+variant+'&cursor=invalid');
+            await page.getByRole('link',{name:'Restart search'}).click();
+            await page.getByText('ssh-command-run',{exact:true}).waitFor();
+            assert.equal(await page.getByLabel('Target ID').inputValue(),'browser-discovery-'+variant);
             assert.deepEqual(errors,[]);
             await context.close();
-            console.log('PASS: Discovery '+variant+' local list, exact native detail, saved view, narrow/tablet/desktop and light/dark');
+            console.log('PASS: Discovery '+variant+' local list, exact native detail, saved view and stale recovery, unavailable catalog and cursor restart, keyboard focus, narrow/tablet/desktop and light/dark');
         }
     } finally { await browser.close(); }
 })().catch(e=>{ console.error(e.stack||String(e));process.exitCode=1; });

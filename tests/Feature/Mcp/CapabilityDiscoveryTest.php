@@ -91,6 +91,8 @@ final class CapabilityDiscoveryTest extends TestCase
         $profiles->changeMembers($owner, $shared->id, $shared->revision, 'groups', 'clear', []);
         self::assertSame('cursor_restart_required', $discovery->discover($operator, 'targets', profileId: $shared->id, cursor: $first['next_cursor'], limit: 1)['error']);
         self::assertSame(['beta'], array_column($discovery->discover($operator, 'targets', profileId: $shared->id)['targets'], 'target_id'));
+        $profiles->changeMembers($owner, $shared->id, $shared->fresh()->revision, 'groups', 'add', [$group->id]);
+        self::assertSame(['alpha', 'beta'], array_column($discovery->discover($operator, 'targets', profileId: $shared->id)['targets'], 'target_id'));
         self::assertTrue($discovery->detail($operator, 'alpha', ['kind' => 'ssh', 'name' => 'ssh-command-run'])['ok']);
         DB::table('target_group_permission_denials')->insert(['target_group_id' => $group->id, 'permission' => GatewayPermission::TargetsView->value, 'created_at' => now(), 'updated_at' => now()]);
         DB::table('user_target_permission_denials')->insert(['user_id' => $operator->id, 'target_record_id' => $beta->id, 'permission' => GatewayPermission::TargetsView->value]);
@@ -171,6 +173,29 @@ final class CapabilityDiscoveryTest extends TestCase
         self::assertNull($last['next_cursor']);
         $target->forceFill(['operations_paused' => true])->save();
         self::assertSame('cursor_restart_required', $discovery->discover($owner, 'operations', 'match', 'generic', cursor: $first['next_cursor'], limit: 2)['error']);
+    }
+
+    public function test_continuation_binds_target_record_and_current_route_without_remote_scan(): void
+    {
+        Http::preventStrayRequests();
+        $owner = $this->user('owner@example.test');
+        $target = $this->target('alpha');
+        $discovery = app(CapabilityDiscovery::class);
+        $first = $discovery->discover($owner, 'operations', targetId: 'alpha', limit: 1);
+        self::assertNotNull($first['next_cursor']);
+        $target->increment('transport_revision');
+        self::assertSame('cursor_restart_required', $discovery->discover($owner, 'operations',
+            targetId: 'alpha', cursor: $first['next_cursor'], limit: 1)['error']);
+
+        $new = $discovery->discover($owner, 'operations', targetId: 'alpha', limit: 1);
+        // Same disposable database replacement pattern as SshJobMcpTest.
+        $originalId = $target->getKey();
+        $target->delete();
+        $replacement = $this->target('alpha');
+        self::assertNotSame($originalId, $replacement->getKey());
+        self::assertSame('cursor_restart_required', $discovery->discover($owner, 'operations',
+            targetId: 'alpha', cursor: $new['next_cursor'], limit: 1)['error']);
+        Http::assertNothingSent();
     }
 
     public function test_native_admin_forms_manage_only_owned_profiles_and_keep_browsing_optional(): void

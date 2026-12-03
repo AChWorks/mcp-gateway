@@ -50,7 +50,7 @@ final readonly class ArvanApiOperations
     /** @return array<string, mixed> */
     public function catalog(
         User $user, string $targetId, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null,
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null,
     ): array {
         $operation = 'arvan-api-catalog';
         $context = $this->admission->capture($user);
@@ -85,7 +85,7 @@ final readonly class ArvanApiOperations
                     'failure_stage' => 'remote_http',
                 ]);
             }
-            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath);
+            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter);
         } catch (OutboundRequestException|InvalidArgumentException $exception) {
             $code = $exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed'], true)
                 ? $exception->reason : 'catalog_unavailable';

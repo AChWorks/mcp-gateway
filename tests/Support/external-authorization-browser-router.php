@@ -287,6 +287,10 @@ Route::middleware('web')->get('/__browser__/discovery/{variant}', static functio
         'display_name' => 'Discovery fixture '.$variant,
         'connector_type' => 'ssh_direct', 'connection_state' => 'disconnected',
     ]);
+    Target::query()->firstOrCreate(['target_id' => 'browser-discovery-nospec-'.$variant], [
+        'display_name' => 'Discovery missing spec '.$variant,
+        'connector_type' => 'arvancloud', 'connection_state' => 'disconnected',
+    ]);
     Auth::login($owner);
 
     return redirect()->route('admin.discovery.index', ['target_id' => 'browser-discovery-'.$variant]);

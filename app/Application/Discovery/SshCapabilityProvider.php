@@ -49,7 +49,7 @@ final readonly class SshCapabilityProvider implements CapabilityProvider
         return $tools;
     }
 
-    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard): CapabilityPage
+    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage
     {
         if (! $guard()) {
             return new CapabilityPage([], null, false, 'target_not_found');

@@ -46,6 +46,8 @@ final class WordpressTargetMcpRegressionTest extends TestCase
 
     private User $principal;
 
+    private bool $duplicateCatalogItem = false;
+
     /** @var list<array<string,mixed>> */
     private array $publishInputs = [];
 
@@ -155,6 +157,19 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         self::assertSame('object', $detail['ability']['input_schema']['type']);
         self::assertSame('wordpress-ability-execute', $detail['invocation']['tool']);
         self::assertSame(['wp-ai-bridge/abilities-read', 'wp-ai-bridge/abilities-read'], array_column($this->toolCalls, 'ability'));
+        $this->duplicateCatalogItem = true;
+        $ambiguous = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertFalse($ambiguous['coverage_complete']);
+        self::assertSame('projection_incomplete', $ambiguous['coverage'][0]['status']);
+        self::assertFalse($ambiguous['items'][0]['detail_available']);
+        self::assertSame('ambiguous_ability_name', $discovery->detail($this->principal, 'alpha', $page['items'][0]['identity'])['error']);
+        $this->duplicateCatalogItem = false;
+        $alpha->forceFill(['operations_paused' => true])->save();
+        $unavailable = $discovery->discover($this->principal, 'operations', targetId: 'alpha');
+        self::assertSame('target_paused', $unavailable['coverage'][0]['status']);
+        self::assertFalse($unavailable['coverage_complete']);
+        self::assertNotEmpty($unavailable['coverage'][0]['evidence']['next_step']);
+        self::assertCount(4, $this->toolCalls);
     }
 
     public function test_admin_and_mcp_share_readonly_bridge_execution(): void
@@ -2102,7 +2117,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             }
 
             $data = [
-                'items' => [$item],
+                'items' => $this->duplicateCatalogItem ? [$item, $item] : [$item],
                 'page' => (int) ($parameters['page'] ?? 1),
                 'per_page' => (int) ($parameters['per_page'] ?? 25),
                 'total' => 1,

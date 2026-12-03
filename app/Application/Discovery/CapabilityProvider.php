@@ -17,8 +17,14 @@ interface CapabilityProvider
     /** Nonsecret digest input of the relevant configured provider/credential authority. */
     public function authority(User $user, Target $target): string;
 
-    /** @param Closure():bool $guard */
-    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard): CapabilityPage;
+    /**
+     * Providers may apply the exact matcher before pagination when they own
+     * the complete local catalog. Otherwise retain native provider pages.
+     *
+     * @param  Closure():bool  $guard
+     * @param  (Closure(array<string,mixed>):bool)|null  $matches
+     */
+    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage;
 
     /**
      * @param  array<string,mixed>  $identity

@@ -33,21 +33,30 @@ final readonly class ArvanCapabilityProvider implements CapabilityProvider
         return hash('sha256', json_encode([$config?->getKey(), $config?->base_url, $config?->spec_url, $credentials], JSON_THROW_ON_ERROR));
     }
 
-    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard): CapabilityPage
+    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage
     {
         $result = $this->operations->catalog($user, $target->target_id, (int) ($cursor ?? 0), $limit,
-            summaryOnly: true, discoveryGuard: $guard);
+            summaryOnly: true, discoveryGuard: $guard, summaryFilter: $matches === null ? null : fn (array $operation): bool => $matches($this->entry($operation)));
         if (($result['ok'] ?? false) !== true) {
             return CapabilityPage::failure($result);
         }
         $items = [];
         foreach ($result['operations'] as $operation) {
-            $items[] = CapabilityEntry::make(['kind' => 'http', 'method' => $operation['method'], 'path' => $operation['path']],
-                $operation['method'].' '.$operation['path'], $operation['operation_id'], $operation['summary'],
-                CapabilityEntry::groups($operation['tags']), []);
+            $items[] = $this->entry($operation);
         }
 
         return new CapabilityPage($items, $result['next_offset'] === null ? null : (string) $result['next_offset']);
+    }
+
+    /**
+     * @param  array<string,mixed>  $operation
+     * @return array<string,mixed>
+     */
+    private function entry(array $operation): array
+    {
+        return CapabilityEntry::make(['kind' => 'http', 'method' => $operation['method'], 'path' => $operation['path']],
+            $operation['method'].' '.$operation['path'], $operation['operation_id'], $operation['summary'],
+            CapabilityEntry::groups($operation['tags']), []);
     }
 
     public function detail(User $user, Target $target, array $identity, Closure $guard): array

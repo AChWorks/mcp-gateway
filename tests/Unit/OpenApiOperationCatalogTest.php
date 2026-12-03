@@ -221,6 +221,24 @@ JSON;
         }
     }
 
+    public function test_vendor_extensions_are_not_catalog_paths_or_operations(): void
+    {
+        $catalog = new OpenApiOperationCatalog;
+        $spec = ['openapi' => '3.1.0', 'paths' => [
+            'x-extra' => ['get' => ['operationId' => 'not-a-path']],
+            '/items' => [
+                'x-extra' => ['operationId' => 'not-an-operation'],
+                'get' => ['operationId' => 'list'],
+                'propfind' => ['operationId' => 'custom'],
+            ],
+        ]];
+        $page = $catalog->page($spec);
+        self::assertSame(['list', 'custom'], array_column($page['operations'], 'operation_id'));
+        self::assertSame(['GET', 'PROPFIND'], array_column($page['operations'], 'method'));
+        self::assertSame(2, $page['total']);
+        self::assertSame(0, $catalog->page($spec, exactMethod: 'X-EXTRA', exactPath: '/items')['total']);
+    }
+
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void
     {
         $catalog = new OpenApiOperationCatalog;

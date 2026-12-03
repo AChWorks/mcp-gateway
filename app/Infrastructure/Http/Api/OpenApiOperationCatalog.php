@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\Http\Api;
 
+use Closure;
 use InvalidArgumentException;
 use JsonException;
 use Symfony\Component\Yaml\Exception\ParseException;
@@ -35,10 +36,11 @@ final class OpenApiOperationCatalog
 
     /**
      * @param  array<string, mixed>  $spec
+     * @param  (Closure(array<string,mixed>):bool)|null  $summaryFilter
      * @return array{operations:list<array<string, mixed>>,next_offset:?int,total:int}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null): array
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null): array
     {
         if ($offset < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Invalid API catalog pagination.');
@@ -46,12 +48,13 @@ final class OpenApiOperationCatalog
         $items = [];
         $total = 0;
         foreach ($spec['paths'] as $path => $definitions) {
-            if (! is_string($path) || ! is_array($definitions)) {
+            if (! is_string($path) || ! str_starts_with($path, '/') || ! is_array($definitions)) {
                 continue;
             }
             foreach ($definitions as $method => $operation) {
                 if (! is_string($method) || ! is_array($operation)
                     || ! preg_match('/^(get|head|options|post|put|patch|delete|[a-z][a-z0-9-]*)$/D', $method)
+                    || str_starts_with($method, 'x-')
                     || in_array($method, ['parameters', 'servers', 'summary', 'description'], true)) {
                     continue;
                 }
@@ -66,17 +69,20 @@ final class OpenApiOperationCatalog
                     && stripos($path.' '.$method.' '.$summary.' '.$operationId.' '.implode(' ', $tags), $search) === false) {
                     continue;
                 }
-                // Search/count uses metadata only. Resolve schema references
-                // only for the requested page, not every matching operation.
+                $identity = null;
+                // Count the actual matching catalog, not just matches in a
+                // returned window. Never expand schemas of skipped entries.
+                if ($summaryFilter !== null) {
+                    $identity = $this->identity($path, $method, $operationId, $summary, $tags);
+                    if (! $summaryFilter($identity)) {
+                        continue;
+                    }
+                }
                 $position = $total++;
                 if ($position < $offset || count($items) >= $limit) {
                     continue;
                 }
-                $identity = [
-                    'method' => strtoupper($method), 'path' => $path,
-                    'operation_id' => $operationId !== '' ? $operationId : null,
-                    'summary' => $summary, 'tags' => $tags,
-                ];
+                $identity ??= $this->identity($path, $method, $operationId, $summary, $tags);
                 if ($summaryOnly) {
                     $items[] = $identity;
 
@@ -125,6 +131,18 @@ final class OpenApiOperationCatalog
             'operations' => $items,
             'next_offset' => $total > $offset + $limit ? $offset + $limit : null,
             'total' => $total,
+        ];
+    }
+
+    /** @param list<string> $tags
+     * @return array{method:string,path:string,operation_id:?string,summary:string,tags:list<string>}
+     */
+    private function identity(string $path, string $method, string $operationId, string $summary, array $tags): array
+    {
+        return [
+            'method' => strtoupper($method), 'path' => $path,
+            'operation_id' => $operationId !== '' ? $operationId : null,
+            'summary' => $summary, 'tags' => $tags,
         ];
     }
 

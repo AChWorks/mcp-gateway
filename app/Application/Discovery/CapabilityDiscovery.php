@@ -116,14 +116,19 @@ final readonly class CapabilityDiscovery
             return $this->failure('cursor_restart_required');
         }
         $pageCursor = $active['cursor'] ?? null;
-        $page = $provider->page($actor, $target, $pageCursor, $limit, $guard);
+        $matchesFilters = static fn (array $entry): bool => CapabilityEntry::matches($entry, $scope['query'], $scope['category'])
+            && CapabilityEntry::matches($entry, $profile?->selection['query'] ?? null, $profile?->selection['category'] ?? null);
+        $hasFilters = ($scope['query'] !== null && $scope['query'] !== '')
+            || $scope['category'] !== null
+            || ! in_array($profile?->selection['query'] ?? null, [null, ''], true)
+            || ($profile?->selection['category'] ?? null) !== null;
+        $page = $provider->page($actor, $target, $pageCursor, $limit, $guard, $hasFilters ? $matchesFilters : null);
         // Never disclose a result obtained for authority which disappeared
         // during a remote response or the provider's own refresh operation.
         if (! $this->check($guard)) {
             return $this->failure('cursor_restart_required');
         }
-        $matches = array_values(array_filter($page->items, static fn (array $entry): bool => CapabilityEntry::matches($entry, $scope['query'], $scope['category'])
-            && CapabilityEntry::matches($entry, $profile?->selection['query'] ?? null, $profile?->selection['category'] ?? null)));
+        $matches = array_values(array_filter($page->items, $matchesFilters));
         $offset = $active['offset'] ?? 0;
         $pageHash = hash('sha256', json_encode([$matches, $page->next, $page->complete, $page->status], JSON_THROW_ON_ERROR));
         if ($offset > 0 && ($active['page_hash'] ?? null) !== $pageHash) {

@@ -45,7 +45,7 @@ final readonly class GenericMcpCapabilityProvider implements CapabilityProvider
             $parent !== null && $ssh !== null ? SshTargetBinding::peerFingerprint($parent, $ssh) : null, $parentCredentials], JSON_THROW_ON_ERROR));
     }
 
-    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard): CapabilityPage
+    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage
     {
         // Filter only already safely projected metadata, never a secret echo.
         $result = $this->operations->catalog($user, $target->target_id, $cursor, discoveryGuard: $guard);

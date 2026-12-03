@@ -31,7 +31,7 @@ final readonly class WordpressCapabilityProvider implements CapabilityProvider
         return hash('sha256', json_encode([$config?->getKey(), $this->bindings->parts([$target])], JSON_THROW_ON_ERROR));
     }
 
-    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard): CapabilityPage
+    public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage
     {
         $page = $cursor === null ? 1 : (int) $cursor;
         $result = $this->operations->read($user, $target->target_id, page: $page, per_page: $limit, discoveryGuard: $guard);
@@ -45,17 +45,26 @@ final readonly class WordpressCapabilityProvider implements CapabilityProvider
         }
         $items = [];
         $complete = true;
+        $names = [];
         foreach ($catalog['items'] as $raw) {
-            $name = CapabilityEntry::text($raw['name'] ?? null);
+            $name = is_array($raw) ? CapabilityEntry::text($raw['name'] ?? null) : null;
+            if ($name !== null && $name !== '') {
+                $names[$name] = ($names[$name] ?? 0) + 1;
+            }
+        }
+        foreach ($catalog['items'] as $raw) {
+            $name = is_array($raw) ? CapabilityEntry::text($raw['name'] ?? null) : null;
             if ($name === null || $name === '') {
                 $complete = false;
 
                 continue;
             }
+            $unambiguous = $names[$name] === 1;
+            $complete = $complete && $unambiguous;
             $items[] = CapabilityEntry::make(['kind' => 'wordpress', 'name' => $name], $name,
                 CapabilityEntry::text($raw['label'] ?? null), CapabilityEntry::text($raw['description'] ?? null),
                 CapabilityEntry::groups($raw['namespace'] ?? null, $raw['category'] ?? null, $raw['categories'] ?? null),
-                CapabilityEntry::hints($raw['annotations'] ?? null));
+                CapabilityEntry::hints($raw['annotations'] ?? null), $unambiguous);
         }
 
         return new CapabilityPage($items, $page < $catalog['total_pages'] ? (string) ($page + 1) : null, $complete,
