@@ -40,7 +40,7 @@ final class OpenApiOperationCatalog
      * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false): array
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false, bool $includeWireMetadata = false): array
     {
         if ($offset < 0 || $limit < 1 || $limit > 100) {
             throw new InvalidArgumentException('Invalid API catalog pagination.');
@@ -110,7 +110,7 @@ final class OpenApiOperationCatalog
                 }
                 // Inspect only selected definitions. Summary mode checks
                 // reference objects but never expands/traverses schemas.
-                $definition = $this->definition($spec, $definitions, $operation, $summaryOnly, $withProjection, $pathIssues);
+                $definition = $this->definition($spec, $definitions, $operation, $summaryOnly, $withProjection, $pathIssues, $includeWireMetadata);
                 $items[] = $summaryOnly ? $identity : [...$identity, ...$definition['fields']];
                 if ($withProjection) {
                     $definitionsEvidence[] = $definition['projection'];
@@ -174,49 +174,81 @@ final class OpenApiOperationCatalog
      * @param  list<string>  $issues
      * @return array{fields:array<string,mixed>,projection:array{complete:?bool,schema_inspected:bool,issues:list<string>}}
      */
-    private function definition(array $spec, array $path, array $operation, bool $summaryOnly, bool $withProjection, array $issues): array
+    private function definition(array $spec, array $path, array $operation, bool $summaryOnly, bool $withProjection, array $issues, bool $includeWireMetadata): array
     {
         if (array_key_exists('$ref', $operation)) {
             $issues[] = 'unsupported_operation_reference';
         }
-        $parameterEntries = [];
+        // An operation overrides its path-level parameter with the same
+        // (name, in) identity. Do not collapse unresolved references into
+        // invented identities or erase evidence of malformed definitions.
+        $resolvedEntries = [];
         foreach ([$path, $operation] as $source) {
             if (array_key_exists('parameters', $source) && ! is_array($source['parameters'])) {
                 $issues[] = 'invalid_parameters';
             }
-            if (is_array($source['parameters'] ?? null)) {
-                $parameterEntries = array_merge($parameterEntries, $source['parameters']);
+            $sourceIdentities = [];
+            foreach (is_array($source['parameters'] ?? null) ? $source['parameters'] : [] as $parameter) {
+                if (! is_array($parameter)) {
+                    $issues[] = 'invalid_parameter';
+
+                    continue;
+                }
+                $resolved = $this->resolve($spec, $parameter, $complete);
+                if (! $complete || ! is_string($resolved['name'] ?? null) || ! is_string($resolved['in'] ?? null)) {
+                    $issues[] = 'unresolved_parameter';
+                    $resolvedEntries[] = $resolved;
+
+                    continue;
+                }
+                $identity = json_encode([$resolved['in'], $resolved['name']], JSON_THROW_ON_ERROR);
+                if (isset($sourceIdentities[$identity])) {
+                    $issues[] = 'duplicate_parameter';
+                }
+                $sourceIdentities[$identity] = true;
+                $resolvedEntries[$identity] = $resolved;
             }
         }
         $parameters = [];
-        $resolvedEntries = [];
         $schemaSeen = [];
-        foreach ($parameterEntries as $parameter) {
-            if (! is_array($parameter)) {
-                $issues[] = 'invalid_parameter';
-
-                continue;
-            }
-            $resolved = $this->resolve($spec, $parameter, $complete);
-            $resolvedEntries[] = $resolved;
-            if (! $complete || ! is_string($resolved['name'] ?? null) || ! is_string($resolved['in'] ?? null)) {
-                $issues[] = 'unresolved_parameter';
-            }
+        foreach ($resolvedEntries as $resolved) {
             if (array_key_exists('content', $resolved) && ! array_key_exists('schema', $resolved)) {
-                // The existing native parameter shape cannot represent
-                // content-based parameters completely.
-                $issues[] = 'unsupported_parameter_content';
+                if (! $includeWireMetadata) {
+                    // The legacy native parameter shape cannot represent
+                    // content-based parameters completely.
+                    $issues[] = 'unsupported_parameter_content';
+                } elseif (! is_array($resolved['content']) || count($resolved['content']) !== 1) {
+                    $issues[] = 'invalid_parameter_content';
+                } elseif (! $summaryOnly) {
+                    foreach ($resolved['content'] as $definition) {
+                        if (! is_array($definition) || ($withProjection && array_key_exists('schema', $definition)
+                            && ! $this->schemaReferencesComplete($spec, $definition['schema'], $schemaSeen))) {
+                            $issues[] = 'unresolved_schema_reference';
+                        }
+                    }
+                }
             }
             if (! $summaryOnly) {
-                if ($withProjection && array_key_exists('schema', $resolved)
-                    && ! $this->schemaReferencesComplete($spec, $resolved['schema'], $schemaSeen)) {
+                $schema = $resolved['schema'] ?? null;
+                if ($includeWireMetadata && $schema === null && isset($spec['swagger'])) {
+                    $schema = array_intersect_key($resolved, array_flip([
+                        'type', 'format', 'items', 'default', 'enum', 'minimum', 'maximum',
+                        'minLength', 'maxLength', 'pattern', 'minItems', 'maxItems', 'uniqueItems',
+                    ]));
+                    $schema = $schema === [] ? null : $schema;
+                }
+                if ($withProjection && $schema !== null && ! $this->schemaReferencesComplete($spec, $schema, $schemaSeen)) {
                     $issues[] = 'unresolved_schema_reference';
                 }
                 $parameters[] = [
                     'name' => $resolved['name'] ?? null,
                     'in' => $resolved['in'] ?? null,
                     'required' => $resolved['required'] ?? false,
-                    'schema' => $resolved['schema'] ?? null,
+                    'schema' => $schema,
+                    ...($includeWireMetadata ? array_intersect_key($resolved, array_flip([
+                        'style', 'explode', 'allowReserved', 'allowEmptyValue', 'collectionFormat',
+                        'content', 'description', 'deprecated',
+                    ])) : []),
                 ];
             }
         }
@@ -260,6 +292,12 @@ final class OpenApiOperationCatalog
                 'required' => $body['required'] ?? false,
                 'content' => $body['content'] ?? null,
             ] : null,
+            ...($includeWireMetadata ? [
+                'specification_version' => $spec['openapi'] ?? $spec['swagger'] ?? null,
+                'security' => $operation['security'] ?? $spec['security'] ?? [],
+                'security_schemes' => $spec['components']['securitySchemes'] ?? $spec['securityDefinitions'] ?? [],
+                'servers' => $operation['servers'] ?? $path['servers'] ?? $spec['servers'] ?? [],
+            ] : []),
         ], 'projection' => [
             'complete' => $issues !== [] ? false : ($summaryOnly ? null : true),
             'schema_inspected' => ! $summaryOnly && $withProjection,

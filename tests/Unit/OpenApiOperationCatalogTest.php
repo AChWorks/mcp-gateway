@@ -330,6 +330,28 @@ JSON;
         self::assertSame($reader->page($spec, exactMethod: 'POST', exactPath: '/alias')['operations'][0], $page['operations'][1]);
     }
 
+    public function test_operation_parameter_overrides_path_parameter_and_wire_metadata_is_opt_in(): void
+    {
+        $spec = [
+            'openapi' => '3.1.2',
+            'paths' => ['/items' => [
+                'parameters' => [['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true, 'schema' => ['type' => 'array']]],
+                'get' => ['parameters' => [['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => false, 'schema' => ['type' => 'array']]]],
+            ]],
+        ];
+        $catalog = new OpenApiOperationCatalog;
+        $native = $catalog->page($spec, withProjection: true);
+        self::assertSame([['name' => 'tag', 'in' => 'query', 'required' => false, 'schema' => ['type' => 'array']]], $native['operations'][0]['parameters']);
+        $rich = $catalog->page($spec, withProjection: true, includeWireMetadata: true);
+        self::assertCount(1, $rich['operations'][0]['parameters']);
+        self::assertFalse($rich['operations'][0]['parameters'][0]['explode']);
+        self::assertSame('form', $rich['operations'][0]['parameters'][0]['style']);
+        self::assertSame('3.1.2', $rich['operations'][0]['specification_version']);
+        self::assertTrue($rich['definition_projections'][0]['complete']);
+        $spec['paths']['/items']['get']['parameters'][] = $spec['paths']['/items']['get']['parameters'][0];
+        self::assertSame(['duplicate_parameter'], $catalog->page($spec, withProjection: true)['definition_projections'][0]['issues']);
+    }
+
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void
     {
         $catalog = new OpenApiOperationCatalog;

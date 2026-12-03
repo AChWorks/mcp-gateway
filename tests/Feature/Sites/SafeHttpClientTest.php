@@ -3,6 +3,8 @@
 namespace Tests\Feature\Sites;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Http\Api\ApiHttpTransport;
+use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -34,6 +36,44 @@ final class SafeHttpClientTest extends TestCase
             }
         });
         Http::preventStrayRequests();
+    }
+
+    public function test_shared_api_transport_sends_ordered_query_and_form_and_exact_binary_bytes(): void
+    {
+        $requests = [];
+        $binary = '\\x00\\xffpayload\\x80';
+        Http::fake(function (Request $request) use (&$requests, $binary) {
+            $requests[] = $request;
+
+            return Http::response($binary, 200, ['Content-Type' => 'application/octet-stream']);
+        });
+        $transport = app(ApiHttpTransport::class);
+        $query = ApiWireParameters::fromPairs([
+            ['name' => 'tag', 'value' => 'a,b'], ['name' => 'tag', 'value' => 'b&c'], ['name' => 'flag', 'value' => false],
+        ]);
+        $form = ApiWireParameters::fromPairs([
+            ['name' => 'tag', 'value' => 'one'], ['name' => 'tag', 'value' => 'two'],
+        ]);
+        $response = $transport->request('https://api.example.test/v1', 'POST', '/items', $query,
+            trustedHeaders: ['Accept' => 'application/octet-stream'], serializedForm: $form);
+        self::assertSame('https://api.example.test/v1/items?tag=a%2Cb&tag=b%26c&flag=false', $requests[0]->url());
+        self::assertSame(['application/octet-stream'], $requests[0]->header('Accept'));
+        self::assertSame('tag=one&tag=two', $requests[0]->body());
+        self::assertSame(['application/x-www-form-urlencoded'], $requests[0]->header('Content-Type'));
+        self::assertSame($binary, $response->body);
+        $transport->request('https://api.example.test/v1', 'PUT', '/blob', contentType: 'application/octet-stream',
+            bodyBase64: base64_encode($binary));
+        self::assertSame($binary, $requests[1]->body());
+        self::assertSame(['application/octet-stream'], $requests[1]->header('Content-Type'));
+
+        try {
+            $transport->request('https://api.example.test/v1', 'PUT', '/blob', bodyText: 'conflict',
+                contentType: 'application/octet-stream', bodyBase64: base64_encode($binary));
+            self::fail('Conflicting body modes must not dispatch.');
+        } catch (OutboundRequestException $error) {
+            self::assertTrue($error->preDispatch);
+        }
+        Http::assertSentCount(2);
     }
 
     public function test_chatgpt_signed_file_url_retains_private_query_and_bounded_integrity(): void
