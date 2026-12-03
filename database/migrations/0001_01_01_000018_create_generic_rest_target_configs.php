@@ -25,6 +25,13 @@ return new class extends Migration
                 $table->timestamps();
             });
         }
+        // MariaDB commits CREATE TABLE before the separate constraint DDL.
+        // Resume any missing constraint after a stopped migration.
+        if (! Schema::hasForeignKey('generic_rest_target_configs', ['target_record_id'])) {
+            Schema::table('generic_rest_target_configs', static function (Blueprint $table): void {
+                $table->foreign('target_record_id')->references('id')->on('targets')->cascadeOnDelete();
+            });
+        }
     }
 
     public function down(): void

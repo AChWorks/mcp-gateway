@@ -21,6 +21,13 @@ return new class extends Migration
                 $table->timestamps();
             });
         }
+        // MariaDB commits CREATE TABLE before the separate constraint DDL.
+        // Resume any missing constraint after a stopped migration.
+        if (! Schema::hasForeignKey('discovery_profiles', ['owner_user_id'])) {
+            Schema::table('discovery_profiles', static function (Blueprint $table): void {
+                $table->foreign('owner_user_id')->references('id')->on('users')->cascadeOnDelete();
+            });
+        }
     }
 
     public function down(): void

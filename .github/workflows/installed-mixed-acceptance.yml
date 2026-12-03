@@ -87,7 +87,7 @@ jobs:
         run: |
           shopt -s nullglob
           for evidence in "$RUNNER_TEMP"/mixed-evidence/real-installed-mixed-112-*; do
-            for name in identity.txt source-export.txt wp-policy.json report.json wp-protocol.json client.json file-client.json python-file-client.json oauth-lifecycle.json relay.json generic-mcp-register.json generic-mcp-direct.json generic-mcp-bind.json generic-mcp-relay.json generic-mcp-offline.json generic-mcp-recovered.json generic-mcp-restore.json personal-oauth-direct.json personal-oauth-relay.json personal-oauth-offline.json personal-oauth-recovered.json personal-oauth-restore.json concurrent.json route-fanout.json revoked.txt file-revoked.txt cleanup.txt; do
+            for name in identity.txt source-export.txt wp-policy.json report.json wp-protocol.json client.json file-client.json python-file-client.json oauth-lifecycle.json relay.json generic-mcp-register.json generic-mcp-direct.json generic-mcp-bind.json generic-mcp-relay.json generic-mcp-offline.json generic-mcp-recovered.json generic-mcp-restore.json personal-oauth-direct.json personal-oauth-relay.json personal-oauth-offline.json personal-oauth-recovered.json personal-oauth-restore.json rest-direct.json rest-relay.json rest-offline.json rest-recovered.json rest-restore.json concurrent.json route-fanout.json revoked.txt file-revoked.txt cleanup.txt; do
               if sudo test -f "$evidence/$name"; then
                 printf '\n--- %s ---\n' "$name"
                 sudo cat "$evidence/$name"

@@ -158,6 +158,10 @@ if [[ "${1:-}" == inside ]]; then
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
     php -d "curl.cainfo=$ROOT/secrets/tls.crt" -d "openssl.cafile=$ROOT/secrets/tls.crt" \
     tests/Support/installed-mixed/seed.php personal-oauth direct >"$MIXED_EVIDENCE/personal-oauth-direct.json"
+  echo 'Stage: actual installed Generic REST SDK, HTTPS Direct and service OAuth'
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php -d "curl.cainfo=$ROOT/secrets/tls.crt" -d "openssl.cafile=$ROOT/secrets/tls.crt" \
+    tests/Support/installed-mixed/seed.php rest direct >"$MIXED_EVIDENCE/rest-direct.json"
   source "$ROOT/gateway/tests/Support/installed-mixed/relay-stage.sh"
   run_installed_relay
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \

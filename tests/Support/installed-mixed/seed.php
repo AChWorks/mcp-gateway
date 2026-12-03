@@ -242,6 +242,9 @@ if ($mode === 'init') {
 } elseif ($mode === 'generic-mcp') {
     require __DIR__.'/generic-mcp-seed.php';
     echo json_encode(qualifyGenericMcpSeed(installedMixedFixtureRoot($stateFile), $argv[2] ?? ''), JSON_THROW_ON_ERROR)."\n";
+} elseif ($mode === 'rest') {
+    require __DIR__.'/rest-seed.php';
+    echo json_encode(qualifyInstalledRest(installedMixedFixtureRoot($stateFile), $read(), $argv[2] ?? ''), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
 } elseif ($mode === 'relay') {
     require __DIR__.'/relay-seed.php';
     $result = installedRelaySeed(installedMixedFixtureRoot($stateFile), $argv[2] ?? '', $read(), $save);
