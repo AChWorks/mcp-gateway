@@ -229,6 +229,7 @@ async function designSystem(browser) {
             const transport = page.locator('#mcp-create-transport');
             for (const mode of ['https', 'ssh_subsystem', 'ssh_stdio', 'ssh_http']) {
                 await transport.selectOption(mode);
+                await page.locator('[data-generic-mcp-fields]').evaluate(el => el.scrollIntoView({block: 'start'}));
                 await observe(tag + '-mcp-' + mode);
                 if (mode === 'https') {
                     if (width !== 768) await pair('#mcp-create-transport', '#mcp-create-auth', width >= 1440);
@@ -253,6 +254,11 @@ async function designSystem(browser) {
                         await pair('#rest-create-rest_doc_auth_username', '#rest-create-rest_doc_auth_secret', width >= 1440);
                     }
                 }
+                if (mode === 'upload') {
+                    const file = page.locator('#rest-create-rest_spec_file');
+                    await file.focus();
+                    assert.equal(await file.evaluate(el => getComputedStyle(el).outlineWidth), '3px');
+                }
                 await observe(tag + '-rest-' + mode);
             }
             await open('/admin/discovery');
@@ -268,8 +274,21 @@ async function designSystem(browser) {
             assert.equal(await page.locator('[data-discovery-retained-category]').isVisible(), true);
             await observe(tag + '-discovery-inventory');
             await open('/admin/operations');
+            await observe(tag + '-settings-initial');
             for (const id of ['wordpress-responses', 'oauth-dcr', 'ssh-commands', 'ssh-jobs', 'ssh-transfers', 'target-batch']) {
                 await selectSettingsCategory(page, id);
+                const single = await page.locator('[data-operations-category]:visible .operations-field-grid').evaluateAll(grids =>
+                    grids.filter(grid => grid.children.length % 2 === 1).map(grid => ({
+                        grid: grid.getBoundingClientRect().width,
+                        last: grid.lastElementChild.getBoundingClientRect().width,
+                    })));
+                assert.ok(single.every(row => Math.abs(row.grid - row.last) <= 2), 'Incomplete setting rows must fill the grid');
+                if (width >= 1440) {
+                    const local = page.locator('.operations-sections');
+                    assert.equal(await local.evaluate(el => getComputedStyle(el).position), 'sticky');
+                    const rect = await local.boundingBox();
+                    assert.ok(rect.y >= -1 && rect.y + rect.height <= 901, 'Local settings navigation must remain reachable');
+                }
                 await observe(tag + '-settings-' + id);
             }
         }

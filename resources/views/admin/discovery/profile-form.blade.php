@@ -22,26 +22,26 @@
         @csrf
         @if($profile) @method('PUT') <input type="hidden" name="revision" value="{{ $profile->revision }}"> @endif
         <div class="form-grid form-grid-conditional">
-        <div class="field">
-            <label for="name">{{ __('Profile name') }}</label>
-            <input id="name" name="name" required maxlength="255" value="{{ $draft('name', $profile?->name) }}" @error('name') aria-invalid="true" aria-describedby="profile-name-error" @enderror>
-            @error('name')<p class="field-error" id="profile-name-error">{{ $message }}</p>@enderror
-        </div>
-        @if(!$profile && $canManageWorkspace)
-            <div class="field"><label for="kind">{{ __('Profile kind') }}</label>
-                <select id="kind" name="kind"><option value="personal" @selected(old('kind') === 'personal')>{{ __('Personal') }}</option><option value="workspace" @selected(old('kind') === 'workspace')>{{ __('Workspace') }}</option></select>
+            <div class="field">
+                <label for="name">{{ __('Profile name') }}</label>
+                <input id="name" name="name" required maxlength="255" value="{{ $draft('name', $profile?->name) }}" @error('name') aria-invalid="true" aria-describedby="profile-name-error" @enderror>
+                @error('name')<p class="field-error" id="profile-name-error">{{ $message }}</p>@enderror
             </div>
-        @elseif($profile)
-            <p>{{ $profile->owner_user_id === null ? __('Workspace profile') : __('Personal profile') }}</p>
-        @endif
-        <div class="field target-span-all">
-            <label for="scope_mode">{{ __('Target selection') }}</label>
-            <select id="scope_mode" name="scope_mode">
-                <option value="all" @selected($draft('scope_mode', $selection['mode'] ?? ($seedTarget || $seedGroup ? 'selected' : 'all')) === 'all')>{{ __('All accessible Targets') }}</option>
-                <option value="selected" @selected($draft('scope_mode', $selection['mode'] ?? ($seedTarget || $seedGroup ? 'selected' : 'all')) === 'selected')>{{ __('Selected Targets and groups') }}</option>
-            </select>
-            <p class="field-help">{{ __('Selected Targets and group members are combined, then filtered by current access and connectors. An empty selection stays empty.') }}</p>
-        </div>
+            @if(!$profile && $canManageWorkspace)
+                <div class="field"><label for="kind">{{ __('Profile kind') }}</label>
+                    <select id="kind" name="kind"><option value="personal" @selected(old('kind') === 'personal')>{{ __('Personal') }}</option><option value="workspace" @selected(old('kind') === 'workspace')>{{ __('Workspace') }}</option></select>
+                </div>
+            @elseif($profile)
+                <p>{{ $profile->owner_user_id === null ? __('Workspace profile') : __('Personal profile') }}</p>
+            @endif
+            <div class="field target-span-all">
+                <label for="scope_mode">{{ __('Target selection') }}</label>
+                <select id="scope_mode" name="scope_mode">
+                    <option value="all" @selected($draft('scope_mode', $selection['mode'] ?? ($seedTarget || $seedGroup ? 'selected' : 'all')) === 'all')>{{ __('All accessible Targets') }}</option>
+                    <option value="selected" @selected($draft('scope_mode', $selection['mode'] ?? ($seedTarget || $seedGroup ? 'selected' : 'all')) === 'selected')>{{ __('Selected Targets and groups') }}</option>
+                </select>
+                <p class="field-help">{{ __('Selected Targets and group members are combined, then filtered by current access and connectors. An empty selection stays empty.') }}</p>
+            </div>
         </div>
         @if(!$profile && $seedTarget)<input type="hidden" name="targets[]" value="{{ $seedTarget->getKey() }}"><p>{{ __('Initial Target') }}: {{ $seedTarget->display_name }}</p>@endif
         @if(!$profile && $seedGroup)<input type="hidden" name="groups[]" value="{{ $seedGroup->id }}"><p>{{ __('Initial group') }}: {{ $seedGroup->name }}</p>@endif
@@ -53,8 +53,8 @@
             @endforeach
         </fieldset>
         <div class="form-grid">
-        <div class="field"><label for="query">{{ __('Capability search preference') }}</label><input id="query" name="query" value="{{ $draft('query', $selection['query'] ?? (($seed['view'] ?? null) === 'operations' ? ($seed['query'] ?? '') : '')) }}"></div>
-        <div class="field"><label for="category">{{ __('Provider category preference') }}</label><input id="category" name="category" value="{{ $draft('category', $selection['category'] ?? ($seed['category'] ?? '')) }}"></div>
+            <div class="field"><label for="query">{{ __('Capability search preference') }}</label><input id="query" name="query" value="{{ $draft('query', $selection['query'] ?? (($seed['view'] ?? null) === 'operations' ? ($seed['query'] ?? '') : '')) }}"></div>
+            <div class="field"><label for="category">{{ __('Provider category preference') }}</label><input id="category" name="category" value="{{ $draft('category', $selection['category'] ?? ($seed['category'] ?? '')) }}"></div>
         </div>
         @if($canManageWorkspace && (!$profile || $profile->owner_user_id === null))
             <div class="field"><label for="audience_mode">{{ __('Workspace audience') }}</label>

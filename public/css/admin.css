@@ -1146,6 +1146,7 @@ input[type="password"]:focus-visible,
 input[type="search"]:focus-visible,
 input[type="url"]:focus-visible,
 input[type="number"]:focus-visible,
+input[type="file"]:focus-visible,
 input[type="checkbox"]:focus-visible,
 input[type="radio"]:focus-visible,
 select:focus-visible,
@@ -1875,6 +1876,13 @@ td input[type="checkbox"] {
     .operations-form {
         grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr);
     }
+
+    .operations-sections {
+        position: sticky;
+        inset-block-start: 1rem;
+        max-block-size: calc(100dvh - 2rem);
+        overflow-y: auto;
+    }
 }
 
 .operations-group {
@@ -1896,6 +1904,16 @@ td input[type="checkbox"] {
     border: 1px solid var(--ui-border);
     border-radius: 0.8rem;
     background: var(--ui-surface-subtle);
+}
+
+/* Fill an incomplete final row without stretching the numeric control or
+   separating its reset action from the value. */
+.operations-field-grid > .operations-setting:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+}
+
+.operations-field-grid > .operations-setting:last-child:nth-child(odd) .operations-reset {
+    margin-inline-start: 0;
 }
 
 .operations-setting-control {
