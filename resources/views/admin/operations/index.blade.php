@@ -6,6 +6,13 @@
 @php
     // Presentation groups only. The single authoritative allowlist, bounds,
     // version fence, password check and audit remain in OperationalSettings.
+    // A failed submission may arrive after a concurrent save, even when
+    // validation or password confirmation rejected it before the version check.
+    // Never attach that stale full-form draft to a newer revision.
+    $submittedVersion = old('version');
+    $hasSubmittedDraft = old('values') !== null;
+    $staleDraft = $hasSubmittedDraft && (!is_scalar($submittedVersion)
+        || (string) $submittedVersion !== (string) $state['version']);
     $groups = [
         [
             'id' => 'wordpress-responses',
@@ -162,7 +169,7 @@
                 <a href="#{{ $anchor }}" data-operations-link="{{ $anchor }}">
                     <span>{{ $category['title'] }}</span>
                     <span class="badge badge-neutral" data-operations-change-count data-label="{{ __(':count changes') }}" hidden></span>
-                    @if(collect($category['groups'])->flatMap(fn ($id) => $groups[$id]['keys'])->contains(fn ($key) => $errors->has('values.'.$key)))
+                    @if(collect($category['groups'])->flatMap(fn ($id) => $groups[$id]['keys'])->contains(fn ($key) => !$staleDraft && $errors->has('values.'.$key)))
                         <span class="badge badge-danger">{{ __('Review errors') }}</span>
                     @endif
                 </a>
@@ -177,6 +184,10 @@
                     </div>
                     <span class="operations-version">{{ __('Settings revision :version', ['version' => $state['version']]) }}</span>
                 </div>
+
+                @if ($staleDraft)
+                    <p class="alert alert-error" role="alert">{{ __('Operational settings changed while you were editing. Current settings are shown. Review them and re-enter any intended changes before saving.') }}</p>
+                @endif
 
                 <details class="operations-guidance">
                     <summary>{{ __('How these limits interact') }}</summary>
@@ -229,6 +240,11 @@
                                             $formattedEffective = $isIntegerUnit ? $effective : number_format($effective, 2);
                                             $formattedDefault = $isIntegerUnit ? $defaults[$key] : number_format($defaults[$key], 2);
                                             $overridden = array_key_exists($key, $state['overrides']);
+                                            $saved = $state['overrides'][$key] ?? '';
+                                            $draft = $staleDraft ? $saved : old('values.'.$key, $saved);
+                                            // A malformed nested request must not break the recovery page.
+                                            $draft = is_scalar($draft) || $draft === null ? $draft : $saved;
+                                            $fieldError = !$staleDraft && $errors->has('values.'.$key);
                                         @endphp
                                         <div class="operations-setting field">
                                             <label for="{{ $fieldId }}">{{ $descriptions[$key] }}</label>
@@ -242,10 +258,10 @@
                                                     max="{{ $range['maximum'] }}"
                                                     step="1"
                                                     placeholder="{{ $defaults[$key] }}"
-                                                    value="{{ old('values.'.$key, $state['overrides'][$key] ?? '') }}"
-                                                    data-setting-saved="{{ $state['overrides'][$key] ?? '' }}"
-                                                    aria-describedby="{{ $fieldId }}_info{{ $errors->has('values.'.$key) ? ' '.$fieldId.'_error' : '' }}"
-                                                    @error('values.'.$key) aria-invalid="true" @enderror
+                                                    value="{{ $draft }}"
+                                                    data-admin-saved-value="{{ $saved }}"
+                                                    aria-describedby="{{ $fieldId }}_info{{ $fieldError ? ' '.$fieldId.'_error' : '' }}"
+                                                    @if($fieldError) aria-invalid="true" @endif
                                                 >
                                                 <span class="operations-unit">{{ $unit }}</span>
                                                 <button type="button" class="operations-reset button button-secondary"
@@ -262,9 +278,9 @@
                                                     'max' => $range['maximum'],
                                                 ]) }}</p>
                                             </div>
-                                            @error('values.'.$key)
-                                                <p class="form-error" id="{{ $fieldId }}_error" role="alert">{{ $message }}</p>
-                                            @enderror
+                                            @if($fieldError)
+                                                <p class="form-error" id="{{ $fieldId }}_error" role="alert">{{ $errors->first('values.'.$key) }}</p>
+                                            @endif
                                         </div>
                                     @endforeach
                                 </div>

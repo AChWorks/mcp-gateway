@@ -463,6 +463,55 @@ final class OperationalSettingsAdminTest extends TestCase
         self::assertSame(1, (int) DB::table('operational_settings')->value('version'));
     }
 
+    public function test_stale_form_recovery_never_pairs_an_old_draft_with_the_current_revision(): void
+    {
+        $this->actingAs($this->account('owner'));
+        $values = array_fill_keys(array_keys(OperationalSettings::allowed()), '');
+        $values['wp_response_kib'] = '128';
+        $values['ssh_command_operations_per_minute'] = '90';
+        $this->from('/admin/operations')->put('/admin/operations', [
+            'version' => '0', 'values' => $values, 'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect('/admin/operations');
+        $stale = array_fill_keys(array_keys(OperationalSettings::allowed()), '');
+        $stale['wp_response_kib'] = '256';
+        foreach (['CorrectHorse!234', 'wrong-password'] as $password) {
+            $reply = $this->from('/admin/operations')->put('/admin/operations', [
+                'version' => '0', 'values' => $stale, 'current_password' => $password,
+            ])->assertAdminRedirect('/admin/operations');
+            $html = $this->get($reply->headers->get('Location'))->assertOk()->getContent();
+            $dom = new \DOMDocument;
+            $previous = libxml_use_internal_errors(true);
+            $dom->loadHTML($html, LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET);
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+            $xpath = new \DOMXPath($dom);
+            self::assertStringContainsString('Current settings are shown.', $html);
+            self::assertSame('1', $xpath->evaluate('string(//input[@name="version"]/@value)'));
+            self::assertSame('128', $xpath->evaluate('string(//input[@id="setting_wp_response_kib"]/@value)'));
+            self::assertSame('90', $xpath->evaluate('string(//input[@id="setting_ssh_command_operations_per_minute"]/@value)'));
+            self::assertSame('', $xpath->evaluate('string(//input[@name="current_password"]/@value)'));
+            self::assertSame(1, (int) DB::table('operational_settings')->value('version'));
+            self::assertSame(2, DB::table('operational_setting_changes')->count());
+        }
+    }
+
+    public function test_malformed_nested_numeric_input_renders_validation_recovery(): void
+    {
+        $this->actingAs($this->account('owner'));
+        $values = array_fill_keys(array_keys(OperationalSettings::allowed()), '');
+        $values['wp_response_kib'] = ['invalid'];
+        $values['ssh_command_operations_per_minute'] = '90';
+        $reply = $this->from('/admin/operations')->put('/admin/operations', [
+            'version' => '0', 'values' => $values, 'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect('/admin/operations')->assertSessionHasErrors('values.wp_response_kib');
+        $this->get($reply->headers->get('Location'))->assertOk()
+            ->assertSee('setting_wp_response_kib_error')
+            ->assertSee('value="90"', false)
+            ->assertDontSee('Current settings are shown.');
+        self::assertSame(0, (int) DB::table('operational_settings')->value('version'));
+        self::assertSame(0, DB::table('operational_setting_changes')->count());
+    }
+
     public function test_owner_can_tune_connection_and_total_request_deadlines_without_env_edit_and_legacy_form_preserves_them(): void
     {
         config()->set('bridge.http.connect_timeout_seconds', 2);

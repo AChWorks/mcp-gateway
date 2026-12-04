@@ -662,6 +662,13 @@ async function nativeFormsAndScope(browser) {
         assert.equal(await fileRate.inputValue(), '120');
         assert.deepEqual(posts, ['document', 'document']);
 
+        const editor = page.locator('[data-operations-editor]');
+        assert.equal(await editor.getAttribute('data-admin-dirty'), 'true', 'Rejected nested values remain a guarded draft');
+        await commandRate.fill('90');
+        await selectSettingsCategory(page, 'wordpress-responses');
+        await wp.fill('80');
+        assert.equal(await editor.getAttribute('data-admin-dirty'), null, 'Reverting restored values clears the guard');
+
         // A denied CSRF request cannot expire a legitimate test session.
         const denied = await page.request.post(base + '/__browser__/experience-expire');
         assert.equal(denied.status(), 419);
@@ -684,6 +691,105 @@ async function nativeFormsAndScope(browser) {
         pass('native one-shot settings save; CSRF rejection; fresh scoped navigation; expired session returns to native login');
     } finally {
         await run.context.close();
+    }
+}
+
+async function settingsRecovery(browser) {
+    // All accounts and values here belong to the disposable loopback fixture.
+    for (const js of [true, false]) {
+        const run = await create(browser, {javaScriptEnabled: js, width: js ? 1440 : 390, dark: !js});
+        const page = run.page;
+        const field = (tab, key) => tab.locator('#setting_' + key);
+        const revision = tab => tab.locator('[name="version"]').inputValue();
+        const editor = tab => tab.locator('[data-operations-editor]');
+        const ready = async tab => {
+            if (js) await editor(tab).and(tab.locator('[data-enhanced]')).waitFor();
+        };
+        const open = async tab => {
+            assert.equal((await tab.goto(base + '/admin/operations')).status(), 200);
+            await ready(tab);
+        };
+        const choose = async (tab, category) => {
+            if (js) await selectSettingsCategory(tab, category);
+        };
+        const save = async (tab, password, expected) => {
+            await tab.locator('[name="current_password"]').fill(password);
+            if (js) await tab.locator('[data-admin-owner-approval-input]').check();
+            const reply = tab.waitForResponse(r => r.request().method() === 'POST'
+                && new URL(r.url()).pathname === '/admin/operations');
+            await tab.getByRole('button', {name: 'Save operational settings', exact: true}).click();
+            assert.equal((await reply).status(), 302);
+            await tab.locator('#admin-feedback').getByText(expected, {exact: true}).waitFor();
+            await ready(tab);
+            assert.equal(await tab.locator('[name="current_password"]').inputValue(), '');
+        };
+        const fixturePassword = 'isolated-browser-password';
+        const success = 'Operational settings saved. New requests use the updated limits.';
+        try {
+            await enter(page);
+            await open(page);
+            const stale = await run.context.newPage();
+            await open(stale);
+            const start = Number(await revision(page));
+            const wpValue = js ? '141' : '142';
+            const sshValue = js ? '111' : '112';
+            const wp = field(page, 'wp_response_kib');
+            const ssh = field(page, 'ssh_command_operations_per_minute');
+            await choose(page, 'wordpress-responses');
+            await wp.fill(wpValue);
+            await choose(page, 'ssh-commands');
+            await ssh.fill(sshValue);
+            assert.equal(await editor(page).evaluate(form =>
+                Array.from(new FormData(form).keys()).filter(name => name.startsWith('values[')).length), 29);
+            await save(page, fixturePassword, success);
+            assert.equal(Number(await revision(page)), start + 1);
+            await choose(stale, 'wordpress-responses');
+            await field(stale, 'wp_response_kib').fill('255');
+            await save(stale, fixturePassword, 'Operational settings changed. Reload the page before saving.');
+            await stale.getByText(/Current settings are shown. Review them and re-enter/).waitFor();
+            assert.equal(await revision(stale), await revision(page));
+            assert.equal(await field(stale, 'wp_response_kib').inputValue(), wpValue);
+            assert.equal(await field(stale, 'ssh_command_operations_per_minute').inputValue(), sshValue);
+            if (js) assert.equal(await editor(stale).getAttribute('data-admin-dirty'), null);
+            if (artifactDirectory) await stale.screenshot({
+                path: join(artifactDirectory, 'settings-conflict-' + js + '.png'), fullPage: true,
+            });
+            await choose(stale, 'ssh-commands');
+            await field(stale, 'ssh_command_operations_per_minute').fill('119');
+            await save(stale, 'invalid-test-value', 'The current password is invalid.');
+            assert.equal(await revision(stale), await revision(page));
+            assert.equal(await field(stale, 'ssh_command_operations_per_minute').inputValue(), '119');
+            assert.equal(await field(stale, 'wp_response_kib').inputValue(), wpValue);
+            if (js) {
+                assert.equal(await editor(stale).getAttribute('data-admin-dirty'), 'true');
+                assert.equal(await stale.locator('[data-admin-owner-approval-input]').isChecked(), false);
+                await choose(stale, 'ssh-commands');
+                await field(stale, 'ssh_command_operations_per_minute').fill(sshValue);
+                assert.equal(await editor(stale).getAttribute('data-admin-dirty'), null);
+                await field(stale, 'ssh_command_operations_per_minute').fill('119');
+            }
+            if (artifactDirectory) await stale.screenshot({
+                path: join(artifactDirectory, 'settings-password-error-' + js + '.png'), fullPage: true,
+            });
+            await save(stale, fixturePassword, success);
+            assert.equal(Number(await revision(stale)), start + 2);
+            await open(page);
+            assert.equal(await wp.inputValue(), wpValue);
+            assert.equal(await ssh.inputValue(), '119');
+            await choose(page, 'wordpress-responses');
+            if (js) await page.locator('[data-clear-setting="setting_wp_response_kib"]').click();
+            else await wp.fill('');
+            await save(page, fixturePassword, success);
+            assert.equal(Number(await revision(page)), start + 3);
+            assert.equal(await wp.inputValue(), '');
+            assert.equal(await ssh.inputValue(), '119');
+            await stale.close();
+            assert.deepEqual(run.errors, []);
+            assert.deepEqual(run.external, []);
+            pass('Settings concurrent revision, password retry, reset, all 29 controls; ' + (js ? 'JS' : 'native'));
+        } finally {
+            await run.context.close();
+        }
     }
 }
 
@@ -1883,12 +1989,13 @@ async function connectionRelays(browser) {
     const browser = await chromium.launch({ headless: true });
     try {
         const group = process.env.GATEWAY_UI_TEST_GROUP || 'all';
-        assert.ok(['all', 'matrix', 'design-system', 'navigation', 'mobile', 'forms', 'adaptation', 'resilience', 'fragments', 'assets', 'attachments', 'dirty', 'feedback', 'relays'].includes(group), 'Unknown UI test group.');
+        assert.ok(['all', 'matrix', 'design-system', 'navigation', 'mobile', 'forms', 'settings-recovery', 'adaptation', 'resilience', 'fragments', 'assets', 'attachments', 'dirty', 'feedback', 'relays'].includes(group), 'Unknown UI test group.');
         if (group === 'all' || group === 'matrix') await matrix(browser);
         if (group === 'all' || group === 'design-system') await designSystem(browser);
         if (group === 'all' || group === 'navigation') await navigation(browser);
         if (group === 'all' || group === 'mobile') await mobileAndNative(browser);
         if (group === 'all' || group === 'forms') await nativeFormsAndScope(browser);
+        if (group === 'all' || group === 'forms' || group === 'settings-recovery') await settingsRecovery(browser);
         if (group === 'all' || group === 'adaptation') await adaptation(browser);
         if (group === 'all' || group === 'fragments') await fragmentHistory(browser);
         if (group === 'all' || group === 'assets') await coherentAssetRefresh(browser);

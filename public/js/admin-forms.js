@@ -467,8 +467,8 @@
         const refreshDraft = () => {
             let total = 0;
             categories.forEach(category => {
-                const count = Array.from(category.querySelectorAll('[data-setting-saved]')).filter(input =>
-                    input.validity.badInput || input.value !== input.dataset.settingSaved).length;
+                const count = Array.from(category.querySelectorAll('[data-admin-saved-value]')).filter(input =>
+                    input.validity.badInput || input.value !== input.dataset.adminSavedValue).length;
                 total += count;
                 const link = links.find(link => link.dataset.operationsLink === category.dataset.operationsCategory);
                 const marker = link?.querySelector('[data-operations-change-count]');
