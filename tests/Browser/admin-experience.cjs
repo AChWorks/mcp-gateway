@@ -1295,6 +1295,10 @@ async function semanticDirtyForms(browser) {
         assert.equal(await forgetPassword.locator('xpath=ancestor::form').getAttribute('data-admin-dirty'), null,
             'Autofilled confirmation-only password must not mark Target details dirty');
         await page.getByRole('link', { name: 'Edit Target', exact: true }).click();
+        // The enhanced GET is asynchronous. Verify the destination before
+        // starting another navigation; otherwise the old page can race it.
+        await page.waitForURL(base + '/admin/targets/ui-ssh-connected/edit');
+        await page.getByRole('heading', { name: 'Edit Target', exact: true }).waitFor();
         assert.equal(prompts.length, 0, 'Edit Target must not warn for a background password fill');
 
         await nav(page, 'Dashboard', 'Gateway overview');
