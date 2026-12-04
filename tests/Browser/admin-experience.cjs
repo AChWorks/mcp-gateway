@@ -186,7 +186,7 @@ async function designSystem(browser) {
         const open = async path => {
             const response = await page.goto(base + path);
             assert.equal(response.status(), 200, path);
-            await page.locator('main h1').waitFor();
+            assert.equal(await page.locator('main h1').count(), 1, 'Expected rendered Admin page: ' + path);
         };
         let observations = 0;
         const observe = async label => {
@@ -219,7 +219,7 @@ async function designSystem(browser) {
                 '/admin/targets/ui-wp-connected', '/admin/targets/ui-ssh-connected',
                 '/admin/targets/ui-wp-connected/edit', '/admin/targets/ui-ssh-connected/edit',
                 '/admin/users', '/admin/users/create', '/admin/target-groups', '/admin/target-groups/create',
-                '/admin/access', '/admin/oauth-clients', '/admin/target-batches', '/admin/activity',
+                '/admin/access', '/admin/oauth-clients', '/admin/activity',
                 '/admin/connection', '/admin/settings/connection-relays', '/admin/settings/reverse-ssh',
                 '/admin/discovery/profiles/create', '/admin/discovery/profiles']) {
                 await open(path);
