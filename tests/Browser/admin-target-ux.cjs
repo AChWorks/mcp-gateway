@@ -2,6 +2,7 @@
 // Isolated, loopback-only Laravel fixture. Never exercise real Targets.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { captureAdmin } = require('./admin-render-evidence.cjs');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
 const pass = x => console.log('PASS: '+x);
@@ -91,11 +92,14 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await mcpForm.getByRole('button',{name:'Register Target',exact:true}).click();
     await page.waitForURL('**/admin/targets/browser-generic-mcp**');
     assert.equal(await page.getByText('Encrypted token stored',{exact:true}).count(),1);
+    await captureAdmin(page, 'target-mcp-registered');
     assert.ok(!(await page.content()).includes('browser-fixture-mcp'));
     await page.getByRole('button',{name:'Test connection',exact:true}).click();
     await page.getByText('MCP connection verified',{exact:true}).waitFor();
+    await captureAdmin(page, 'target-mcp-verified');
     await page.goto(base+'/admin/targets/browser-generic-mcp/edit?section=mcp-connection');
     assert.equal(await page.locator('#mcp-edit-token').inputValue(),'');
+    await captureAdmin(page, 'target-mcp-edit');
     await page.locator('#mcp-edit-auth').selectOption('none');
     assert.equal(await page.locator('#mcp-edit-token').isEnabled(),false);
     await page.locator('#mcp-edit-password').fill('isolated-browser-password');
@@ -162,10 +166,12 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await mcpForm.getByRole('button',{name:'Register Target',exact:true}).click();
     await page.waitForURL('**/admin/targets/browser-private-mcp**');
     await page.getByText('Private MCP service binding unavailable: private_mcp_parent_paused.',{exact:false}).waitFor();
+    await captureAdmin(page, 'target-mcp-parent-paused');
     assert.ok(!(await page.content()).includes('second argument'));
     await page.goto(base+'/admin/targets/browser-private-mcp/edit?section=mcp-connection');
     assert.equal(await page.locator('#mcp-edit-transport').inputValue(),'ssh_stdio');
     assert.equal(await page.locator('#mcp-edit-ssh-target').inputValue(),'ui-ssh-connected');
+    await captureAdmin(page, 'target-mcp-private-edit');
     assert.equal(await page.locator('#mcp-edit-arguments').inputValue(),'one argument\n  second argument  \n');
     assert.equal(await page.locator('#connection_relay_id').count(),0);
     await page.locator('#mcp-edit-cwd').fill('/opt/fixture/revised');
@@ -400,6 +406,7 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     const diagnostics=page.locator('section[aria-labelledby="reverse-status"] details');
     assert.equal(await diagnostics.isVisible(),true);
     assert.equal(await diagnostics.evaluate(el=>el.open),false);
+    await captureAdmin(page, 'target-reverse-initial');
     for (const width of [360,390,768]) {
       await page.setViewportSize({width,height:950});
       for (const dir of ['ltr','rtl']) {
@@ -424,10 +431,12 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await page.getByRole('button',{name:'Save settings'}).click();
     await page.getByRole('link',{name:'Edit settings'}).waitFor();
     assert.equal(await page.locator('#reverse_control_host').count(),0);
+    await captureAdmin(page, 'target-reverse-summary');
     assert.ok(await page.getByText('Pinned control SSHD fingerprint').count()>0);
     await page.getByRole('link',{name:'Edit settings'}).click();
     await page.locator('#reverse_control_host').waitFor();
     assert.equal(await page.locator('#reverse_control_host').inputValue(),'gateway.example.test');
+    await captureAdmin(page, 'target-reverse-edit');
     await page.getByRole('link',{name:'Cancel editing'}).click();
     await page.getByRole('link',{name:'Edit settings'}).waitFor();
     assert.equal(await page.locator('#reverse_control_host').count(),0);
@@ -482,6 +491,7 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
     await entry(viewer,'viewer');
     const denied=await viewer.goto(base+'/admin/targets/create?connector_type=ssh_direct&ssh_mode=managed');
     assert.equal(denied.status(),403);
+    await captureAdmin(viewer, 'target-viewer-forbidden');
     await other.close();
     pass('non-Owner cannot select Managed Reverse through direct URL');
 
@@ -531,6 +541,7 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
             });
             assert.ok(bounds.overflow<=2,JSON.stringify({state,width,dark,rtl,bounds}));
             assert.ok(bounds.helpActionGap>=4,JSON.stringify({state,width,dark,rtl,bounds}));
+            if (!rtl && ((width === 1440 && !dark) || (width === 390 && dark))) await captureAdmin(page, 'arvan-' + state);
           }
         }
       }
@@ -547,6 +558,7 @@ const summary = page => page.locator('#target-create-form').evaluate(f => ({
         assert.ok(await page.getByText(label,{exact:true}).isVisible());
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),
           JSON.stringify({phase,width,dark}));
+        if (width === 1440 && !dark) await captureAdmin(page, 'target-health-' + phase);
       }
     }
     await page.goto(base+'/admin/targets?needs_review=1&search=ui-health');

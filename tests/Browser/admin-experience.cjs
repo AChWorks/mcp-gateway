@@ -4,7 +4,7 @@
 // No production accounts, real downstream request, payload or credential logging.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { assertSharedControlGeometry, captureAdmin } = require('./admin-render-evidence.cjs');
+const { assertSharedControlGeometry } = require('./admin-render-evidence.cjs');
 const { readFileSync, mkdirSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { join } = require('node:path');
@@ -227,6 +227,7 @@ async function designSystem(browser) {
             const apiAuth = page.locator('#rest-create-rest_auth_mode');
             for (const mode of ['none', 'bearer', 'api_key', 'user_oauth', 'client_credentials']) {
                 await apiAuth.selectOption(mode);
+                await apiAuth.scrollIntoViewIfNeeded();
                 await observe(tag + '-rest-auth-' + mode);
             }
             await apiAuth.selectOption('basic');
