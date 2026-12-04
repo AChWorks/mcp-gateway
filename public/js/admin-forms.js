@@ -488,7 +488,10 @@
                 return;
             }
             revealingInvalid = true;
-            queueMicrotask(() => { revealingInvalid = false; });
+            // Chromium may checkpoint microtasks between individual invalid
+            // events in one native validation pass. Keep the first invalid
+            // category visible until that entire browser task has finished.
+            setTimeout(() => { revealingInvalid = false; }, 0);
             show(categoryOf(event.target));
         }, true);
         form.addEventListener('gateway:admin-reveal-fragment', event => show(categoryOf(event.target)));

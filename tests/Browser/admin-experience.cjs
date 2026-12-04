@@ -268,7 +268,7 @@ async function designSystem(browser) {
             assert.equal(await page.locator('[data-discovery-retained-category]').isVisible(), true);
             await observe(tag + '-discovery-inventory');
             await open('/admin/operations');
-            for (const id of ['wordpress-responses', 'oauth', 'ssh-commands', 'ssh-jobs', 'ssh-transfers', 'target-batch']) {
+            for (const id of ['wordpress-responses', 'oauth-dcr', 'ssh-commands', 'ssh-jobs', 'ssh-transfers', 'target-batch']) {
                 await selectSettingsCategory(page, id);
                 await observe(tag + '-settings-' + id);
             }
