@@ -2,6 +2,7 @@
 
 @section('title', __('OAuth provider settings'))
 
+@section('form-page', '1')
 @section('content')
 <div class="page-heading">
     <div>
@@ -36,7 +37,7 @@
     <section class="panel panel-wide" aria-labelledby="issuer-selection-title">
         <h2 id="issuer-selection-title">{{ __('Select authorization server') }}</h2>
         <p class="field-help">{{ __('Choose the advertised authorization server you intend to trust.') }}</p>
-        <form class="form-stack" method="post" action="{{ route('admin.targets.oauth-provider.discover', ['target' => $target->target_id]) }}">
+        <form class="form-stack form-stack-wide" method="post" action="{{ route('admin.targets.oauth-provider.discover', ['target' => $target->target_id]) }}">
             @csrf
             <div class="field">
                 <label for="oauth-issuer">{{ __('Authorization server') }}</label>
@@ -79,7 +80,7 @@
             <dt>{{ __('Capabilities') }}</dt><dd>PKCE S256 · {{ in_array('refresh_token', $provider['grant_types_supported'], true) ? __('Refresh advertised') : __('Refresh not advertised') }} · {{ isset($provider['revocation_endpoint']) ? __('Revocation advertised') : __('Revocation not advertised') }}</dd>
         </dl>
         <p class="field-help">{{ __('The exact discovered URLs are retained server-side. Query values are hidden. Saving changed provider or route bindings requires affected accounts to reconnect; no other provider receives their old tokens.') }}</p>
-        <form class="form-stack" method="post" action="{{ route('admin.targets.oauth-provider.approve', ['target' => $target->target_id]) }}">
+        <form class="form-stack form-stack-wide" method="post" action="{{ route('admin.targets.oauth-provider.approve', ['target' => $target->target_id]) }}">
             @csrf
             <input type="hidden" name="review" value="{{ $review }}">
             <div class="field">
@@ -93,7 +94,7 @@
             </div>
             <details class="target-help-details" @if((!$cimd && !$dcr) || $errors->any() || $profileSummary['mode'] === 'pre_registered') open @endif>
                 <summary>{{ __('Advanced OAuth settings') }}</summary>
-                <div class="form-stack">
+                <div class="form-grid">
                     <div class="field">
                         <label for="oauth-auth-method">{{ __('Client authentication') }}</label>
                         <select id="oauth-auth-method" name="client_auth_method">
@@ -119,7 +120,7 @@
                     </div>
                 </div>
             </details>
-            <div class="field">
+            <div class="field field-compact">
                 <label for="oauth-provider-password">{{ __('Your current Gateway password') }}</label>
                 <input id="oauth-provider-password" name="current_password" type="password" maxlength="255" autocomplete="current-password" required data-admin-requires-intent>
             </div>

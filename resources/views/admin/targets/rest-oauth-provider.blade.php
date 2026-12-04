@@ -1,5 +1,6 @@
 @extends('admin.layout')
 @section('title', __('REST OAuth provider settings'))
+@section('form-page', '1')
 @section('content')
 <div class="page-heading">
     <div>
@@ -20,7 +21,7 @@
         @endif
     </dl>
     <p class="field-help">{{ __('Discover the explicitly selected issuer or enter the provider endpoints manually. Review exact endpoints and register the Gateway client at the provider. Saving never links an account or executes an API operation.') }}</p>
-    <form method="post" class="form-stack" action="{{ route('admin.targets.rest-oauth-provider.discover', ['target' => $target->target_id]) }}">
+    <form method="post" class="form-stack form-stack-wide" action="{{ route('admin.targets.rest-oauth-provider.discover', ['target' => $target->target_id]) }}">
         @csrf
         <div class="field">
             <label for="rest-discovery-issuer">{{ __('Authorization server issuer') }}</label>
@@ -44,7 +45,7 @@
         <p class="field-help">{{ __('Enter the documented provider endpoints. Manual authorization-code setup requires PKCE S256 support. To determine the issuer-bound callback URL, discover the issuer or save its provider configuration, then register that callback at the provider.') }}</p>
     @endif
     @php($prefix = 'rest-oauth-')
-    <form method="post" class="form-stack" action="{{ route('admin.targets.rest-oauth-provider.approve', ['target' => $target->target_id]) }}">
+    <form method="post" class="form-stack form-stack-wide" action="{{ route('admin.targets.rest-oauth-provider.approve', ['target' => $target->target_id]) }}">
         @csrf
         <input type="hidden" name="revision" value="{{ $revision }}">
         @if($review)
@@ -61,14 +62,16 @@
                 <label class="target-trust-confirmation"><input type="checkbox" name="issuer_response" value="yes" @checked($summary['issuer_response'])> <span>{{ __('Provider returns issuer in authorization response (RFC 9207)') }}</span></label>
             @endif
         @endif
-        @include('admin.targets.connectors.rest.field', ['name' => 'client_id', 'label' => __('Registered client ID'), 'type' => 'text', 'value' => $summary['client_id'], 'required' => true, 'help' => __('The client registration created at the provider.')])
-        <div class="field">
-            <label for="rest-oauth-client-auth">{{ __('Client authentication') }}</label>
-            <select id="rest-oauth-client-auth" name="client_auth_method" required>
-                @foreach($mode === 'user_oauth' ? ['none','client_secret_basic','client_secret_post','private_key_jwt'] : ['client_secret_basic','client_secret_post','private_key_jwt'] as $method)
-                    <option value="{{ $method }}" @selected($summary['auth_method'] === $method)>{{ $method }}</option>
-                @endforeach
-            </select>
+        <div class="form-grid">
+            @include('admin.targets.connectors.rest.field', ['name' => 'client_id', 'label' => __('Registered client ID'), 'type' => 'text', 'value' => $summary['client_id'], 'required' => true, 'help' => __('The client registration created at the provider.')])
+            <div class="field">
+                <label for="rest-oauth-client-auth">{{ __('Client authentication') }}</label>
+                <select id="rest-oauth-client-auth" name="client_auth_method" required>
+                    @foreach($mode === 'user_oauth' ? ['none','client_secret_basic','client_secret_post','private_key_jwt'] : ['client_secret_basic','client_secret_post','private_key_jwt'] as $method)
+                        <option value="{{ $method }}" @selected($summary['auth_method'] === $method)>{{ $method }}</option>
+                    @endforeach
+                </select>
+            </div>
         </div>
         @include('admin.targets.connectors.rest.field', ['name' => 'oauth_client_secret', 'label' => __('Client secret (when required)'), 'type' => 'password', 'value' => null, 'required' => false, 'help' => $summary['has_secret'] ? __('Leave blank to retain the secret only for the same registered client and token endpoint.') : __('Stored encrypted and never shown after saving.')])
         @include('admin.targets.connectors.rest.field', ['name' => 'scopes', 'label' => __('Requested scopes'), 'type' => 'text', 'value' => $summary['scopes'], 'required' => false, 'help' => __('Space-separated provider scopes. Leave empty for provider defaults.')])

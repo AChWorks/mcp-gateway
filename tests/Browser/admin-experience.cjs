@@ -236,6 +236,12 @@ async function designSystem(browser) {
             for (const mode of ['', 'api_key', 'basic', 'bearer']) {
                 await binding.locator('[data-rest-extra-mode]').selectOption(mode);
                 await binding.scrollIntoViewIfNeeded();
+                await full('#rest-create-extra-0-mode', '[data-rest-extra-list] [data-rest-extra]');
+                if (mode === 'basic' && width !== 768) await pair('#rest-create-extra-0-username', '#rest-create-extra-0-secret', width >= 1440);
+                if (mode === 'api_key' && width !== 768) await pair('#rest-create-extra-0-location', '#rest-create-extra-0-name', width >= 1440);
+                if (mode === 'api_key' || mode === 'bearer') await full('#rest-create-extra-0-secret', '[data-rest-extra-list] [data-rest-extra]');
+                assert.equal(await binding.locator('[name$="[username]"]').isEnabled(), mode === 'basic');
+                assert.equal(await binding.locator('[name$="[secret]"]').isEnabled(), mode !== '');
                 await observe(tag + '-rest-binding-' + (mode || 'unused'));
             }
             await page.getByText('Additional authentication bindings (optional)', { exact: true }).click();

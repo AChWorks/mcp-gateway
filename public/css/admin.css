@@ -430,7 +430,8 @@ code {
     max-inline-size: 38rem;
 }
 
-.form-page .form-stack > .button {
+.form-page .form-stack > .button,
+.target-form-section > .button {
     justify-self: start;
 }
 
