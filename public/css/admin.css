@@ -1805,7 +1805,12 @@ td input[type="checkbox"] {
     margin-top: 0.55rem;
 }
 
-/* Local editor navigation is not global navigation or a second form. */
+/* Local editor navigation follows the editor canvas, including text scaling. */
+.operations-panel {
+    container: operations-editor / inline-size;
+    min-width: 0;
+}
+
 .operations-form {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -1867,12 +1872,20 @@ td input[type="checkbox"] {
 }
 
 @container (max-width: 38rem) {
+    .operations-heading {
+        flex-wrap: wrap;
+    }
+
+    .operations-version {
+        white-space: normal;
+    }
+
     .operations-field-grid {
         grid-template-columns: minmax(0, 1fr);
     }
 }
 
-@media (min-width: 70rem) {
+@container operations-editor (min-width: 55rem) {
     .operations-form {
         grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr);
     }

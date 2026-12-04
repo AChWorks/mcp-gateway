@@ -691,6 +691,15 @@ async function assertReflow(page, scenario) {
     const dimensions = await page.evaluate(() => ({
         viewport: innerWidth, document: document.documentElement.scrollWidth,
     }));
+    if (dimensions.document > dimensions.viewport) {
+        dimensions.overflow = await page.evaluate(() => Array.from(document.querySelectorAll('#main-content *'))
+            .filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 1)
+            .slice(0, 16).map(element => ({
+                tag: element.tagName, id: element.id, className: element.getAttribute('class'),
+                right: Math.round(element.getBoundingClientRect().right),
+                width: Math.round(element.getBoundingClientRect().width),
+            })));
+    }
     assert.ok(dimensions.document <= dimensions.viewport,
         scenario + ' widened the page: ' + JSON.stringify(dimensions));
 }
@@ -721,6 +730,9 @@ async function adaptation(browser) {
         const enlarged = await field.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
         assert.equal(enlarged, original * 2, 'Form text did not resize to 200%.');
         await assertReflow(page, '200% text settings');
+        assert.notEqual(await page.locator('.operations-sections').evaluate(element => getComputedStyle(element).position), 'sticky',
+            'Local navigation must stack when the scaled editor canvas cannot accommodate both columns.');
+        if (artifactDirectory) await page.screenshot({ path: join(artifactDirectory, 'operations-200pct-text.png') });
         assert.equal(await field.isVisible(), true);
         assert.equal(await page.getByRole('button', { name: 'Save operational settings', exact: true }).isVisible(), true);
         assert.equal(await page.locator('label[for="setting_wp_response_kib"]').count(), 1);
