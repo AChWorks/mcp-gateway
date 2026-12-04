@@ -6,6 +6,7 @@ use App\Application\Access\AccessControl;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshFileMcpToolHandlers;
+use App\Application\Operations\OperationalSettings;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
@@ -344,14 +345,20 @@ final class OperationDiagnosticsLookupTest extends TestCase
         $fileKey = 'ssh-file:'.hash('sha256', $recordId).':rate';
         $commandKey = 'ssh-command:'.hash('sha256', $recordId).':rate';
 
-        // Exhaust the *actual* admission budget, so no socket or credential
-        // lookup can occur. This tests the real handlers, not a synthetic row.
-        foreach ([$fileKey, $commandKey] as $key) {
+        // Exhaust the independently configured actual admission budgets, so
+        // no socket or credential lookup can occur.
+        app(OperationalSettings::class)->save($owner, [
+            'ssh_file_operations_per_minute' => 3,
+            'ssh_command_operations_per_minute' => 5,
+        ], 0);
+        $this->freezeTime();
+        foreach ([$fileKey => 3, $commandKey => 5] as $key => $limit) {
             RateLimiter::clear($key);
-            for ($i = 0; $i < 30; $i++) {
+            for ($i = 0; $i < $limit; $i++) {
                 RateLimiter::hit($key, 60);
             }
         }
+        $this->travel(23)->seconds();
 
         try {
             $file = app(SshFileMcpToolHandlers::class)
@@ -362,6 +369,7 @@ final class OperationDiagnosticsLookupTest extends TestCase
             foreach ([$file, $command] as $error) {
                 self::assertFalse($error['ok']);
                 self::assertSame('rate_limited', $error['error']['code']);
+                self::assertSame(37, $error['error']['retry_after_seconds']);
                 self::assertTrue(Str::isUuid($error['error']['diagnostic_reference']));
                 $result = app(OperationDiagnosticsMcpToolHandlers::class)
                     ->read($owner, $error['error']['diagnostic_reference']);
@@ -372,9 +380,11 @@ final class OperationDiagnosticsLookupTest extends TestCase
                     self::assertSame('admission', $event['diagnostics']['failure_stage']);
                     self::assertTrue($event['diagnostics']['request_not_sent']);
                     self::assertTrue($event['diagnostics']['retry_safe']);
+                    self::assertSame(37, $event['diagnostics']['retry_after_seconds']);
                 }
             }
         } finally {
+            $this->travelBack();
             RateLimiter::clear($fileKey);
             RateLimiter::clear($commandKey);
         }

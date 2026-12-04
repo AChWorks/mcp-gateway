@@ -90,7 +90,7 @@ final class SshWholeFileController extends Controller
                 'retry_safe' => false,
             ], 201, $this->headers());
         } catch (SshTargetConnectionException $exception) {
-            return $this->failure($exception->reason);
+            return $this->failure($exception->reason, $exception->diagnostics);
         } catch (Throwable) {
             return $this->fail('file_unavailable', 502);
         }
@@ -150,7 +150,7 @@ final class SshWholeFileController extends Controller
                 }
             }, 200, $headers);
         } catch (SshTargetConnectionException $exception) {
-            return $this->failure($exception->reason);
+            return $this->failure($exception->reason, $exception->diagnostics);
         } catch (Throwable) {
             return $this->fail('file_unavailable', 502);
         }
@@ -284,7 +284,8 @@ final class SshWholeFileController extends Controller
         }
     }
 
-    private function failure(string $code): Response
+    /** @param array<string,mixed> $diagnostics */
+    private function failure(string $code, array $diagnostics = []): Response
     {
         if ($code === 'file_too_large') {
             // Returned only AFTER successful authorization for an exact Target.
@@ -311,15 +312,17 @@ final class SshWholeFileController extends Controller
             'admission_unavailable' => 503,
             'transfer_timed_out' => 504,
             default => 502,
-        });
+        }, $diagnostics);
     }
 
-    private function fail(string $code, int $status): JsonResponse
+    /** @param array<string,mixed> $diagnostics */
+    private function fail(string $code, int $status, array $diagnostics = []): JsonResponse
     {
+        $retry = OperationDiagnostics::rateLimitRetry($code, $diagnostics);
         // Non-routine error codes go to the shared diagnostic log. The
         // public binary response never exposes internal request references.
         if (! in_array($code, ['invalid_input', 'target_not_found', 'unsupported_mode'], true)) {
-            OperationDiagnostics::failure('ssh-file-http', $code, null, ['http_status' => $status]);
+            OperationDiagnostics::failure('ssh-file-http', $code, null, ['http_status' => $status, ...$retry]);
         }
 
         return response()->json([
@@ -328,8 +331,10 @@ final class SshWholeFileController extends Controller
                 'code' => $code,
                 'message' => 'File exchange could not be completed safely.',
                 'next_step' => OperationDiagnostics::nextStep($code),
+                ...$retry,
             ],
-        ], $status, [...$this->headers(), ...($status === 429 ? ['Retry-After' => '60'] : [])]);
+        ], $status, [...$this->headers(), ...(isset($retry['retry_after_seconds'])
+            ? ['Retry-After' => (string) $retry['retry_after_seconds']] : [])]);
     }
 
     /** @return array<string,string> */

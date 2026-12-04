@@ -20,6 +20,7 @@ use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Models\User;
 use App\Support\CorrelationId;
+use App\Support\OperationDiagnostics;
 use Closure;
 use Throwable;
 
@@ -142,7 +143,8 @@ final readonly class SshWholeFileTransfer
 
             return $result;
         } catch (SshTargetConnectionException $exception) {
-            $this->record($target, 'mcp-file-upload', 'failure', $exception->reason);
+            $this->record($target, 'mcp-file-upload', 'failure', $exception->reason,
+                OperationDiagnostics::rateLimitRetry($exception->reason, $exception->diagnostics));
             throw $exception;
         } catch (Throwable) {
             $this->record($target, 'mcp-file-upload', 'failure', 'file_unavailable');
@@ -183,7 +185,8 @@ final readonly class SshWholeFileTransfer
 
             return ['stream' => $stream, 'identity' => $result];
         } catch (SshTargetConnectionException $exception) {
-            $this->record($target, 'mcp-file-download', 'failure', $exception->reason);
+            $this->record($target, 'mcp-file-download', 'failure', $exception->reason,
+                OperationDiagnostics::rateLimitRetry($exception->reason, $exception->diagnostics));
             fclose($stream);
             throw $exception;
         } catch (Throwable) {
@@ -221,8 +224,9 @@ final readonly class SshWholeFileTransfer
         }
     }
 
-    private function record(Target $target, string $operation, string $status, ?string $reason): void
+    /** @param array<string,mixed> $details */
+    private function record(Target $target, string $operation, string $status, ?string $reason, array $details = []): void
     {
-        $this->activity->record(CorrelationId::current(), $operation, $status, $target, $reason);
+        $this->activity->record(CorrelationId::current(), $operation, $status, $target, $reason, $details);
     }
 }

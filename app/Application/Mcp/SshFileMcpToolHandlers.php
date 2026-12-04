@@ -164,6 +164,7 @@ final readonly class SshFileMcpToolHandlers
                     ? 'SSH Target is unavailable.'
                     : 'SSH file operation could not be completed safely.',
                 'next_step' => OperationDiagnostics::nextStep($code),
+                ...OperationDiagnostics::rateLimitRetry($code, $observed),
                 ...($target instanceof Target && ! in_array($code, [
                     'target_not_found', 'invalid_input', 'target_paused',
                 ], true) ? ['diagnostic_reference' => $reference] : []),

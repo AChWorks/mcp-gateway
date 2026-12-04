@@ -56,11 +56,16 @@ final class OperationalSettings
         'batch_user_active' => ['minimum' => 1, 'maximum' => 65535],
         'batch_worker_max_children' => ['minimum' => 1, 'maximum' => 65535],
         'batch_worker_max_seconds' => ['minimum' => 1, 'maximum' => 86400],
+        // Existing independent per-Target 60-second operation budgets.
+        // The only upper representation bound is the unsigned INT audit value.
+        'ssh_command_operations_per_minute' => ['minimum' => 1, 'maximum' => 4294967295],
+        'ssh_file_operations_per_minute' => ['minimum' => 1, 'maximum' => 4294967295],
     ];
 
-    // These two settings are stored in the existing JSON column. Other
-    // settings are typed database columns; both are active persisted data.
-    private const JSON_KEYS = ['wp_response_kib', 'wp_readonly_response_kib'];
+    // These settings use the existing versioned JSON column and the same
+    // typed validation/audit. Other settings use typed database columns.
+    private const JSON_KEYS = ['wp_response_kib', 'wp_readonly_response_kib',
+        'ssh_command_operations_per_minute', 'ssh_file_operations_per_minute'];
 
     /** @var array<string, int>|null */
     private ?array $cachedOverrides = null;
@@ -109,6 +114,7 @@ final class OperationalSettings
             'wp_connect_timeout_seconds' => max(1, (int) config('bridge.http.connect_timeout_seconds', 2)),
             'wp_request_timeout_seconds' => max(1, (int) config('bridge.http.request_timeout_seconds', 5)),
             'ssh_transfer_max_seconds' => min(3600, max(1, (int) config('ssh.file_transfer.max_seconds', 30))),
+            'ssh_command_operations_per_minute', 'ssh_file_operations_per_minute' => 30,
             'ssh_command_timeout_seconds' => 15,
             'ssh_command_max_kib' => 8,
             'ssh_job_max_active_per_user' => 2,
@@ -201,6 +207,18 @@ final class OperationalSettings
                 ? $overrides['ssh_transfer_max_kib'] * 1024 : $configuredMax,
             'max_seconds' => $overrides['ssh_transfer_max_seconds'] ?? $configuredSeconds,
         ];
+    }
+
+    public function sshCommandOperationsPerMinute(): int
+    {
+        return $this->overrides()['ssh_command_operations_per_minute']
+            ?? (int) $this->defaultValue('ssh_command_operations_per_minute');
+    }
+
+    public function sshFileOperationsPerMinute(): int
+    {
+        return $this->overrides()['ssh_file_operations_per_minute']
+            ?? (int) $this->defaultValue('ssh_file_operations_per_minute');
     }
 
     /** @return array{max_bytes:int,max_seconds:int} */

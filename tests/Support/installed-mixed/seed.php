@@ -274,25 +274,52 @@ if ($mode === 'init') {
     installedMixedFixtureRoot($stateFile);
     require __DIR__.'/route-fanout.php';
     echo json_encode(measureInstalledRouteFanout(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
-} elseif ($mode === 'await-python-file-window') {
-    // The independent PHP and Python clients deliberately use the same real
-    // Target. Honor its existing shared SFTP admission policy rather than
-    // clearing counters, relaxing the product limit, or replaying an upload.
+} elseif ($mode === 'ssh-rate-policy') {
+    // Exercise the actual Owner settings across independent HTTP workers,
+    // with the already-populated shared counters. Do not clear any limiter.
     installedMixedFixtureRoot($stateFile);
-    $target = Target::query()->where('target_id', $read()['ssh_target'])->sole();
+    $state = $read();
+    $target = Target::query()->where('target_id', $state['ssh_target'])->sole();
+    $owner = User::query()->findOrFail($state['owner_id']);
+    $settings = app(OperationalSettings::class);
     $key = 'ssh-file:'.hash('sha256', (string) $target->getKey()).':rate';
     $limiter = app(RateLimiter::class);
-    // Python's successful path uses exactly upload, stat, download.
-    $required = 3;
-    $remaining = $limiter->remaining($key, 30);
-    $wait = $remaining < $required ? $limiter->availableIn($key) : 0;
-    if ($wait > 0) {
-        sleep($wait + 1);
+    $phase = $argv[2] ?? '';
+    $before = $limiter->attempts($key);
+    if ($phase === 'block') {
+        if ($settings->sshFileOperationsPerMinute() !== 30 || $settings->sshCommandOperationsPerMinute() !== 30) {
+            throw new RuntimeException('Unexpected initial SSH operation policy.');
+        }
+        $settings->save($owner, [
+            'ssh_file_operations_per_minute' => 1,
+            'ssh_command_operations_per_minute' => 64,
+        ], $settings->state()['version']);
+    } elseif ($phase === 'raise') {
+        // The new real Owner override, not a fixture counter reset or
+        // sleep, permits the subsequent independent Python client.
+        $settings->save($owner, ['ssh_file_operations_per_minute' => 64], $settings->state()['version']);
+        if ($limiter->remaining($key, $settings->sshFileOperationsPerMinute()) < 3) {
+            throw new RuntimeException('Raised SFTP budget cannot admit the three upcoming client operations.');
+        }
+    } elseif ($phase === 'restore') {
+        $settings->save($owner, [
+            'ssh_file_operations_per_minute' => null,
+            'ssh_command_operations_per_minute' => null,
+        ], $settings->state()['version']);
+        if ($settings->sshFileOperationsPerMinute() !== 30 || $settings->sshCommandOperationsPerMinute() !== 30) {
+            throw new RuntimeException('Could not restore the existing default SSH policy.');
+        }
+    } else {
+        throw new RuntimeException('Unknown disposable rate qualification phase.');
     }
-    if ($limiter->remaining($key, 30) < $required) {
-        throw new RuntimeException('Shared SFTP admission window did not renew as expected.');
+    $after = $limiter->attempts($key);
+    // A window may expire naturally between the two observations.
+    if ($before !== $after && $after !== 0) {
+        throw new RuntimeException('Settings change unexpectedly mutated the existing SFTP counter.');
     }
-    printf("Python file fixture: remaining SFTP slots before pacing=%d; wait=%ds; no policy bypass.\n", $remaining, $wait > 0 ? $wait + 1 : 0);
+    echo json_encode(['phase' => $phase, 'sftp_attempts_before' => $before, 'sftp_attempts_after' => $after,
+        'sftp_operations_per_minute' => $settings->sshFileOperationsPerMinute(),
+        'command_operations_per_minute' => $settings->sshCommandOperationsPerMinute()], JSON_THROW_ON_ERROR)."\n";
 } elseif ($mode === 'disable') {
     $state = $read();
     DB::table('users')->where('id', $state['owner_id'])->update(['access_enabled' => false]);

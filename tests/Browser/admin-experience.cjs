@@ -413,6 +413,12 @@ async function nativeFormsAndScope(browser) {
                 posts.push(request.resourceType());
             }
         });
+        const commandRate = page.locator('#settings-ssh-commands input[name="values[ssh_command_operations_per_minute]"]');
+        const fileRate = page.locator('#settings-ssh-inline input[name="values[ssh_file_operations_per_minute]"]');
+        assert.equal(await commandRate.getAttribute('placeholder'), '30');
+        assert.equal(await fileRate.getAttribute('placeholder'), '30');
+        await commandRate.fill('90');
+        await fileRate.fill('120');
         await page.locator('input[name="values[wp_response_kib]"]').fill('80');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');
         await page.locator('[data-admin-owner-approval-input]').check();
@@ -421,6 +427,8 @@ async function nativeFormsAndScope(browser) {
         await page.getByRole('heading', { name: 'Operational settings', exact: true }).waitFor();
         assert.deepEqual(posts, ['document'], 'Settings submission was intercepted or replayed.');
         assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '80');
+        assert.equal(await commandRate.inputValue(), '90');
+        assert.equal(await fileRate.inputValue(), '120');
 
         await page.locator('input[name="values[wp_response_kib]"]').fill('4294967296');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');

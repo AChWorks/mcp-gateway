@@ -40,8 +40,8 @@
         [
             'id' => 'ssh-commands',
             'title' => __('SSH commands'),
-            'description' => __('Bound each synchronous SSH command separately from whole-file transfer. Use retained SSH Jobs for longer operations. Timeout includes the remote exec phase, not setup; transport, PHP and proxy limits may be lower.'),
-            'keys' => ['ssh_command_timeout_seconds', 'ssh_command_max_kib', 'ssh_command_stdout_kib', 'ssh_command_stderr_kib'],
+            'description' => __('Bound each synchronous SSH command separately from whole-file transfer. Use retained SSH Jobs for longer operations. Timeout includes the remote exec phase, not setup; transport, PHP and proxy limits may be lower. The per-Target command budget counts admitted operations in a 60-second window.'),
+            'keys' => ['ssh_command_timeout_seconds', 'ssh_command_max_kib', 'ssh_command_stdout_kib', 'ssh_command_stderr_kib', 'ssh_command_operations_per_minute'],
         ],
         [
             'id' => 'ssh-jobs',
@@ -65,8 +65,8 @@
         [
             'id' => 'ssh-inline',
             'title' => __('SSH SFTP inline windows'),
-            'description' => __('Per-call file read/write decoded-byte limits and directory-name aggregate. These do not change SSH whole-file transfer budgets or internal streaming block sizes.'),
-            'keys' => ['ssh_file_read_window_kib', 'ssh_file_write_window_kib', 'ssh_file_list_name_kib'],
+            'description' => __('Per-call file read/write decoded-byte limits and directory-name aggregate. These do not change SSH whole-file transfer budgets or internal streaming block sizes. The per-Target operation count applies to both inline and whole-file SFTP.'),
+            'keys' => ['ssh_file_read_window_kib', 'ssh_file_write_window_kib', 'ssh_file_list_name_kib', 'ssh_file_operations_per_minute'],
         ],
     ];
     $descriptions = [
@@ -78,6 +78,8 @@
         'wp_request_timeout_seconds' => __('Total request deadline'),
         'ssh_transfer_max_kib' => __('Maximum whole-file size'),
         'ssh_transfer_max_seconds' => __('Maximum synchronous transfer time'),
+        'ssh_command_operations_per_minute' => __('SSH command operations per Target per minute'),
+        'ssh_file_operations_per_minute' => __('SFTP operations per Target per minute'),
         'ssh_command_timeout_seconds' => __('Maximum SSH command execution time'),
         'ssh_command_max_kib' => __('Maximum SSH command input size'),
         'ssh_command_stdout_kib' => __('Maximum captured SSH command stdout (KiB)'),
@@ -180,11 +182,12 @@
                                 'batch_max_parallelism', 'batch_global_active',
                                 'batch_user_active', 'batch_worker_max_children',
                             ];
-                            $unit = str_ends_with($key, '_hours') ? __('hours')
+                            $isRate = str_ends_with($key, '_operations_per_minute');
+                            $unit = $isRate ? __('operations/min') : (str_ends_with($key, '_hours') ? __('hours')
                                 : ($key === 'ssh_job_max_active_per_user' ? __('jobs')
                                     : ($key === 'dcr_registration_capacity' ? __('clients')
                                         : (in_array($key, $batchCountKeys, true) ? __('children')
-                                            : ($isTime ? __('seconds') : __('KiB')))));
+                                            : ($isTime ? __('seconds') : __('KiB'))))));
                             $fieldId = 'setting_'.$key;
                             $effective = $state['overrides'][$key] ?? $defaults[$key];
                             if (in_array($key, ['wp_response_kib', 'wp_readonly_response_kib'], true)) {
@@ -193,7 +196,7 @@
                             if ($key === 'wp_request_timeout_seconds') {
                                 $effective = max($effective, $state['overrides']['wp_connect_timeout_seconds'] ?? $defaults['wp_connect_timeout_seconds']);
                             }
-                            $isIntegerUnit = $isTime || str_ends_with($key, '_hours') || str_ends_with($key, '_per_user')
+                            $isIntegerUnit = $isRate || $isTime || str_ends_with($key, '_hours') || str_ends_with($key, '_per_user')
                                 || $key === 'dcr_registration_capacity' || in_array($key, $batchCountKeys, true);
                             $formattedEffective = $isIntegerUnit ? $effective : number_format($effective, 2);
                             $formattedDefault = $isIntegerUnit ? $defaults[$key] : number_format($defaults[$key], 2);

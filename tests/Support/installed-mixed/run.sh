@@ -144,10 +144,17 @@ if [[ "${1:-}" == inside ]]; then
     php "$ROOT/client/client.php" positive >"$MIXED_EVIDENCE/client.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
     php "$ROOT/client/file-client.php" >"$MIXED_EVIDENCE/file-client.json"
+  echo 'Stage: configured independent SSH admission and actual retry window'
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
-    php tests/Support/installed-mixed/seed.php await-python-file-window
+    php tests/Support/installed-mixed/seed.php ssh-rate-policy block >"$MIXED_EVIDENCE/ssh-rate-block.json"
+  runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
+    php "$ROOT/client/file-client.php" rate-policy >"$MIXED_EVIDENCE/ssh-rate-http.json"
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php tests/Support/installed-mixed/seed.php ssh-rate-policy raise >"$MIXED_EVIDENCE/ssh-rate-raise.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
     python3 "$ROOT/client/file-client.py" >"$MIXED_EVIDENCE/python-file-client.json"
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php tests/Support/installed-mixed/seed.php ssh-rate-policy restore >"$MIXED_EVIDENCE/ssh-rate-restore.json"
   echo 'Stage: actual installed Generic MCP HTTPS Direct, modern bearer and legacy None'
   runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
     php -d "curl.cainfo=$ROOT/secrets/tls.crt" -d "openssl.cafile=$ROOT/secrets/tls.crt" \

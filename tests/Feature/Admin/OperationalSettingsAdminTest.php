@@ -358,6 +358,48 @@ final class OperationalSettingsAdminTest extends TestCase
         self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_transfer_max_kib', 'new_value' => 98304]);
     }
 
+    public function test_owner_can_set_independent_ssh_rate_budgets_with_existing_version_audit_and_reset(): void
+    {
+        $owner = $this->account('owner');
+        $this->actingAs($owner);
+        $settings = new OperationalSettings;
+        self::assertSame(30, $settings->sshCommandOperationsPerMinute());
+        self::assertSame(30, $settings->sshFileOperationsPerMinute());
+        $this->get('/admin/operations')->assertOk()
+            ->assertSee('SSH command operations per Target per minute')
+            ->assertSee('SFTP operations per Target per minute')
+            ->assertSee('operations/min');
+
+        $this->put('/admin/operations', [
+            'version' => '0',
+            'values' => ['ssh_command_operations_per_minute' => '4294967295', 'ssh_file_operations_per_minute' => '50000'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
+        $fresh = new OperationalSettings;
+        self::assertSame(4294967295, $fresh->sshCommandOperationsPerMinute());
+        self::assertSame(50000, $fresh->sshFileOperationsPerMinute());
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_command_operations_per_minute',
+            'previous_value' => null, 'new_value' => 4294967295, 'actor_user_id' => $owner->id]);
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_file_operations_per_minute',
+            'previous_value' => null, 'new_value' => 50000, 'actor_user_id' => $owner->id]);
+        $this->put('/admin/operations', [
+            'version' => '1', 'values' => ['ssh_command_operations_per_minute' => '4294967296', 'ssh_file_operations_per_minute' => '0'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertSessionHasErrors(['values.ssh_command_operations_per_minute', 'values.ssh_file_operations_per_minute']);
+        $this->put('/admin/operations', [
+            'version' => '0', 'values' => ['ssh_file_operations_per_minute' => '100'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertSessionHasErrors('version');
+        $this->put('/admin/operations', [
+            'version' => '1', 'values' => ['ssh_command_operations_per_minute' => null],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
+        self::assertSame(30, (new OperationalSettings)->sshCommandOperationsPerMinute());
+        self::assertSame(50000, (new OperationalSettings)->sshFileOperationsPerMinute());
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_command_operations_per_minute',
+            'previous_value' => 4294967295, 'new_value' => null]);
+    }
+
     public function test_setting_delta_uses_current_key_catalog_without_version_specific_prefixes(): void
     {
         $this->actingAs($this->account('owner'));

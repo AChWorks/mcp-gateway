@@ -88,6 +88,22 @@ final class OperationDiagnostics
     }
 
     /**
+     * Only an observed rate-window countdown is suitable for a public retry hint.
+     * A different rate_limited source (for example active Job capacity) may
+     * have no determinable retry time. Never invent one or imply replay safety.
+     *
+     * @param  array<string,mixed>  $details
+     * @return array{retry_after_seconds?:int}
+     */
+    public static function rateLimitRetry(string $code, array $details): array
+    {
+        $seconds = $details['retry_after_seconds'] ?? null;
+
+        return $code === 'rate_limited' && is_int($seconds) && $seconds >= 0
+            ? ['retry_after_seconds' => $seconds] : [];
+    }
+
+    /**
      * Canonical redacted diagnostic context shared by Activity, MCP, Admin and logs.
      * Keep source messages/codes as received, marking configured truncation.
      * The same selective redaction applies on both storage and retrieval.
@@ -201,6 +217,7 @@ final class OperationDiagnostics
         if (is_bool($notSent)) {
             $safe['request_not_sent'] = $notSent;
         }
+        $safe += self::rateLimitRetry('rate_limited', $details);
         if (is_bool($details['retry_safe'] ?? null)) {
             $safe['retry_safe'] = $details['retry_safe'];
         }

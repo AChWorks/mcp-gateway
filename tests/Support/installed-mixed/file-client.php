@@ -42,6 +42,46 @@ $client->connect(new HttpTransport(
     httpClient: $http,
 ));
 try {
+    if (($argv[1] ?? '') === 'rate-policy') {
+        // The installed Owner lowered only SFTP to one operation/window
+        // while retaining the actual counter from the preceding file tests.
+        $args = ['target_id' => $target, 'path' => $stage];
+        $stat = $client->callTool('ssh-file-stat', $args)->structuredContent;
+        if (($stat['ok'] ?? false) === true) {
+            // If the previous window naturally expired, consume its one slot.
+            $stat = $client->callTool('ssh-file-stat', $args)->structuredContent;
+        }
+        $seconds = $stat['error']['retry_after_seconds'] ?? null;
+        if (($stat['error']['code'] ?? null) === 'rate_limited' && is_int($seconds) && $seconds <= 2) {
+            sleep($seconds + 1);
+            $accepted = $client->callTool('ssh-file-stat', $args)->structuredContent;
+            $check(($accepted['ok'] ?? false) === true, 'Expired fixture rate window did not renew.');
+            $stat = $client->callTool('ssh-file-stat', $args)->structuredContent;
+            $seconds = $stat['error']['retry_after_seconds'] ?? null;
+        }
+        $check(($stat['error']['code'] ?? null) === 'rate_limited' && is_int($seconds)
+            && $seconds >= 0 && $seconds <= 60, 'Configured SFTP MCP limit/countdown not observed.');
+        $denied = $http->post($base.rawurlencode($target).'/download', [
+            'headers' => ['Authorization' => 'Bearer '.$ownerToken],
+            'json' => ['path' => $stage.'/rate-policy-nonexistent-'.bin2hex(random_bytes(6))],
+        ]);
+        $error = json_decode((string) $denied->getBody(), true)['error'] ?? [];
+        $check($denied->getStatusCode() === 429 && ($error['code'] ?? null) === 'rate_limited'
+            && is_int($error['retry_after_seconds'] ?? null)
+            && (string) $error['retry_after_seconds'] === $denied->getHeaderLine('Retry-After')
+            && $error['retry_after_seconds'] <= $seconds && $error['retry_after_seconds'] >= 0,
+            'Shared HTTP SFTP rate policy did not return the actual remaining window.');
+        $command = $client->callTool('ssh-command-run', [
+            'target_id' => $target, 'command' => 'true',
+        ])->structuredContent;
+        $check(($command['ok'] ?? false) === true && ($command['result']['exit_code'] ?? null) === 0,
+            'Independent authorized command budget did not remain usable.');
+        echo json_encode(['outcome' => 'PASS', 'mcp_retry_after_seconds' => $seconds,
+            'http_retry_after_seconds' => $error['retry_after_seconds'],
+            'command_independent' => true], JSON_THROW_ON_ERROR)."\n";
+
+        return;
+    }
     $names = array_map(static fn ($tool) => $tool->name, $client->listTools()->tools);
     $check(in_array('ssh-file-stat', $names, true) && in_array('targets-list', $names, true),
         'official MCP SDK did not negotiate Gateway capabilities');

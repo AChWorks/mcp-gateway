@@ -368,6 +368,7 @@ final readonly class SshOperatorMcpToolHandlers
                     default => 'SSH operator operation failed at '.$code.'.',
                 },
                 'next_step' => OperationDiagnostics::nextStep($code),
+                ...OperationDiagnostics::rateLimitRetry($code, $diagnostics),
                 ...(($diagnostics['publication_attempted'] ?? null) === false
                     ? ['publication_attempted' => false] : []),
                 ...(is_bool($diagnostics['temporary_cleanup_confirmed'] ?? null)

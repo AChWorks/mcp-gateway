@@ -244,7 +244,7 @@ confirmed `OperationalSettings` service, not a duplicate config/ACL system:
 | Complete SSH object, both directions | `SSH_FILE_TRANSFER_MAX_BYTES=8388608` (8 MiB) | `ssh_transfer_max_kib` (256–4294967295 KiB; unsigned database/audit representation) | Exact pinned-SDK SFTP offset representation (2^53−1 bytes); actual disk/host/transport capacity remains independent |
 | SFTP+PHP synchronous operation | `SSH_FILE_TRANSFER_MAX_SECONDS=30` | `ssh_transfer_max_seconds` (5–3600 seconds) | 3600 seconds maximum in the SFTP stream primitive; 30-second default unchanged |
 | Transient in-memory spool | <=64 KiB before disk spill, 64 KiB SFTP write block | No new independent setting | Private `php://temp`, unlinked on close |
-| Per-Target SFTP admission | 30 file operations / 60 sec | Existing enforced policy | Serialized per-Target lease (90 sec for normal operations; deadline + margin for long streams); no bypass |
+| Per-Target SFTP admission | 30 file operations / 60 sec | Owner `ssh_file_operations_per_minute`, positive uint32 audit value | Serialized per-Target lease (90 sec for normal operations; deadline + margin for long streams); no bypass |
 | OAuth/MCP framing | Existing separately validated limits | Separate WP settings | Separately Owner-configured 16–512 KiB MCP inline SFTP windows; separate configurable buffered HTTP budget, unchanged default |
 
 The configured maximum is **not** allocated on ordinary requests. One
@@ -276,7 +276,7 @@ finite deadline must discard the partial local download.
 | Expected remote SHA/version changes; file already exists; unsafe private staging | HTTP 409; inspect Target and re-evaluate before another mutation |
 | SFTP/remote mutation became uncertain after dispatch | HTTP 409 `outcome_unknown`, `possible_remote_effect=true`, `retry_safe=false` and `temporary_cleanup_confirmed` when known; **never auto-retry** |
 | SFTP or HTTP request exhausted finite budget | Timeout/bounded error; inspect remote effects after a write before retry |
-| Existing per-Target SFTP admission reached | HTTP 429 `rate_limited`, `Retry-After: 60`; back off instead of retrying immediately |
+| Existing per-Target SFTP admission reached | HTTP 429 `rate_limited`; observed `Retry-After` and `error.retry_after_seconds` reflect the existing window; no automatic replay |
 | Concurrent same-Target SFTP operation or unavailable admission backend | HTTP 409 `connection_busy` or HTTP 503 `admission_unavailable`; inspect/retry within a finite budget |
 | Download interrupted *after* HTTP 200 begins | Client detects incomplete body/digest; discards local spool; no server-side persistent resumable handle |
 

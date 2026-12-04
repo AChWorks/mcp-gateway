@@ -72,7 +72,7 @@ final class SshDeadlineDnsResolverTest extends TestCase
         $endpoint = SshRegisteredEndpoint::fromInput('prod.example.test', 22, 'deploy');
         $rawPin = pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat("\x66", 32);
         $pin = SshHostKeyPin::fromLine('ssh-ed25519 '.base64_encode($rawPin));
-        $admission = new SshFileAdmission;
+        $admission = app(SshFileAdmission::class);
         $id = 'stalled-dns-'.Str::random(16);
 
         $started = hrtime(true);
