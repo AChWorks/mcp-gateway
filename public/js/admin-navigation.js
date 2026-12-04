@@ -264,6 +264,14 @@
         const current = fieldValues(form);
         let changed = baseline.failedDraft;
         current.forEach((value, control) => {
+            // A server-authored saved-value baseline also covers restored
+            // nested drafts. Treat an exact revert to the persisted value as
+            // clean, even after a failed native submission.
+            const saved = control.dataset.adminSavedValue;
+            if (saved !== undefined) {
+                if (control.value !== saved || control.validity?.badInput) changed = true;
+                return;
+            }
             if (deliberateFields.has(control) && value === baseline.values.get(control)) {
                 // A fully reverted edit cannot grant future passive autofill
                 // authority over a server-authored technical identity field.
@@ -342,6 +350,7 @@
         if (!destination) return;
         event.preventDefault();
         history.replaceState(history.state, '', url.href);
+        destination.dispatchEvent(new Event('gateway:admin-reveal-fragment', { bubbles: true }));
         destination.scrollIntoView();
         if (!destination.hasAttribute('tabindex')) destination.setAttribute('tabindex', '-1');
         destination.focus({ preventScroll: true });

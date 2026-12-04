@@ -6,6 +6,21 @@
 @php
     // Presentation groups only. The single authoritative allowlist, bounds,
     // version fence, password check and audit remain in OperationalSettings.
+    // A failed submission may arrive after a concurrent save, even when
+    // validation or password confirmation rejected it before the version check.
+    // Never attach that stale full-form draft to a newer revision.
+    $submittedVersion = old('version');
+    $draftRevision = is_scalar($submittedVersion)
+        ? filter_var($submittedVersion, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]])
+        : false;
+    $staleDraft = old('values') !== null
+        && ($draftRevision === false || $draftRevision !== (int) $state['version']);
+    $discardedErrors = $staleDraft ? $errors->getBag('default')->getMessages() : [];
+    if ($staleDraft && $draftRevision !== false) {
+        // The returned page already contains the latest revision. Replace
+        // only the obsolete conflict instruction, not genuine validation errors.
+        unset($discardedErrors['version']);
+    }
     $groups = [
         [
             'id' => 'wordpress-responses',
@@ -71,6 +86,15 @@
             'keys' => ['ssh_file_read_window_kib', 'ssh_file_write_window_kib', 'ssh_file_list_name_kib', 'ssh_file_operations_per_minute'],
         ],
     ];
+    $categories = [
+        ['title' => __('WordPress'), 'groups' => ['wordpress-responses', 'wordpress-input', 'wordpress-deadlines']],
+        ['title' => __('OAuth'), 'groups' => ['oauth-dcr']],
+        ['title' => __('SSH commands'), 'groups' => ['ssh-commands']],
+        ['title' => __('SSH Jobs'), 'groups' => ['ssh-jobs']],
+        ['title' => __('SSH & SFTP transfers'), 'groups' => ['ssh-transfers', 'ssh-inline']],
+        ['title' => __('Target Batch'), 'groups' => ['target-batch']],
+    ];
+    $groups = collect($groups)->keyBy('id');
     $descriptions = [
         'wp_response_kib' => __('Ordinary, OAuth and mutating responses'),
         'wp_readonly_response_kib' => __('Confirmed read-only Ability responses'),
@@ -103,6 +127,26 @@
         'batch_worker_max_seconds' => __('Worker time budget between child operations'),
     ];
 @endphp
+@if ($staleDraft)
+    @section('admin-errors-inline', '1')
+    <div id="admin-feedback" class="admin-feedback" data-admin-feedback tabindex="-1" autofocus
+        role="group" aria-label="{{ __('Operation feedback') }}">
+        <div class="alert alert-error" role="alert">
+            <strong>{{ $draftRevision === false
+                ? __('The submitted settings revision could not be verified.')
+                : __('Operational settings changed while you were editing.') }}</strong>
+            <p>{{ __('Your earlier draft was not applied. Current saved settings are shown. Review and re-enter your intended changes, then confirm and save.') }}</p>
+            @if ($discardedErrors !== [])
+                <p>{{ __('The rejected submission also had these errors:') }}</p>
+                <ul>
+                    @foreach ($discardedErrors as $key => $messages)
+                        <li @if($key === 'current_password') id="current-password-error" @endif>{{ implode(' ', array_unique($messages)) }}</li>
+                    @endforeach
+                </ul>
+            @endif
+        </div>
+    </div>
+@endif
 <div class="page-heading">
     <div>
         <div class="eyebrow">{{ __('Gateway operations') }}</div>
@@ -111,158 +155,194 @@
     </div>
 </div>
 
-<nav class="section-nav" aria-label="{{ __('Operational settings sections') }}">
-    <a href="#outbound-dns-preflight-title">{{ __('Host readiness') }}</a>
-    @foreach ($groups as $group)
-        <a href="#settings-{{ $group['id'] }}">{{ $group['title'] }}</a>
-    @endforeach
-    <a href="#settings-confirmation">{{ __('Confirm changes') }}</a>
-</nav>
-
 <section class="panel panel-wide" aria-labelledby="outbound-dns-preflight-title">
     <div class="section-heading">
-        <h2 id="outbound-dns-preflight-title" tabindex="-1">{{ __('Outbound DNS compatibility preflight') }}</h2>
+        <h2 id="outbound-dns-preflight-title" tabindex="-1">{{ __('Host readiness') }}</h2>
         @if ($dnsCompatibility['applicable'])
             <span class="badge badge-{{ $dnsCompatibility['ready'] ? 'success' : 'neutral' }}">{{ $dnsCompatibility['ready'] ? __('PHP files accessible') : __('Check PHP file access') }}</span>
         @endif
     </div>
+    <p class="field-help">{{ __('Outbound DNS compatibility preflight') }}. {{ __('Read-only diagnostic; not a connection or authentication test.') }}</p>
     @if (! $dnsCompatibility['applicable'])
         <p>{{ __('This Linux-focused file preflight does not apply to the current host. Follow the platform DNS resolver configuration documentation.') }}</p>
     @else
-        <p>{{ __('The Gateway HTTPS safety policy uses bounded React DNS and the PHP worker must be able to read its system resolver configuration. This check runs inside PHP with its effective filesystem restrictions; it does not send a DNS query or authenticate WordPress.') }}</p>
-        <dl class="detail-list">
-            <dt><code>/etc/resolv.conf</code></dt><dd>{{ $dnsCompatibility['resolv_conf_readable'] ? __('Readable by PHP') : __('Not readable by PHP') }}</dd>
-            <dt><code>/etc/hosts</code></dt><dd>{{ $dnsCompatibility['hosts_readable'] ? __('Readable by PHP') : __('Not readable by PHP') }}</dd>
-            <dt><code>open_basedir</code></dt><dd>{{ $dnsCompatibility['open_basedir_active'] ? __('Enabled for this PHP worker') : __('Not configured for this PHP worker') }}</dd>
-        </dl>
+        <details class="target-help-details" @if(!$dnsCompatibility['ready']) open @endif>
+            <summary>{{ __('Resolver file details') }}</summary>
+            <p>{{ __('The Gateway HTTPS safety policy uses bounded React DNS and the PHP worker must be able to read its system resolver configuration. This check runs inside PHP with its effective filesystem restrictions; it does not send a DNS query or authenticate a provider.') }}</p>
+            <dl class="detail-list">
+                <dt><code>/etc/resolv.conf</code></dt><dd>{{ $dnsCompatibility['resolv_conf_readable'] ? __('Readable by PHP') : __('Not readable by PHP') }}</dd>
+                <dt><code>/etc/hosts</code></dt><dd>{{ $dnsCompatibility['hosts_readable'] ? __('Readable by PHP') : __('Not readable by PHP') }}</dd>
+                <dt><code>open_basedir</code></dt><dd>{{ $dnsCompatibility['open_basedir_active'] ? __('Enabled for this PHP worker') : __('Not configured for this PHP worker') }}</dd>
+            </dl>
+        </details>
         @if (! $dnsCompatibility['ready'])
             <p class="target-recovery-warning">{{ __('If an OpenLiteSpeed LSAPI VHost uses php_admin_value open_basedir, update the effective VHost allowlist through aaPanel to include only the necessary resolver files (and real symlink targets), not the entire filesystem. Retest after PHP worker reload. Do not turn off open_basedir or bypass TLS/SSRF checks.') }}</p>
         @else
-            <p class="field-help">{{ __('Readable system files are a prerequisite, not a guarantee of DNS, TLS, outbound network access or WordPress OAuth validity.') }}</p>
+            <p class="field-help">{{ __('Readable system files are a prerequisite, not a guarantee of DNS, TLS, outbound network access or provider authentication.') }}</p>
         @endif
     @endif
 </section>
 
-<section class="panel panel-wide operations-panel" aria-labelledby="operational-limits-title">
-    <div class="section-heading operations-heading">
-        <div>
-            <h2 id="operational-limits-title">{{ __('Resource budgets and timeouts') }}</h2>
-            <p class="field-help">{{ __('Review current effective values and source defaults before making changes.') }}</p>
-        </div>
-        <span class="operations-version">{{ __('Settings revision :version', ['version' => $state['version']]) }}</span>
-    </div>
-
-    <details class="operations-guidance">
-        <summary>{{ __('How these limits interact') }}</summary>
-        <ul>
-            <li>{{ __('WordPress responses count the decoded JSON-RPC envelope, including metadata. Confirmed read-only calls can use their separate higher limit; the independent deployment-wide buffered response budget still applies.') }}</li>
-            <li>{{ __('The overall WordPress timeout must be at least the connection timeout. The existing OAuth refresh/recovery window cannot be extended by these settings.') }}</li>
-            <li>{{ __('SSH whole-file limits are independent of Owner-selected inline SFTP read/write windows, 64 KiB temporary streaming blocks, and WordPress transfer limits. The binary sidecar must be independently enabled and authorized.') }}</li>
-            <li>{{ __('SSH Job concurrency counts only live admission leases, not retained historical records. Remote systemd runtime and metadata retention are independent. A stale or ambiguous Job is never automatically replayed; remote uncertainty remains visible after its admission lease ends.') }}</li>
-            <li>{{ __('Unverifiable orphaned Job spools require deliberate operator reconciliation after independently verified cleanup on the original SSH host, never a newly rebound Target.') }}</li>
-            <li>{{ __('Target Batch concurrency limits apply only to active remote operations, not the number of registered or selected Targets. A single scheduled worker processes children one at a time; launch separately authorized workers to use higher concurrency. The worker time budget is checked between children, never used to terminate a running remote effect.') }}</li>
-            <li>{{ __('Selecting up to 600 seconds for a synchronous SSH command requires the hosting PHP worker, HTTP proxy and MCP client to support that duration. An unsupported hop can terminate the HTTP request even when the remote effect is uncertain. Use detached SSH Jobs for longer or uncertain work.') }}</li>
-            <li>{{ __('Values cannot override PHP worker, proxy/CDN, filesystem or actual client limits. These bounded ranges remain provisional pending operational measurements.') }}</li>
-        </ul>
-    </details>
-
-    <form class="operations-form" method="post" action="{{ route('admin.operations.update') }}">
+<section class="content-stack operations-panel" aria-labelledby="operational-limits-title">
+    <form class="operations-form" data-operations-editor method="post" action="{{ route('admin.operations.update') }}">
         @csrf
         @method('PUT')
         <input type="hidden" name="version" value="{{ $state['version'] }}">
-
-        @foreach ($groups as $group)
-            <fieldset class="operations-group" tabindex="-1" id="settings-{{ $group['id'] }}">
-                <legend>{{ $group['title'] }}</legend>
-                <p class="field-help operations-group-intro reading-width">{{ $group['description'] }}</p>
-                <div class="operations-field-grid">
-                    @foreach ($group['keys'] as $key)
-                        @php
-                            $range = $definitions[$key];
-                            $isTime = str_ends_with($key, '_seconds');
-                            $batchCountKeys = [
-                                'batch_max_parallelism', 'batch_global_active',
-                                'batch_user_active', 'batch_worker_max_children',
-                            ];
-                            $isRate = str_ends_with($key, '_operations_per_minute');
-                            $unit = $isRate ? __('operations/min') : (str_ends_with($key, '_hours') ? __('hours')
-                                : ($key === 'ssh_job_max_active_per_user' ? __('jobs')
-                                    : ($key === 'dcr_registration_capacity' ? __('clients')
-                                        : (in_array($key, $batchCountKeys, true) ? __('children')
-                                            : ($isTime ? __('seconds') : __('KiB'))))));
-                            $fieldId = 'setting_'.$key;
-                            $effective = $state['overrides'][$key] ?? $defaults[$key];
-                            if (in_array($key, ['wp_response_kib', 'wp_readonly_response_kib'], true)) {
-                                $effective = min(max(1, $effective), $bufferedResponseCeilingBytes / 1024);
-                            }
-                            if ($key === 'wp_request_timeout_seconds') {
-                                $effective = max($effective, $state['overrides']['wp_connect_timeout_seconds'] ?? $defaults['wp_connect_timeout_seconds']);
-                            }
-                            $isIntegerUnit = $isRate || $isTime || str_ends_with($key, '_hours') || str_ends_with($key, '_per_user')
-                                || $key === 'dcr_registration_capacity' || in_array($key, $batchCountKeys, true);
-                            $formattedEffective = $isIntegerUnit ? $effective : number_format($effective, 2);
-                            $formattedDefault = $isIntegerUnit ? $defaults[$key] : number_format($defaults[$key], 2);
-                            $overridden = array_key_exists($key, $state['overrides']);
-                        @endphp
-                        <div class="operations-setting field">
-                            <label for="{{ $fieldId }}">{{ $descriptions[$key] }}</label>
-                            <div class="operations-setting-control">
-                                <input
-                                    id="{{ $fieldId }}"
-                                    type="number"
-                                    inputmode="numeric"
-                                    name="values[{{ $key }}]"
-                                    min="{{ $range['minimum'] }}"
-                                    max="{{ $range['maximum'] }}"
-                                    step="1"
-                                    placeholder="{{ $defaults[$key] }}"
-                                    value="{{ old('values.'.$key, $state['overrides'][$key] ?? '') }}"
-                                    aria-describedby="{{ $fieldId }}_info{{ $errors->has('values.'.$key) ? ' '.$fieldId.'_error' : '' }}"
-                                    @error('values.'.$key) aria-invalid="true" @enderror
-                                >
-                                <span class="operations-unit">{{ $unit }}</span>
-                                <button type="button" class="operations-reset button button-secondary"
-                                    data-clear-setting="{{ $fieldId }}" hidden>{{ __('Use default') }}</button>
-                            </div>
-                            <div class="operations-setting-meta" id="{{ $fieldId }}_info">
-                                <p>{{ __('Current effective') }}: <strong>{{ $formattedEffective }} {{ $unit }}</strong>
-                                    <span class="operations-setting-source">{{ $overridden ? __('Custom override') : __('Source default') }}</span>
-                                </p>
-                                <p class="field-help">{{ __('Source default: :value :unit. Allowed: :min–:max. Leave empty to restore the default.', [
-                                    'value' => $formattedDefault,
-                                    'unit' => $unit,
-                                    'min' => $range['minimum'],
-                                    'max' => $range['maximum'],
-                                ]) }}</p>
-                            </div>
-                            @error('values.'.$key)
-                                <p class="form-error" id="{{ $fieldId }}_error" role="alert">{{ $message }}</p>
-                            @enderror
-                        </div>
-                    @endforeach
+        <nav class="section-nav operations-sections" aria-label="{{ __('Operational settings sections') }}">
+            <p class="field-help">{{ __('Settings sections') }}</p>
+            @foreach ($categories as $category)
+                @php
+                    $anchor = 'settings-'.$category['groups'][0];
+                @endphp
+                <a href="#{{ $anchor }}" data-operations-link="{{ $anchor }}">
+                    <span>{{ $category['title'] }}</span>
+                    <span class="badge badge-neutral" data-operations-change-count data-label="{{ __(':count changes') }}" hidden></span>
+                    @if(collect($category['groups'])->flatMap(fn ($id) => $groups[$id]['keys'])->contains(fn ($key) => !$staleDraft && $errors->has('values.'.$key)))
+                        <span class="badge badge-danger">{{ __('Review errors') }}</span>
+                    @endif
+                </a>
+            @endforeach
+        </nav>
+        <div class="content-stack operations-content">
+            <div class="panel panel-wide">
+                <div class="section-heading operations-heading">
+                    <div>
+                        <h2 id="operational-limits-title">{{ __('Resource budgets and timeouts') }}</h2>
+                        <p class="field-help">{{ __('Review current effective values and source defaults before making changes.') }}</p>
+                    </div>
+                    <span class="operations-version">{{ __('Settings revision :version', ['version' => $state['version']]) }}</span>
                 </div>
-            </fieldset>
-        @endforeach
-        @error('values')<p class="form-error" role="alert">{{ $message }}</p>@enderror
-        @error('version')<p class="form-error" role="alert">{{ $message }}</p>@enderror
 
-        <fieldset class="operations-group operations-confirmation" tabindex="-1" id="settings-confirmation">
-            <legend>{{ __('Confirm changes') }}</legend>
-            <p class="field-help">{{ __('Editing these limits does not grant any new Target permission, unlock binary transfer, or replace an external server setting. Changes are version-checked and audited.') }}</p>
-            <div class="field">
-                <label for="current_password">{{ __('Current Owner password') }}</label>
-                <input id="current_password" type="password" name="current_password" data-admin-requires-intent required
-                    autocomplete="current-password" maxlength="255"
-                    aria-describedby="current-password-help{{ $errors->has('current_password') ? ' current-password-error' : '' }}"
-                    @error('current_password') aria-invalid="true" @enderror>
-                <p class="field-help" id="current-password-help">{{ __('Required to authorize any settings change. The password is never stored as an override or logged.') }}</p>
-                @error('current_password')<p class="form-error" id="current-password-error" role="alert">{{ $message }}</p>@enderror
+                <details class="operations-guidance">
+                    <summary>{{ __('How these limits interact') }}</summary>
+                    <ul>
+                        <li>{{ __('WordPress responses count the decoded JSON-RPC envelope, including metadata. Confirmed read-only calls can use their separate higher limit; the independent deployment-wide buffered response budget still applies.') }}</li>
+                        <li>{{ __('The overall WordPress timeout must be at least the connection timeout. The existing OAuth refresh/recovery window cannot be extended by these settings.') }}</li>
+                        <li>{{ __('SSH whole-file limits are independent of Owner-selected inline SFTP read/write windows, 64 KiB temporary streaming blocks, and WordPress transfer limits. The binary sidecar must be independently enabled and authorized.') }}</li>
+                        <li>{{ __('SSH Job concurrency counts only live admission leases, not retained historical records. Remote systemd runtime and metadata retention are independent. A stale or ambiguous Job is never automatically replayed; remote uncertainty remains visible after its admission lease ends.') }}</li>
+                        <li>{{ __('Unverifiable orphaned Job spools require deliberate operator reconciliation after independently verified cleanup on the original SSH host, never a newly rebound Target.') }}</li>
+                        <li>{{ __('Target Batch concurrency limits apply only to active remote operations, not the number of registered or selected Targets. A single scheduled worker processes children one at a time; launch separately authorized workers to use higher concurrency. The worker time budget is checked between children, never used to terminate a running remote effect.') }}</li>
+                        <li>{{ __('Selecting up to 600 seconds for a synchronous SSH command requires the hosting PHP worker, HTTP proxy and MCP client to support that duration. An unsupported hop can terminate the HTTP request even when the remote effect is uncertain. Use detached SSH Jobs for longer or uncertain work.') }}</li>
+                        <li>{{ __('Values cannot override PHP worker, proxy/CDN, filesystem or actual client limits. These bounded ranges remain provisional pending operational measurements.') }}</li>
+                    </ul>
+                </details>
+
+                @foreach ($categories as $category)
+                    <section class="operations-category" data-operations-category="{{ 'settings-'.$category['groups'][0] }}" aria-label="{{ $category['title'] }}">
+                        @foreach ($category['groups'] as $groupId)
+                            @php
+                                $group = $groups[$groupId];
+                            @endphp
+                            <fieldset class="operations-group" tabindex="-1" id="settings-{{ $group['id'] }}">
+                                <legend>{{ $group['title'] }}</legend>
+                                <p class="field-help operations-group-intro reading-width">{{ $group['description'] }}</p>
+                                <div class="operations-field-grid">
+                                    @foreach ($group['keys'] as $key)
+                                        @php
+                                            $range = $definitions[$key];
+                                            $isTime = str_ends_with($key, '_seconds');
+                                            $batchCountKeys = [
+                                                'batch_max_parallelism', 'batch_global_active',
+                                                'batch_user_active', 'batch_worker_max_children',
+                                            ];
+                                            $isRate = str_ends_with($key, '_operations_per_minute');
+                                            $unit = $isRate ? __('operations/min') : (str_ends_with($key, '_hours') ? __('hours')
+                                                : ($key === 'ssh_job_max_active_per_user' ? __('jobs')
+                                                    : ($key === 'dcr_registration_capacity' ? __('clients')
+                                                        : (in_array($key, $batchCountKeys, true) ? __('children')
+                                                            : ($isTime ? __('seconds') : __('KiB'))))));
+                                            $fieldId = 'setting_'.$key;
+                                            $effective = $state['overrides'][$key] ?? $defaults[$key];
+                                            if (in_array($key, ['wp_response_kib', 'wp_readonly_response_kib'], true)) {
+                                                $effective = min(max(1, $effective), $bufferedResponseCeilingBytes / 1024);
+                                            }
+                                            if ($key === 'wp_request_timeout_seconds') {
+                                                $effective = max($effective, $state['overrides']['wp_connect_timeout_seconds'] ?? $defaults['wp_connect_timeout_seconds']);
+                                            }
+                                            $isIntegerUnit = $isRate || $isTime || str_ends_with($key, '_hours') || str_ends_with($key, '_per_user')
+                                                || $key === 'dcr_registration_capacity' || in_array($key, $batchCountKeys, true);
+                                            $formattedEffective = $isIntegerUnit ? $effective : number_format($effective, 2);
+                                            $formattedDefault = $isIntegerUnit ? $defaults[$key] : number_format($defaults[$key], 2);
+                                            $overridden = array_key_exists($key, $state['overrides']);
+                                            $saved = $state['overrides'][$key] ?? '';
+                                            $draft = $staleDraft ? $saved : old('values.'.$key, $saved);
+                                            // A malformed nested request must not break the recovery page.
+                                            $draft = is_scalar($draft) || $draft === null ? $draft : $saved;
+                                            $fieldError = !$staleDraft && $errors->has('values.'.$key);
+                                        @endphp
+                                        <div class="operations-setting field">
+                                            <label for="{{ $fieldId }}">{{ $descriptions[$key] }}</label>
+                                            <div class="operations-setting-control">
+                                                <input
+                                                    id="{{ $fieldId }}"
+                                                    type="number"
+                                                    inputmode="numeric"
+                                                    name="values[{{ $key }}]"
+                                                    min="{{ $range['minimum'] }}"
+                                                    max="{{ $range['maximum'] }}"
+                                                    step="1"
+                                                    placeholder="{{ $defaults[$key] }}"
+                                                    value="{{ $draft }}"
+                                                    data-admin-saved-value="{{ $saved }}"
+                                                    aria-describedby="{{ $fieldId }}_info{{ $fieldError ? ' '.$fieldId.'_error' : '' }}"
+                                                    @if($fieldError) aria-invalid="true" @endif
+                                                >
+                                                <span class="operations-unit">{{ $unit }}</span>
+                                                <button type="button" class="operations-reset button button-secondary"
+                                                    data-clear-setting="{{ $fieldId }}" hidden>{{ __('Use default') }}</button>
+                                            </div>
+                                            <div class="operations-setting-meta" id="{{ $fieldId }}_info">
+                                                <p>{{ __('Current effective') }}: <strong>{{ $formattedEffective }} {{ $unit }}</strong>
+                                                    <span class="operations-setting-source">{{ $overridden ? __('Custom override') : __('Source default') }}</span>
+                                                </p>
+                                                <p class="field-help">{{ __('Source default: :value :unit. Allowed: :min–:max. Leave empty to restore the default.', [
+                                                    'value' => $formattedDefault,
+                                                    'unit' => $unit,
+                                                    'min' => $range['minimum'],
+                                                    'max' => $range['maximum'],
+                                                ]) }}</p>
+                                            </div>
+                                            @if($fieldError)
+                                                <p class="form-error" id="{{ $fieldId }}_error" role="alert">{{ $errors->first('values.'.$key) }}</p>
+                                            @endif
+                                        </div>
+                                    @endforeach
+                                </div>
+                            </fieldset>
+                        @endforeach
+                    </section>
+                @endforeach
             </div>
-            <div class="operations-save-row">
-                <button class="button button-primary" type="submit">{{ __('Save operational settings') }}</button>
-                <p class="field-help">{{ __('Blank numeric fields restore the configured defaults when saved.') }}</p>
+            <div class="panel panel-wide">
+                @unless($staleDraft)
+                    @error('values')<p class="form-error" role="alert">{{ $message }}</p>@enderror
+                    @error('version')<p class="form-error" role="alert">{{ $message }}</p>@enderror
+                @endunless
+
+                <fieldset class="operations-group operations-confirmation" tabindex="-1" id="settings-confirmation">
+                    <legend>{{ __('Confirm changes') }}</legend>
+                    <p class="field-help">{{ __('Editing these limits does not grant any new Target permission, unlock binary transfer, or replace an external server setting. Changes are version-checked and audited.') }}</p>
+                    <p class="panel-note" data-operations-draft-summary role="status" hidden
+                        data-no-changes="{{ __('No draft changes.') }}"
+                        data-changes="{{ __(':count changed settings across all sections.') }}"></p>
+                    <div class="field">
+                        <label for="current_password">{{ __('Current Owner password') }}</label>
+                        <input id="current_password" type="password" name="current_password" data-admin-requires-intent required
+                            autocomplete="current-password" maxlength="255"
+                            aria-describedby="current-password-help{{ $errors->has('current_password') ? ' current-password-error' : '' }}"
+                            @error('current_password') aria-invalid="true" @enderror>
+                        <p class="field-help" id="current-password-help">{{ __('Required to authorize any settings change. The password is never stored as an override or logged.') }}</p>
+                        @unless($staleDraft)
+                            @error('current_password')<p class="form-error" id="current-password-error" role="alert">{{ $message }}</p>@enderror
+                        @endunless
+                    </div>
+                    <div class="operations-save-row">
+                        <button class="button button-primary" type="submit">{{ __('Save operational settings') }}</button>
+                        <p class="field-help">{{ __('Blank numeric fields restore the configured defaults when saved.') }}</p>
+                    </div>
+                </fieldset>
             </div>
-        </fieldset>
+        </div>
     </form>
 </section>
 

@@ -443,7 +443,78 @@
     sync(false);
     }
 
+    function initOperationsEditor(root) {
+        const form = root.querySelector('[data-operations-editor]');
+        if (!form || !claim(form, 'OperationsEditor')) return;
+        const categories = Array.from(form.querySelectorAll('[data-operations-category]'));
+        const links = Array.from(form.querySelectorAll('[data-operations-link]'));
+        const summary = form.querySelector('[data-operations-draft-summary]');
+        const categoryOf = node => node?.closest('[data-operations-category]');
+        const show = category => {
+            if (!categories.includes(category)) return;
+            categories.forEach(panel => { panel.hidden = panel !== category; });
+            links.forEach(link => {
+                if (link.dataset.operationsLink === category.dataset.operationsCategory) {
+                    link.setAttribute('aria-current', 'location');
+                } else link.removeAttribute('aria-current');
+            });
+        };
+        const fromHash = () => {
+            try {
+                return categoryOf(document.getElementById(decodeURIComponent(location.hash.slice(1))));
+            } catch { return null; }
+        };
+        const refreshDraft = () => {
+            let total = 0;
+            categories.forEach(category => {
+                const count = Array.from(category.querySelectorAll('[data-admin-saved-value]')).filter(input =>
+                    input.validity.badInput || input.value !== input.dataset.adminSavedValue).length;
+                total += count;
+                const link = links.find(link => link.dataset.operationsLink === category.dataset.operationsCategory);
+                const marker = link?.querySelector('[data-operations-change-count]');
+                if (marker) {
+                    marker.hidden = count === 0;
+                    marker.textContent = count ? marker.dataset.label.replace(':count', String(count)) : '';
+                }
+            });
+            summary.textContent = total ? summary.dataset.changes.replace(':count', String(total)) : summary.dataset.noChanges;
+        };
+        // Visibility never changes successful controls or the authoritative
+        // settings revision. Native invalid events precede submit and focus.
+        let revealingInvalid = false;
+        form.addEventListener('invalid', event => {
+            if (revealingInvalid) {
+                if (categoryOf(event.target)?.hidden) event.preventDefault();
+                return;
+            }
+            revealingInvalid = true;
+            // Chromium may checkpoint microtasks between individual invalid
+            // events in one native validation pass. Keep the first invalid
+            // category visible until that entire browser task has finished.
+            setTimeout(() => { revealingInvalid = false; }, 0);
+            show(categoryOf(event.target));
+        }, true);
+        form.addEventListener('gateway:admin-reveal-fragment', event => show(categoryOf(event.target)));
+        form.addEventListener('input', refreshDraft);
+        form.addEventListener('change', refreshDraft);
+        const error = form.querySelector('[data-operations-category] [aria-invalid="true"]');
+        show(categoryOf(error) || fromHash() || categories[0]);
+        form.dataset.enhanced = '';
+        summary.hidden = false;
+        refreshDraft();
+    }
+
+    // Native hash changes (including direct fragment history) share the same
+    // reveal hook as the Admin navigation guard; no extra history entries.
+    window.addEventListener('hashchange', () => {
+        try {
+            document.getElementById(decodeURIComponent(location.hash.slice(1)))
+                ?.dispatchEvent(new Event('gateway:admin-reveal-fragment', { bubbles: true }));
+        } catch { /* Malformed fragment. */ }
+    });
+
     function initSettings(root) {
+    initOperationsEditor(root);
     root.querySelectorAll('[data-clear-setting]').forEach(button => {
         const input = root.getElementById(button.dataset.clearSetting);
         if (!input || !claim(button, 'reset')) return;
@@ -512,11 +583,31 @@
         });
     }
 
+    function initDiscoveryFilters(root) {
+        root.querySelectorAll('[data-discovery-filters]').forEach(form => {
+            if (!claim(form, 'DiscoveryFilters')) return;
+            const scope = form.querySelector('[name="view"]');
+            const category = form.querySelector('[data-discovery-category]');
+            const input = category.querySelector('input');
+            const retained = form.querySelector('[data-discovery-retained-category]');
+            const sync = () => {
+                // Retain any explicit filter draft, including while switching
+                // scopes; the server remains authoritative about applicability.
+                category.hidden = scope.value !== 'operations';
+                retained.hidden = !category.hidden || !input.value;
+                retained.textContent = retained.hidden ? '' : retained.dataset.label.replace(':category', input.value);
+            };
+            scope.addEventListener('change', sync);
+            sync();
+        });
+    }
+
     function init(root = document) {
         initEnrollment(root);
         initSshEnrollment(root);
         initGenericMcpAuthentication(root);
         initRestFields(root);
+        initDiscoveryFilters(root);
         initSshConfiguration(root);
         initSettings(root);
         initUserRoleRestrictions(root);

@@ -4,8 +4,10 @@
 // No production accounts, real downstream request, payload or credential logging.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { assertSharedControlGeometry } = require('./admin-render-evidence.cjs');
 const { readFileSync, mkdirSync } = require('node:fs');
 const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) {
@@ -146,6 +148,181 @@ async function assertLifecycleCards(page) {
     }
 }
 
+let supportedSettingNames;
+async function submittedSettings(form) {
+    // Read the same checked-out PHP allowlist used by the controller.
+    // No second list of setting keys or additional HTTP endpoint.
+    supportedSettingNames ??= JSON.parse(execFileSync('php', ['-r',
+        "require 'vendor/autoload.php'; echo json_encode(array_keys(\\App\\Application\\Operations\\OperationalSettings::allowed()), JSON_THROW_ON_ERROR);",
+    ], {cwd: join(__dirname, '../..'), encoding: 'utf8'}))
+        .map(key => 'values[' + key + ']').sort();
+    const entries = await form.evaluate(el => Array.from(new FormData(el).entries())
+        .filter(([name]) => name.startsWith('values[')));
+    entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    assert.deepEqual(entries.map(([name]) => name), supportedSettingNames,
+        'Each supported setting must occur exactly once, including hidden categories.');
+    return entries;
+}
+
+async function selectSettingsCategory(page, id) {
+    const link = page.locator('[data-operations-link="settings-' + id + '"]');
+    await link.click();
+    assert.equal(await link.getAttribute('aria-current'), 'location');
+    assert.equal(await page.locator('[data-operations-category]:visible').count(), 1);
+    assert.equal(await page.locator('[data-operations-category="settings-' + id + '"]').isVisible(), true);
+    assert.equal(await page.locator('#settings-confirmation').isVisible(), true);
+}
+
+// Check the shared control anatomy, not just the absence of page overflow.
+// Include implicit text inputs; checkbox/radio and button variants have their
+// own semantics. Never collect input values or credentials in diagnostics.
+async function designSystem(browser) {
+    const run = await create(browser);
+    const page = run.page;
+    try {
+        await enter(page);
+        const open = async path => {
+            const response = await page.goto(base + path);
+            assert.equal(response.status(), 200, path);
+            assert.equal(await page.locator('main h1').count(), 1, 'Expected rendered Admin page: ' + path);
+        };
+        let observations = 0;
+        const observe = async label => {
+            await assertSharedControlGeometry(page, label);
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+                'Overflow: ' + label);
+            if (artifactDirectory) await page.screenshot({ path: join(artifactDirectory, 'design-' + label + '.png') });
+            observations++;
+        };
+        const pair = async (a, b, wide) => {
+            const x = await page.locator(a).boundingBox(), y = await page.locator(b).boundingBox();
+            assert.ok(x && y, 'Expected visible controls: ' + a + ', ' + b);
+            if (wide) {
+                assert.ok(Math.abs(x.y - y.y) <= 2 && x.x + x.width < y.x
+                    && Math.abs(x.width - y.width) <= 2, 'Balanced control row: ' + a + ', ' + b);
+            } else {
+                assert.ok(y.y >= x.y + x.height - 1, 'Stacked controls: ' + a + ', ' + b);
+            }
+        };
+        const full = async (a, container) => {
+            const x = await page.locator(a).boundingBox(), y = await page.locator(container).boundingBox();
+            assert.ok(x && y && Math.abs(x.width - y.width) <= 2, 'Full-span control: ' + a);
+        };
+        for (const [width, dark] of [[390, true], [768, false], [1440, false], [1440, true]]) {
+            await page.setViewportSize({width, height: 900});
+            await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light' });
+            const tag = width + '-' + (dark ? 'dark' : 'light');
+            for (const path of ['/admin', '/admin/targets', '/admin/targets/create?connector_type=wp_ai_bridge',
+                '/admin/targets/create?connector_type=ssh_direct', '/admin/targets/create?connector_type=arvancloud',
+                '/admin/targets/ui-wp-connected', '/admin/targets/ui-ssh-connected',
+                '/admin/targets/ui-wp-connected/edit', '/admin/targets/ui-ssh-connected/edit',
+                '/admin/users', '/admin/users/create', '/admin/target-groups', '/admin/target-groups/create',
+                '/admin/access', '/admin/oauth-clients', '/admin/activity',
+                '/admin/connection', '/admin/settings/connection-relays', '/admin/settings/reverse-ssh',
+                '/admin/discovery/profiles/create', '/admin/discovery/profiles']) {
+                await open(path);
+                await observe(tag + '-' + path.replace(/[^a-z0-9]+/gi, '-'));
+            }
+            await open('/admin/targets/create?connector_type=generic_mcp');
+            const transport = page.locator('#mcp-create-transport');
+            for (const mode of ['https', 'ssh_subsystem', 'ssh_stdio', 'ssh_http']) {
+                await transport.selectOption(mode);
+                await page.locator('[data-generic-mcp-fields]').evaluate(el => el.scrollIntoView({block: 'start'}));
+                await observe(tag + '-mcp-' + mode);
+                if (mode === 'https') {
+                    if (width !== 768) await pair('#mcp-create-transport', '#mcp-create-auth', width >= 1440);
+                    await full('#mcp-create-endpoint', '[data-generic-mcp-fields]');
+                }
+                if (mode === 'ssh_http') {
+                    await page.locator('#mcp-create-socket-kind').selectOption('unix');
+                    await observe(tag + '-mcp-unix');
+                }
+            }
+            await open('/admin/targets/create?connector_type=generic_rest');
+            await page.locator('#rest-create-rest_auth_mode').selectOption('basic');
+            if (width !== 768) await pair('#rest-create-rest_auth_username', '#rest-create-rest_auth_secret', width >= 1440);
+            const apiAuth = page.locator('#rest-create-rest_auth_mode');
+            for (const mode of ['none', 'bearer', 'api_key', 'user_oauth', 'client_credentials']) {
+                await apiAuth.selectOption(mode);
+                await apiAuth.scrollIntoViewIfNeeded();
+                await observe(tag + '-rest-auth-' + mode);
+            }
+            await apiAuth.selectOption('basic');
+            await page.getByText('Additional authentication bindings (optional)', { exact: true }).click();
+            const binding = page.locator('[data-rest-extra-list] [data-rest-extra]').first();
+            for (const mode of ['', 'api_key', 'basic', 'bearer']) {
+                await binding.locator('[data-rest-extra-mode]').selectOption(mode);
+                await binding.scrollIntoViewIfNeeded();
+                await full('#rest-create-extra-0-mode', '[data-rest-extra-list] [data-rest-extra]');
+                if (mode === 'basic' && width !== 768) await pair('#rest-create-extra-0-username', '#rest-create-extra-0-secret', width >= 1440);
+                if (mode === 'api_key' && width !== 768) await pair('#rest-create-extra-0-location', '#rest-create-extra-0-name', width >= 1440);
+                if (mode === 'api_key' || mode === 'bearer') await full('#rest-create-extra-0-secret', '[data-rest-extra-list] [data-rest-extra]');
+                assert.equal(await binding.locator('[name$="[username]"]').isEnabled(), mode === 'basic');
+                assert.equal(await binding.locator('[name$="[secret]"]').isEnabled(), mode !== '');
+                await observe(tag + '-rest-binding-' + (mode || 'unused'));
+            }
+            await page.getByText('Additional authentication bindings (optional)', { exact: true }).click();
+            await page.getByText('OpenAPI description and connection verification (optional)', { exact: true }).click();
+            const source = page.locator('#rest-create-rest_spec_source');
+            for (const mode of ['none', 'url', 'upload']) {
+                await source.selectOption(mode);
+                if (mode === 'url') {
+                    for (const auth of ['none', 'bearer', 'api_key']) {
+                        await page.locator('#rest-create-rest_doc_auth_mode').selectOption(auth);
+                        await observe(tag + '-rest-doc-' + auth);
+                    }
+                    await page.locator('#rest-create-rest_doc_auth_mode').selectOption('basic');
+                    if (width !== 768) {
+                        await pair('#rest-create-rest_spec_source', '#rest-create-rest_doc_auth_mode', width >= 1440);
+                        await pair('#rest-create-rest_doc_auth_username', '#rest-create-rest_doc_auth_secret', width >= 1440);
+                    }
+                }
+                if (mode === 'upload') {
+                    const file = page.locator('#rest-create-rest_spec_file');
+                    await file.focus();
+                    assert.equal(await file.evaluate(el => getComputedStyle(el).outlineWidth), '3px');
+                }
+                await observe(tag + '-rest-' + mode);
+            }
+            await open('/admin/discovery');
+            const category = page.locator('#category');
+            assert.equal(await category.isVisible(), false);
+            await page.locator('#view').selectOption('operations');
+            await category.fill('fixture-category');
+            await observe(tag + '-discovery-capabilities');
+            await page.locator('#view').selectOption('targets');
+            assert.equal(await category.isVisible(), false);
+            assert.equal(await category.inputValue(), 'fixture-category');
+            assert.equal(await category.isEnabled(), true);
+            assert.equal(await page.locator('[data-discovery-retained-category]').isVisible(), true);
+            await observe(tag + '-discovery-inventory');
+            await open('/admin/operations');
+            await observe(tag + '-settings-initial');
+            for (const id of ['wordpress-responses', 'oauth-dcr', 'ssh-commands', 'ssh-jobs', 'ssh-transfers', 'target-batch']) {
+                await selectSettingsCategory(page, id);
+                const single = await page.locator('[data-operations-category]:visible .operations-field-grid').evaluateAll(grids =>
+                    grids.filter(grid => grid.children.length % 2 === 1).map(grid => ({
+                        grid: grid.getBoundingClientRect().width,
+                        last: grid.lastElementChild.getBoundingClientRect().width,
+                    })));
+                assert.ok(single.every(row => Math.abs(row.grid - row.last) <= 2), 'Incomplete setting rows must fill the grid');
+                if (width >= 1440) {
+                    const local = page.locator('.operations-sections');
+                    assert.equal(await local.evaluate(el => getComputedStyle(el).position), 'sticky');
+                    const rect = await local.boundingBox();
+                    assert.ok(rect.y >= -1 && rect.y + rect.height <= 901, 'Local settings navigation must remain reachable');
+                }
+                await observe(tag + '-settings-' + id);
+            }
+        }
+        assert.deepEqual(run.errors, []);
+        assert.deepEqual(run.external, []);
+        pass(observations + ' cross-surface control and layout observations; conditional pairing and visibility');
+    } finally {
+        await run.context.close();
+    }
+}
+
 async function matrix(browser) {
     const run = await create(browser);
     try {
@@ -189,6 +366,7 @@ async function matrix(browser) {
                     } else sharedFrame = frame;
                     if (path === '/admin/oauth-clients') await assertLifecycleCards(run.page);
                     if (path === '/admin/operations') {
+                        await selectSettingsCategory(run.page, 'ssh-jobs');
                         const jobs = run.page.locator('#settings-ssh-jobs');
                         const help = jobs.locator('.operations-group-intro');
                         assert.equal(await help.count(), 1);
@@ -430,9 +608,19 @@ async function nativeFormsAndScope(browser) {
         const fileRate = page.locator('#settings-ssh-inline input[name="values[ssh_file_operations_per_minute]"]');
         assert.equal(await commandRate.getAttribute('placeholder'), '30');
         assert.equal(await fileRate.getAttribute('placeholder'), '30');
+        assert.equal(await page.locator('[data-operations-category]:visible').count(), 1);
+        assert.equal(await page.locator('[data-operations-category="settings-wordpress-responses"]').isVisible(), true);
+        await submittedSettings(page.locator('[data-operations-editor]'));
+        await selectSettingsCategory(page, 'ssh-commands');
         await commandRate.fill('90');
+        await selectSettingsCategory(page, 'ssh-transfers');
         await fileRate.fill('120');
+        await selectSettingsCategory(page, 'wordpress-responses');
         await page.locator('input[name="values[wp_response_kib]"]').fill('80');
+        assert.equal(await commandRate.inputValue(), '90');
+        assert.equal(await fileRate.inputValue(), '120');
+        assert.match(await page.locator('[data-operations-draft-summary]').innerText(), /3 changed settings/);
+        assert.deepEqual(posts, [], 'Section navigation must never save drafts.');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');
         await page.locator('[data-admin-owner-approval-input]').check();
         await page.getByRole('button', { name: 'Save operational settings', exact: true }).click();
@@ -443,7 +631,36 @@ async function nativeFormsAndScope(browser) {
         assert.equal(await commandRate.inputValue(), '90');
         assert.equal(await fileRate.inputValue(), '120');
 
+        // Native validation must find the first invalid control even when
+        // its category is not the currently displayed section.
+        await selectSettingsCategory(page, 'ssh-commands');
+        await commandRate.fill('0');
+        await selectSettingsCategory(page, 'ssh-transfers');
+        await fileRate.fill('0');
+        await selectSettingsCategory(page, 'wordpress-responses');
+        await page.locator('input[name="current_password"]').fill('isolated-browser-password');
+        await page.locator('[data-admin-owner-approval-input]').check();
+        await page.getByRole('button', { name: 'Save operational settings', exact: true }).click();
+        assert.equal(await commandRate.isVisible(), true);
+        assert.equal(await commandRate.evaluate(el => document.activeElement === el), true);
+        assert.deepEqual(posts, ['document']);
+        await commandRate.fill('90');
+        await selectSettingsCategory(page, 'ssh-transfers');
+        await fileRate.fill('120');
+        await selectSettingsCategory(page, 'wordpress-responses');
+
+        // Native reset button represents a real edit; revert clears the draft.
+        const wp = page.locator('input[name="values[wp_response_kib]"]');
+        await page.locator('[data-clear-setting="setting_wp_response_kib"]').click();
+        assert.equal(await wp.inputValue(), '');
+        assert.match(await page.locator('[data-operations-draft-summary]').innerText(), /1 changed settings/);
+        await wp.fill('80');
+        assert.match(await page.locator('[data-operations-draft-summary]').innerText(), /No draft changes/);
+
         await page.locator('input[name="values[wp_response_kib]"]').fill('4294967296');
+        await selectSettingsCategory(page, 'ssh-commands');
+        await commandRate.fill('0');
+        await selectSettingsCategory(page, 'ssh-transfers');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');
         await page.locator('[data-admin-owner-approval-input]').check();
         await page.locator('form[action$="/admin/operations"]').evaluate(form => form.noValidate = true);
@@ -458,7 +675,20 @@ async function nativeFormsAndScope(browser) {
         await page.locator('input[name="values[wp_response_kib]"][aria-invalid="true"]').waitFor();
         assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '4294967296');
         assert.equal(await page.locator('input[name="current_password"]').inputValue(), '', 'The password was restored after invalid input.');
+        assert.equal(await page.locator('[data-operations-category="settings-wordpress-responses"]').isVisible(), true);
+        assert.equal(await page.locator('[data-operations-link="settings-ssh-commands"]').getByText('Review errors').isVisible(), true);
+        await selectSettingsCategory(page, 'ssh-commands');
+        assert.equal(await commandRate.getAttribute('aria-invalid'), 'true');
+        assert.equal(await commandRate.inputValue(), '0');
+        assert.equal(await fileRate.inputValue(), '120');
         assert.deepEqual(posts, ['document', 'document']);
+
+        const editor = page.locator('[data-operations-editor]');
+        assert.equal(await editor.getAttribute('data-admin-dirty'), 'true', 'Rejected nested values remain a guarded draft');
+        await commandRate.fill('90');
+        await selectSettingsCategory(page, 'wordpress-responses');
+        await wp.fill('80');
+        assert.equal(await editor.getAttribute('data-admin-dirty'), null, 'Reverting restored values clears the guard');
 
         // A denied CSRF request cannot expire a legitimate test session.
         const denied = await page.request.post(base + '/__browser__/experience-expire');
@@ -485,10 +715,169 @@ async function nativeFormsAndScope(browser) {
     }
 }
 
+async function settingsRecovery(browser) {
+    // All accounts and values here belong to the disposable loopback fixture.
+    for (const js of [true, false]) {
+        const run = await create(browser, {javaScriptEnabled: js, width: js ? 1440 : 390, dark: !js});
+        const page = run.page;
+        const field = (tab, key) => tab.locator('#setting_' + key);
+        const revision = tab => tab.locator('[name="version"]').inputValue();
+        const editor = tab => tab.locator('[data-operations-editor]');
+        const ready = async tab => {
+            if (js) await editor(tab).and(tab.locator('[data-enhanced]')).waitFor();
+        };
+        const open = async tab => {
+            assert.equal((await tab.goto(base + '/admin/operations')).status(), 200);
+            await ready(tab);
+        };
+        const choose = async (tab, category) => {
+            if (js) await selectSettingsCategory(tab, category);
+        };
+        const save = async (tab, password, expected) => {
+            await tab.bringToFront();
+            await tab.locator('[name="current_password"]').fill(password);
+            if (js) {
+                const approval = tab.locator('[data-admin-owner-approval-input]');
+                assert.equal(await approval.isChecked(), false);
+                await approval.check();
+            }
+            const reply = tab.waitForResponse(r => r.request().method() === 'POST'
+                && new URL(r.url()).pathname === '/admin/operations');
+            await tab.getByRole('button', {name: 'Save operational settings', exact: true}).click();
+            assert.equal((await reply).status(), 302);
+            await tab.locator('#admin-feedback').getByText(expected, {exact: true}).waitFor();
+            await ready(tab);
+            assert.equal(await tab.locator('[name="current_password"]').inputValue(), '');
+        };
+        const fixturePassword = 'isolated-browser-password';
+        const success = 'Operational settings saved. New requests use the updated limits.';
+        try {
+            await enter(page);
+            await open(page);
+            const rejected = [];
+            for (const scenario of ['revision', 'password', 'field']) {
+                const tab = await run.context.newPage();
+                tab.on('pageerror', error => run.errors.push(error.message));
+                tab.on('request', request => {
+                    if (new URL(request.url()).origin !== base) run.external.push(new URL(request.url()).origin);
+                });
+                await open(tab);
+                rejected.push({tab, scenario});
+            }
+            const stale = rejected[0].tab;
+            const start = Number(await revision(page));
+            const wpValue = js ? '141' : '142';
+            const sshValue = js ? '111' : '112';
+            const wp = field(page, 'wp_response_kib');
+            const ssh = field(page, 'ssh_command_operations_per_minute');
+            await choose(page, 'wordpress-responses');
+            await wp.fill(wpValue);
+            await choose(page, 'ssh-commands');
+            await ssh.fill(sshValue);
+            await submittedSettings(editor(page));
+            await save(page, fixturePassword, success);
+            assert.equal(Number(await revision(page)), start + 1);
+            const persisted = await submittedSettings(editor(page));
+            const recovery = 'Your earlier draft was not applied. Current saved settings are shown. Review and re-enter your intended changes, then confirm and save.';
+            for (const {tab, scenario} of rejected) {
+                await tab.bringToFront();
+                await choose(tab, 'wordpress-responses');
+                await field(tab, 'wp_response_kib').fill(scenario === 'field' ? '1' : '255');
+                if (scenario === 'field') {
+                    // Exercise actual server rejection before version comparison.
+                    await editor(tab).evaluate(form => form.noValidate = true);
+                }
+                await save(tab, scenario === 'password' ? 'invalid-test-value' : fixturePassword, recovery);
+                const feedback = tab.locator('#admin-feedback');
+                assert.equal(await tab.locator('[data-admin-feedback]').count(), 1);
+                assert.equal(await tab.locator('main [role="alert"]:visible').count(), 1);
+                assert.equal(await tab.getByText(recovery, {exact: true}).count(), 1);
+                assert.equal(await tab.getByText(/Reload the page before saving/).count(), 0);
+                assert.equal(await feedback.getByText('Operational settings changed while you were editing.', {exact: true}).count(), 1);
+                assert.equal(await feedback.getAttribute('autofocus'), '');
+                if (scenario === 'password') {
+                    assert.equal(await tab.getByText('The current password is invalid.', {exact: true}).count(), 1);
+                    assert.match(await tab.locator('[name="current_password"]').getAttribute('aria-describedby'), /current-password-error/);
+                    assert.equal(await feedback.locator('#current-password-error').count(), 1);
+                } else if (scenario === 'field') {
+                    assert.match(await feedback.innerText(), /wp response kib/);
+                }
+                assert.equal(await revision(tab), await revision(page));
+                assert.deepEqual(await submittedSettings(editor(tab)), persisted);
+                assert.equal(await editor(tab).locator('input[type="number"][aria-invalid="true"]').count(), 0);
+                if (js) {
+                    await tab.waitForFunction(() => document.activeElement?.id === 'admin-feedback');
+                    assert.equal(await editor(tab).getAttribute('data-admin-dirty'), null);
+                    assert.equal(await tab.locator('[data-admin-owner-approval-input]').isChecked(), false);
+                }
+                await assertReflow(tab, 'Settings conflict ' + scenario + ' ' + js);
+                if (artifactDirectory) await tab.screenshot({
+                    path: join(artifactDirectory, 'settings-conflict-' + scenario + '-' + js + '.png'), fullPage: true,
+                });
+                if (tab !== stale) await tab.close();
+            }
+            await stale.bringToFront();
+            await choose(stale, 'ssh-commands');
+            await field(stale, 'ssh_command_operations_per_minute').fill('119');
+            if (js) {
+                const password = stale.locator('[name="current_password"]');
+                await password.fill(fixturePassword);
+                const url = stale.url();
+                await stale.getByRole('button', {name: 'Save operational settings', exact: true}).click();
+                await editor(stale).getByText('After entering or choosing your current password, explicitly check this confirmation before submitting.', {exact: true}).waitFor();
+                assert.equal(stale.url(), url);
+                assert.equal(Number(await revision(stale)), start + 1);
+            }
+            await save(stale, 'invalid-test-value', 'The current password is invalid.');
+            assert.equal(await revision(stale), await revision(page));
+            assert.equal(await field(stale, 'ssh_command_operations_per_minute').inputValue(), '119');
+            assert.equal(await field(stale, 'wp_response_kib').inputValue(), wpValue);
+            if (js) {
+                assert.equal(await editor(stale).getAttribute('data-admin-dirty'), 'true');
+                assert.equal(await stale.locator('[data-admin-owner-approval-input]').isChecked(), false);
+                await choose(stale, 'ssh-commands');
+                await field(stale, 'ssh_command_operations_per_minute').fill(sshValue);
+                assert.equal(await editor(stale).getAttribute('data-admin-dirty'), null);
+                await field(stale, 'ssh_command_operations_per_minute').fill('119');
+            }
+            if (artifactDirectory) await stale.screenshot({
+                path: join(artifactDirectory, 'settings-password-error-' + js + '.png'), fullPage: true,
+            });
+            await save(stale, fixturePassword, success);
+            assert.equal(Number(await revision(stale)), start + 2);
+            await open(page);
+            assert.equal(await wp.inputValue(), wpValue);
+            assert.equal(await ssh.inputValue(), '119');
+            await choose(page, 'wordpress-responses');
+            if (js) await page.locator('[data-clear-setting="setting_wp_response_kib"]').click();
+            else await wp.fill('');
+            await save(page, fixturePassword, success);
+            assert.equal(Number(await revision(page)), start + 3);
+            assert.equal(await wp.inputValue(), '');
+            assert.equal(await ssh.inputValue(), '119');
+            await stale.close();
+            assert.deepEqual(run.errors, []);
+            assert.deepEqual(run.external, []);
+            pass('Settings concurrent revision/password/field recovery, one focused notice, exact allowlist values, re-confirmation, retry and reset; ' + (js ? 'JS' : 'native'));
+        } finally {
+            await run.context.close();
+        }
+    }
+}
+
 async function assertReflow(page, scenario) {
     const dimensions = await page.evaluate(() => ({
         viewport: innerWidth, document: document.documentElement.scrollWidth,
     }));
+    if (dimensions.document > dimensions.viewport) {
+        dimensions.overflow = await page.evaluate(() => Array.from(document.querySelectorAll('#main-content *'))
+            .filter(element => element.getClientRects().length && element.getBoundingClientRect().right > innerWidth + 1)
+            .slice(0, 16).map(element => ({
+                tag: element.tagName, id: element.id, className: element.getAttribute('class'),
+                right: Math.round(element.getBoundingClientRect().right),
+                width: Math.round(element.getBoundingClientRect().width),
+            })));
+    }
     assert.ok(dimensions.document <= dimensions.viewport,
         scenario + ' widened the page: ' + JSON.stringify(dimensions));
 }
@@ -519,6 +908,9 @@ async function adaptation(browser) {
         const enlarged = await field.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
         assert.equal(enlarged, original * 2, 'Form text did not resize to 200%.');
         await assertReflow(page, '200% text settings');
+        assert.notEqual(await page.locator('.operations-sections').evaluate(element => getComputedStyle(element).position), 'sticky',
+            'Local navigation must stack when the scaled editor canvas cannot accommodate both columns.');
+        if (artifactDirectory) await page.screenshot({ path: join(artifactDirectory, 'operations-200pct-text.png') });
         assert.equal(await field.isVisible(), true);
         assert.equal(await page.getByRole('button', { name: 'Save operational settings', exact: true }).isVisible(), true);
         assert.equal(await page.locator('label[for="setting_wp_response_kib"]').count(), 1);
@@ -754,9 +1146,8 @@ async function fragmentHistory(browser) {
         page.on('request', request => {
             if (new URL(request.url()).pathname === '/admin/operations') reads.push(request.method());
         });
-        for (const [name, id] of [['WordPress responses', 'settings-wordpress-responses'],
-            ['SSH commands', 'settings-ssh-commands'], ['Confirm changes', 'settings-confirmation']]) {
-            await page.locator('.section-nav').getByRole('link', { name, exact: true }).click();
+        for (const id of ['settings-wordpress-responses', 'settings-ssh-commands', 'settings-ssh-jobs']) {
+            await selectSettingsCategory(page, id.replace('settings-', ''));
             assert.equal(new URL(page.url()).hash, '#' + id);
             assert.equal(await field.inputValue(), '79');
             assert.equal(await page.locator('#' + id).evaluate(element => document.activeElement === element), true);
@@ -773,7 +1164,7 @@ async function fragmentHistory(browser) {
         await page.waitForURL(sectionLocation);
         assert.equal(await field.inputValue(), '79', 'Cancelled section Back erased the dirty setting.');
         assert.equal(await page.evaluate(() => window.__fragmentDocument), 'dirty-settings');
-        assert.equal(await page.locator('#settings-confirmation').evaluate(element => document.activeElement === element), true);
+        assert.equal(await page.locator('#settings-ssh-jobs').evaluate(element => document.activeElement === element), true);
         assert.deepEqual(reads, [], 'Section links or cancelled Back issued an unnecessary read.');
         page.once('dialog', dialog => dialog.accept());
         await page.evaluate(() => history.back());
@@ -782,10 +1173,12 @@ async function fragmentHistory(browser) {
         await page.getByRole('heading', { name: 'Operational settings', exact: true }).waitFor();
         await enhancedTargetsReady(page);
         assert.equal(await field.inputValue(), initialValue, 'Forward restored a discarded section edit.');
-        assert.equal(new URL(page.url()).hash, '#settings-confirmation');
+        assert.equal(new URL(page.url()).hash, '#settings-ssh-jobs');
 
+        assert.equal(await page.locator('[data-operations-category="settings-ssh-jobs"]').isVisible(), true);
         // The actual keyboard skip link shares fragment handling and must not
         // introduce a second history model or clear the native form dirty flag.
+        await selectSettingsCategory(page, 'wordpress-responses');
         await field.fill('83');
         const beforeSkip = await page.evaluate(() => ({ length: history.length, state: history.state }));
         await page.locator('.skip-link').focus();
@@ -823,7 +1216,8 @@ async function fragmentHistory(browser) {
         await enter(native.page);
         await native.page.goto(base + '/admin/operations');
         const initialLength = await native.page.evaluate(() => history.length);
-        await native.page.locator('.section-nav').getByRole('link', { name: 'WordPress responses', exact: true }).click();
+        assert.equal(await native.page.locator('[data-operations-category]:visible').count(), 6);
+        await native.page.locator('.section-nav').getByRole('link', { name: 'WordPress', exact: true }).click();
         assert.equal(new URL(native.page.url()).hash, '#settings-wordpress-responses');
         assert.equal(await native.page.evaluate(() => history.length), initialLength + 1);
         await native.page.locator('.skip-link').focus();
@@ -1079,6 +1473,10 @@ async function semanticDirtyForms(browser) {
         assert.equal(await forgetPassword.locator('xpath=ancestor::form').getAttribute('data-admin-dirty'), null,
             'Autofilled confirmation-only password must not mark Target details dirty');
         await page.getByRole('link', { name: 'Edit Target', exact: true }).click();
+        // The enhanced GET is asynchronous. Verify the destination before
+        // starting another navigation; otherwise the old page can race it.
+        await page.waitForURL(base + '/admin/targets/ui-ssh-connected/edit');
+        await page.getByRole('heading', { name: 'Edit Target', exact: true }).waitFor();
         assert.equal(prompts.length, 0, 'Edit Target must not warn for a background password fill');
 
         await nav(page, 'Dashboard', 'Gateway overview');
@@ -1663,11 +2061,13 @@ async function connectionRelays(browser) {
     const browser = await chromium.launch({ headless: true });
     try {
         const group = process.env.GATEWAY_UI_TEST_GROUP || 'all';
-        assert.ok(['all', 'matrix', 'navigation', 'mobile', 'forms', 'adaptation', 'resilience', 'fragments', 'assets', 'attachments', 'dirty', 'feedback', 'relays'].includes(group), 'Unknown UI test group.');
+        assert.ok(['all', 'matrix', 'design-system', 'navigation', 'mobile', 'forms', 'settings-recovery', 'adaptation', 'resilience', 'fragments', 'assets', 'attachments', 'dirty', 'feedback', 'relays'].includes(group), 'Unknown UI test group.');
         if (group === 'all' || group === 'matrix') await matrix(browser);
+        if (group === 'all' || group === 'design-system') await designSystem(browser);
         if (group === 'all' || group === 'navigation') await navigation(browser);
         if (group === 'all' || group === 'mobile') await mobileAndNative(browser);
         if (group === 'all' || group === 'forms') await nativeFormsAndScope(browser);
+        if (group === 'all' || group === 'forms' || group === 'settings-recovery') await settingsRecovery(browser);
         if (group === 'all' || group === 'adaptation') await adaptation(browser);
         if (group === 'all' || group === 'fragments') await fragmentHistory(browser);
         if (group === 'all' || group === 'assets') await coherentAssetRefresh(browser);

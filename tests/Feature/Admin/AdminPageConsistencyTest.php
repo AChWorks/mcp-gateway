@@ -30,7 +30,17 @@ final class AdminPageConsistencyTest extends TestCase
 
         $links = $xpath->query('//nav[@aria-label="Operational settings sections"]/a');
         self::assertNotFalse($links);
-        self::assertSame(11, $links->length);
+        self::assertSame(6, $links->length);
+        self::assertSame([
+            '#settings-wordpress-responses', '#settings-oauth-dcr',
+            '#settings-ssh-commands', '#settings-ssh-jobs',
+            '#settings-ssh-transfers', '#settings-target-batch',
+        ], array_map(static fn ($link) => $link->getAttribute('href'), iterator_to_array($links)));
+        self::assertSame(6, (int) $xpath->evaluate('count(//form[@data-operations-editor]//*[@data-operations-category])'));
+        self::assertSame(9, (int) $xpath->evaluate('count(//form[@data-operations-editor]//*[@data-operations-category]//fieldset)'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//*[@id="outbound-dns-preflight-title"][not(ancestor::form)])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//form[@data-operations-editor]//*[@id="settings-confirmation"][not(ancestor::*[@data-operations-category])])'));
+        self::assertSame(0, (int) $xpath->evaluate('count(//form[@data-operations-editor]//input[@type="number"][@disabled or ancestor::fieldset[@disabled]])'));
         foreach ($links as $link) {
             $id = substr($link->getAttribute('href'), 1);
             self::assertSame(1, (int) $xpath->evaluate('count(//*[@id="'.$id.'"])'));
@@ -40,7 +50,12 @@ final class AdminPageConsistencyTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")][@method="post"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")]//input[@name="_method"][@value="PUT"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")]//input[@name="version"])'));
-        self::assertSame(count(OperationalSettings::allowed()), (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")]//input[@type="number"])'));
+        $controls = $xpath->query('//form[@data-operations-editor]//*[@name and starts-with(@name,"values[")]');
+        self::assertNotFalse($controls);
+        self::assertEqualsCanonicalizing(
+            array_map(static fn (string $key): string => 'values['.$key.']', array_keys(OperationalSettings::allowed())),
+            array_map(static fn ($control): string => $control->getAttribute('name'), iterator_to_array($controls)),
+        );
         $this->assertDescriptionReferencesResolve($xpath);
         Http::assertNothingSent();
     }

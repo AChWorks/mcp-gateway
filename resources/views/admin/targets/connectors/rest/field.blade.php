@@ -1,4 +1,4 @@
-<div class="field">
+<div class="field{{ $name === 'current_password' ? ' field-compact' : '' }}">
     <label for="{{ $prefix.$name }}">{{ $label }}</label>
     <input id="{{ $prefix.$name }}" type="{{ $type }}" name="{{ $name }}" @if($type !== 'password') value="{{ $value }}" @endif
         @required($required) autocomplete="{{ $name === 'current_password' ? 'current-password' : ($type === 'password' ? 'new-password' : 'off') }}"

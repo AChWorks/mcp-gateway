@@ -3,6 +3,7 @@
 // Native User account round trips use the retained, doubly guarded loopback fixture.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { captureAdmin } = require('./admin-render-evidence.cjs');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw new Error('A local browser fixture is required.');
 const ownerPassword = 'Group-Browser-Password!234';
@@ -237,6 +238,7 @@ async function run(browser, javaScriptEnabled) {
                     'Permission UI fits viewport at ' + width + ' ' + theme);
                 assert.ok(layout.rowCount > 0, 'Role-capable controls remain visible');
                 await assertSectionSpacing(page, 'Operator ' + width + 'px ' + theme);
+                await captureAdmin(page, 'user-' + suffix + '-operator', (width === 1366 && theme === 'light') || (width === 390 && theme === 'dark'));
             }
         }
         await page.setViewportSize(roleViewport);
@@ -383,6 +385,7 @@ async function run(browser, javaScriptEnabled) {
                 assert.ok(await input.isEnabled(), key + ' editable by Owner');
             }
             await assertSectionSpacing(page, 'Viewer-to-Operator role change');
+            await captureAdmin(page, 'user-js-promotion');
             const sftpRead = page.locator('input[name="denied_permissions[]"][value="ssh.file.read"]');
             await sftpRead.uncheck();
             await page.locator('#role').selectOption('viewer');
