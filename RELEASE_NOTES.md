@@ -1,3 +1,19 @@
+# MCP Gateway v3.4.1
+
+**Stable v3.4.1 - Consistent Admin design and safer Operational settings recovery.**
+
+- **Unified Admin forms:** consistent native controls, spacing, responsive grids and conditional fields across the existing Target connector forms, Discovery profiles, OAuth configuration and Operational settings. Keep existing routes, accessible labels, keyboard feedback, light/dark presentation and native no-JavaScript workflows.
+- **Operational settings:** show read-only Host readiness separately from the operational form, organize settings into focused sections with one deliberate confirmation and one atomic version-checked save. All supported settings remain available in the native form. Unsaved-change and validation guidance use the existing authorization, password and CSRF boundaries.
+- **Correct stale-draft recovery:** a rejected stale settings submission shows the currently persisted revision and values, rather than silently rebasing rejected older input onto a newer revision. One coherent, focused notice explains that the earlier draft was not applied; genuine validation errors remain visible. Same-revision non-secret drafts are preserved. Review and re-enter intended changes, then confirm and save. No additional operational restriction.
+- **Compatibility:** the 37 standard MCP Tools, API contracts, authorization policy, configuration requirements, dependencies and database schema are unchanged from v3.4.0. No new migration for v3.4.0 installations; older supported installations still apply their existing pending migrations.
+- **Qualification:** independently approved Admin package [#384](https://github.com/AChWorks/mcp-gateway/pull/384), actual Chromium enhanced/native interaction checks and isolated installed populated upgrade/restore evidence. The v3.4.0 native ChatGPT catalog has been verified with all 37 tools, including representative SSH/WordPress discovery and read-only operations. Positive native Generic MCP/REST provider execution, actual long-idle continuity, operator-host recovery and deployment-specific capacity remain separate acceptance work; do not treat those as certified by this release.
+
+### Installation and update
+
+Use only the official checksummed deployment or separate browser Update ZIP. The rolling direct-update window is v3.2.0, v3.3.0 and v3.4.0, subject to exact published package qualification. Verify a restorable database, code, configuration and secret/key recovery set before updating. Publication does not modify any installed Gateway.
+
+[Admin UI quality standard](docs/ADMIN-UI-QUALITY.md) · [Deployment and recovery](docs/DEPLOYMENT.md) · [Admin acceptance #383](https://github.com/AChWorks/mcp-gateway/issues/383) · [Installed and field acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330) · [Capacity #154](https://github.com/AChWorks/mcp-gateway/issues/154).
+
 # MCP Gateway v3.4.0
 
 **Stable v3.4.0 — Generic MCP and REST integration, progressive discovery, adaptable capacity and consolidated qualification.**
