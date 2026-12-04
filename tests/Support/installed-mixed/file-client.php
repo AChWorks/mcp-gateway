@@ -178,9 +178,16 @@ try {
                 $extra = ['private_staging_dir' => $deep.'/private'];
                 $check(strlen($path) > 3072 && strlen($path) < 4096, 'deep path fixture is not beyond legacy metadata budget');
                 $made = ($client->callTool('ssh-command-run', [
-                    'target_id' => $target, 'command' => 'umask 077; mkdir -p -- '.escapeshellarg($extra['private_staging_dir']),
+                    'target_id' => $target, 'command' => 'd='.escapeshellarg($extra['private_staging_dir']).'; umask 077; mkdir -p -m 0700 -- "$d"'
+                        .' && test "$(stat -c %a -- "$d")" = 700 && test "$(stat -c %u -- "$d")" = "$(id -u)"',
                 ]))->structuredContent;
-                $check(($made['ok'] ?? false) && ($made['result']['exit_code'] ?? null) === 0, 'deep private fixture creation failed');
+                $check(($made['ok'] ?? false) && ($made['result']['exit_code'] ?? null) === 0,
+                    'deep private fixture creation/owner/mode witness failed');
+                $staged = ($client->callTool('ssh-file-stat', [
+                    'target_id' => $target, 'path' => $extra['private_staging_dir'],
+                ]))->structuredContent;
+                $check(($staged['ok'] ?? false) && ($staged['result']['file']['mode'] ?? null) === '0700',
+                    'deep fixture SFTP stat did not confirm private mode: '.($staged['error']['code'] ?? 'mode mismatch'));
             }
             $upload = $send($ownerToken, $path, $bytes, $extra, $framed);
             $body = json_decode((string) $upload->getBody(), true);

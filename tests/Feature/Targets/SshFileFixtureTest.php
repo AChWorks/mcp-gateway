@@ -3,6 +3,7 @@
 namespace Tests\Feature\Targets;
 
 use App\Application\Access\AccessControl;
+use App\Application\Files\SshWholeFileWire;
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshFileMcpToolHandlers;
 use App\Application\Mcp\TargetFileInputMcpToolHandlers;
@@ -111,6 +112,53 @@ final class SshFileFixtureTest extends TestCase
                 $stat['result']['file']['size'], $stat['result']['file']['mtime']);
             self::assertTrue($read['ok'], json_encode($read));
             self::assertSame('XYZ', base64_decode($read['result']['data'], true));
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -rf -- '.$quote($root));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
+    public function test_authenticated_framed_whole_file_upload_and_download_with_deep_native_paths(): void
+    {
+        $owner = $this->owner();
+        $owner->forceFill(['ai_access_enabled' => true])->save();
+        $target = $this->target('private_key', encrypted: false);
+        config()->set('ssh.file_transfer.enabled', true);
+        $root = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/framed-'.bin2hex(random_bytes(6));
+        $directory = $root.'/'.implode('/', array_fill(0, 15, str_repeat('x', 210)));
+        $stage = $directory.'/private';
+        $path = $directory.'/file.bin';
+        $quote = SshPrivateArtifactWitness::quote(...);
+        $commands = app(SshCommandRuntime::class);
+        $payload = "raw\0\xff";
+        $sha = hash('sha256', $payload);
+        try {
+            $made = $commands->run($owner, $target, 'umask 077; mkdir -p -m 0700 -- '.$quote($stage)
+                .' && test "$(stat -c %a -- '.$quote($stage).')" = 700');
+            self::assertSame(0, $made['exit_code'], json_encode($made));
+            $stat = app(SshFileMcpToolHandlers::class)->stat($owner, $target->target_id, $stage);
+            self::assertTrue($stat['ok'], json_encode($stat));
+            $metadata = json_encode(['path' => $path, 'private_staging_dir' => $stage, 'size' => strlen($payload),
+                'sha256' => $sha, 'overwrite' => false], JSON_THROW_ON_ERROR);
+            self::assertGreaterThan(3072, strlen($path));
+            self::assertGreaterThan(3072, strlen($metadata));
+            $wire = pack('N', strlen($metadata)).$metadata.$payload;
+            $prefix = '/mcp/file-transfer/ssh/'.$target->target_id;
+            $headers = [
+                'HTTP_AUTHORIZATION' => 'Bearer '.$this->fileMcpBearer($owner),
+                'HTTP_HOST' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            ];
+            $response = $this->call('POST', $prefix.'/upload', [], [], [], [
+                ...$headers, 'CONTENT_TYPE' => SshWholeFileWire::CONTENT_TYPE,
+                'CONTENT_LENGTH' => (string) strlen($wire),
+            ], $wire);
+            $response->assertStatus(201)->assertJsonPath('sha256', $sha);
+            $body = json_encode(['path' => $path, 'expected_sha256' => $sha], JSON_THROW_ON_ERROR);
+            $download = $this->call('POST', $prefix.'/download', [], [], [], [
+                ...$headers, 'CONTENT_TYPE' => 'application/json', 'CONTENT_LENGTH' => (string) strlen($body),
+            ], $body);
+            $download->assertOk()->assertHeader('X-Gateway-File-SHA256', $sha);
+            self::assertSame($payload, $download->streamedContent());
         } finally {
             $cleanup = $commands->run($owner, $target, 'rm -rf -- '.$quote($root));
             self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));

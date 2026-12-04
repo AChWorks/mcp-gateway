@@ -422,7 +422,7 @@ async function nativeFormsAndScope(browser) {
         assert.deepEqual(posts, ['document'], 'Settings submission was intercepted or replayed.');
         assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '80');
 
-        await page.locator('input[name="values[wp_response_kib]"]').fill('999999999');
+        await page.locator('input[name="values[wp_response_kib]"]').fill('4294967296');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');
         await page.locator('[data-admin-owner-approval-input]').check();
         await page.locator('form[action$="/admin/operations"]').evaluate(form => form.noValidate = true);
@@ -435,7 +435,7 @@ async function nativeFormsAndScope(browser) {
             'A framework-generated validation redirect must receive its own result token.');
         await page.waitForLoadState('networkidle');
         await page.locator('input[name="values[wp_response_kib]"][aria-invalid="true"]').waitFor();
-        assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '999999999');
+        assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '4294967296');
         assert.equal(await page.locator('input[name="current_password"]').inputValue(), '', 'The password was restored after invalid input.');
         assert.deepEqual(posts, ['document', 'document']);
 
