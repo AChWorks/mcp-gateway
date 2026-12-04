@@ -219,17 +219,17 @@ final class ClientProfileRegistry
     /** @return array<string, mixed>|null */
     private function activeDcr(string $clientId): ?array
     {
-        $client = DB::table('oauth_dcr_clients')->where('client_id', $clientId)->first();
-        if ($client === null || $client->retired_at !== null) {
-            return null;
-        }
-
-        $stored = DB::table('oauth_client_profiles')->where('profile_key', $client->profile_key)
-            ->first(['client_id', 'auth_strategy', 'generation', 'disabled_at']);
-
-        if ($stored === null || $stored->disabled_at !== null
-            || ! hash_equals((string) $stored->client_id, $clientId)
-            || $stored->auth_strategy !== 'dcr_client_secret_post'
+        // Read the registration and its durable profile in one current
+        // statement. This avoids unused secret-hash hydration and a split
+        // observation of retirement/generation; no authority is cached.
+        $client = DB::table('oauth_dcr_clients as clients')
+            ->join('oauth_client_profiles as profiles', 'profiles.profile_key', '=', 'clients.profile_key')
+            ->where('clients.client_id', $clientId)
+            ->first(['clients.profile_key', 'clients.redirect_uris', 'clients.display_name', 'clients.retired_at',
+                'profiles.client_id as registered_client_id', 'profiles.auth_strategy', 'profiles.generation', 'profiles.disabled_at']);
+        if ($client === null || $client->retired_at !== null || $client->disabled_at !== null
+            || ! hash_equals((string) $client->registered_client_id, $clientId)
+            || $client->auth_strategy !== 'dcr_client_secret_post'
             || preg_match('/^dcr_[0-9a-f]{32}$/D', (string) $client->profile_key) !== 1) {
             return null;
         }
@@ -247,7 +247,7 @@ final class ClientProfileRegistry
             'enabled' => true,
             'redirect_uris' => $redirects,
             'jwks' => [],
-            'generation' => (int) $stored->generation,
+            'generation' => (int) $client->generation,
         ];
     }
 

@@ -98,7 +98,7 @@ final readonly class TargetBatchWorker
                         }
                         $batch = DB::table('target_batches')->where('id', $candidate->id)->lockForUpdate()->first([
                             'id', 'actor_user_id', 'source_channel', 'client_id', 'client_identity_hash',
-                            'client_profile_key', 'capability_key', 'arguments_ciphertext',
+                            'client_profile_key', 'capability_key',
                             'execution_mode', 'parallelism', 'stop_on_failure', 'cancel_requested_at',
                             'finished_at', 'last_dispatch_turn',
                         ]);
@@ -183,7 +183,17 @@ final readonly class TargetBatchWorker
 
                             return null;
                         }
-                        $timeout = $this->remoteTimeoutSeconds($batch->capability_key, $batch->arguments_ciphertext);
+                        // The parent is already locked. Busy, canceled and
+                        // otherwise ineligible parents never need their large
+                        // sealed input. Fetch it only for an actual claim,
+                        // using the same current locked-row semantics.
+                        $arguments = DB::table('target_batches')->where('id', $batch->id)
+                            ->lockForUpdate()->value('arguments_ciphertext');
+                        if (! is_string($arguments)) {
+                            throw new \RuntimeException('The selected Batch has no sealed arguments.');
+                        }
+                        $batch->arguments_ciphertext = $arguments;
+                        $timeout = $this->remoteTimeoutSeconds($batch->capability_key, $arguments);
                         $attemptId = (string) Str::uuid();
                         DB::table('target_batch_items')->where('id', $item->id)->where('status', 'queued')
                             ->update([

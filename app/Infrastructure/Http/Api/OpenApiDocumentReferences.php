@@ -37,14 +37,38 @@ final class OpenApiDocumentReferences
     /** @return array<string,mixed> */
     public function root(): array
     {
-        // Keep the raw graph for pointer traversal. Normalize only actual
-        // path items, not the names of properties or reusable components.
-        $root = $this->documents[$this->rootUri];
-        foreach ($root['paths'] as $path => $item) {
-            $root['paths'][$path] = $this->normalize($item, $this->rootUri, 'path');
+        // Keep the raw graph for pointer traversal and catalog counting.
+        // Rebase only definitions the catalog actually needs.
+        return $this->documents[$this->rootUri];
+    }
+
+    /**
+     * A referenced Path Item needs all its normalized siblings before
+     * conflict comparison, even when its operation is outside the page.
+     *
+     * @param  array<mixed,mixed>  $item
+     * @return array<mixed,mixed>
+     */
+    public function normalizeRootPathItem(array $item): array
+    {
+        return $this->normalize($item, $this->rootUri, 'path');
+    }
+
+    /**
+     * Inline Path Items have no reference merge. Only the selected operation
+     * and inherited parameters need normalization; preserve other metadata.
+     *
+     * @param  array<mixed,mixed>  $path
+     * @param  array<mixed,mixed>  $operation
+     * @return array{array<mixed,mixed>,array<mixed,mixed>}
+     */
+    public function normalizeRootDefinition(array $path, array $operation): array
+    {
+        if (array_key_exists('parameters', $path)) {
+            $path['parameters'] = $this->normalizeChildren($path['parameters'], $this->rootUri, 'parameter');
         }
 
-        return $root;
+        return [$path, $this->normalize($operation, $this->rootUri, 'operation')];
     }
 
     public function lookup(mixed $reference, string $role): mixed

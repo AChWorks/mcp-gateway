@@ -194,8 +194,11 @@ and concurrent-transfer reservation.** The shared defaults are four concurrent
 admissions, at most two WordPress and two SSH, with 128 MiB of aggregate
 worst-case reserved local spool space. `CHATGPT_FILE_MAX_ACTIVE`,
 `CHATGPT_FILE_WP_MAX_ACTIVE` and `CHATGPT_FILE_SSH_MAX_ACTIVE` are
-private operator-configured integers clamped to 1–16. Shared
-`CHATGPT_FILE_MAX_RESERVED_BYTES` is clamped to 1–512 MiB.
+private operator-configured integers (existing minimum fallback 1). Shared
+`CHATGPT_FILE_MAX_RESERVED_BYTES` is an explicit positive byte budget (existing
+minimum fallback 1 MiB). Size these budgets against real temporary storage
+and worker capacity; the admission ledger does not impose an additional
+16-transfer or 512 MiB ceiling. Per-source size and deadlines remain distinct.
 For WordPress, reserve the entire per-file byte maximum for **one** local
 `php://temp/maxmemory:65536` stream. This is a physical-spool invariant:
 `SafeHttpClient::streamChatgptFile` attaches its bounded write filter

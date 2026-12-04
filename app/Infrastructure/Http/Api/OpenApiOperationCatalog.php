@@ -75,6 +75,10 @@ final class OpenApiOperationCatalog
                 continue;
             }
             $pathIssues = [];
+            $referencedPath = array_key_exists('$ref', $definitions);
+            if ($references !== null && $referencedPath) {
+                $definitions = $references->normalizeRootPathItem($definitions);
+            }
             $definitions = $this->pathItem($spec, $definitions, $pathIssues, $references);
             if (array_key_exists('additionalOperations', $definitions)) {
                 $additional = $definitions['additionalOperations'];
@@ -140,7 +144,10 @@ final class OpenApiOperationCatalog
                 }
                 // Inspect only selected definitions. Summary mode checks
                 // reference objects but never expands/traverses schemas.
-                $definition = $this->definition($spec, $definitions, $operation, $summaryOnly, $withProjection, $pathIssues, $includeWireMetadata, $references);
+                [$definitionPath, $definitionOperation] = $references !== null && ! $referencedPath
+                    ? $references->normalizeRootDefinition($definitions, $operation)
+                    : [$definitions, $operation];
+                $definition = $this->definition($spec, $definitionPath, $definitionOperation, $summaryOnly, $withProjection, $pathIssues, $includeWireMetadata, $references);
                 $items[] = $summaryOnly ? $identity : [...$identity, ...$definition['fields']];
                 if ($withProjection) {
                     $definitionsEvidence[] = $definition['projection'];

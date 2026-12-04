@@ -1264,6 +1264,14 @@ final class TargetBatchCoreTest extends TestCase
         $busyBatchId = $this->create($user, $origin, [$targets[0]]);
         $source = (array) DB::table('target_batches')->where('id', $busyBatchId)->firstOrFail();
         $sourceItem = (array) DB::table('target_batch_items')->where('batch_id', $busyBatchId)->firstOrFail();
+        // Model a large retained request whose in-flight child occupies the
+        // admission slot; none of these 66 busy inputs need decryption.
+        $source['arguments_ciphertext'] = Crypt::encryptString(json_encode([
+            'command' => str_repeat('x', 128 * 1024), 'timeout_seconds' => 10,
+        ], JSON_THROW_ON_ERROR));
+        DB::table('target_batches')->where('id', $busyBatchId)->update([
+            'arguments_ciphertext' => $source['arguments_ciphertext'],
+        ]);
         $lease = now()->addHour();
         DB::table('target_batches')->where('id', $busyBatchId)->update(['status' => 'running']);
         DB::table('target_batch_items')->where('batch_id', $busyBatchId)->update([
@@ -1288,7 +1296,18 @@ final class TargetBatchCoreTest extends TestCase
         config()->set('batch.global_active', 200);
         config()->set('batch.user_active', 200);
         $freeBatch = $this->create($user, $origin, [$targets[1]]);
-        $worked = app(TargetBatchWorker::class)->workOnce();
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $worked = app(TargetBatchWorker::class)->workOnce();
+            $payloadReads = array_values(array_filter(DB::getQueryLog(), static fn (array $query): bool => str_starts_with(strtolower($query['query']), 'select ')
+                && str_contains($query['query'], 'arguments_ciphertext')));
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertCount(1, $payloadReads, 'Only the claimed parent needs its sealed arguments.');
+        self::assertContains($freeBatch, $payloadReads[0]['bindings']);
         self::assertSame($targets[1]->target_id, $worked['target_id']);
         self::assertSame('completed', app(TargetBatchCoordinator::class)
             ->status($user, $origin, $freeBatch)['status']);
