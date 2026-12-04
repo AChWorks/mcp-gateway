@@ -7,6 +7,7 @@ use App\Application\Access\OperationAdmission;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshExecutionAdmission;
 use App\Application\Targets\SshFileRuntime;
+use App\Application\Targets\SshNativePath;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\TargetOperationGate;
 use App\Domain\Access\GatewayPermission;
@@ -215,8 +216,7 @@ final readonly class SshWholeFileTransfer
 
     private function validatePath(string $path): void
     {
-        if ($path === '' || strlen($path) > 1024 || ! str_starts_with($path, '/')
-            || ! mb_check_encoding($path, 'UTF-8') || preg_match('/[\x00-\x1f\x7f]/', $path) === 1) {
+        if (! SshNativePath::valid($path)) {
             throw new SshTargetConnectionException('invalid_input');
         }
     }

@@ -41,8 +41,6 @@ final readonly class SshFileRuntime
     // 2^53-1 is the interoperable exact position, not a transfer allocation.
     public const MAX_EXACT_OFFSET = 9007199254740991;
 
-    private const MAX_PATH_BYTES = 1024;
-
     private const MAX_LIST_ITEMS = 100;
 
     public function __construct(
@@ -766,9 +764,7 @@ final readonly class SshFileRuntime
 
     private function validatePath(string $path): void
     {
-        if ($path === '' || strlen($path) > self::MAX_PATH_BYTES || ! str_starts_with($path, '/')
-            || ! mb_check_encoding($path, 'UTF-8')
-            || preg_match('/[\x00-\x1F\x7F]/', $path) === 1) {
+        if (! SshNativePath::valid($path)) {
             throw new SshTargetConnectionException('invalid_input');
         }
     }

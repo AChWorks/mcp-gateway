@@ -57,6 +57,21 @@
         </table>
     </div>
 
+    @if ($reviewLastPage > 1)
+        <nav class="pagination" aria-label="{{ __('Review pages') }}">
+            @if ($reviewPage > 1)
+                <a class="button button-secondary" href="{{ route('admin.access-batches.review', ['context' => $context, 'subject' => $subjectId, 'review' => $reviewId, 'page' => $reviewPage - 1]) }}">{{ __('Previous') }}</a>
+            @else
+                <span></span>
+            @endif
+            <span>{{ __('Page :page of :last · :count selected', ['page' => $reviewPage, 'last' => $reviewLastPage, 'count' => $reviewCount]) }}</span>
+            @if ($reviewPage < $reviewLastPage)
+                <a class="button button-secondary" href="{{ route('admin.access-batches.review', ['context' => $context, 'subject' => $subjectId, 'review' => $reviewId, 'page' => $reviewPage + 1]) }}">{{ __('Next') }}</a>
+            @endif
+        </nav>
+        <p class="field-help">{{ __('Apply confirms the entire reviewed selection, including items on other pages.') }}</p>
+    @endif
+
     @unless ($preview['can_apply'])
         <p class="alert alert-error" role="alert">{{ __('This review contains a blocked change. Return to the selection and resolve it before applying. Nothing has been changed.') }}</p>
     @endunless

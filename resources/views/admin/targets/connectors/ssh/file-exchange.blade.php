@@ -19,11 +19,11 @@
                         </label>
                         @error('local_file')<p class="field-error" id="ssh_upload_file-error" role="alert">{{ $message }}</p>@enderror
                         <label>{{ __('Absolute remote destination path') }}
-                            <input name="destination" type="text" required maxlength="1024" autocomplete="off" placeholder="/home/account/uploads/document.bin" id="ssh_upload_destination" @error('destination') aria-invalid="true" aria-describedby="ssh_upload_destination-error" @enderror>
+                            <input name="destination" type="text" required autocomplete="off" placeholder="/home/account/uploads/document.bin" id="ssh_upload_destination" @error('destination') aria-invalid="true" aria-describedby="ssh_upload_destination-error" @enderror>
                         </label>
                         @error('destination')<p class="field-error" id="ssh_upload_destination-error" role="alert">{{ $message }}</p>@enderror
                         <label>{{ __('Pre-created private remote staging directory (0700)') }}
-                            <input name="private_staging_dir" type="text" required maxlength="1024" autocomplete="off" placeholder="/home/account/.gateway-private-transfer" id="ssh_upload_staging" @error('private_staging_dir') aria-invalid="true" @enderror aria-describedby="ssh-private-staging-help{{ $errors->has('private_staging_dir') ? ' ssh_upload_staging-error' : '' }}">
+                            <input name="private_staging_dir" type="text" required autocomplete="off" placeholder="/home/account/.gateway-private-transfer" id="ssh_upload_staging" @error('private_staging_dir') aria-invalid="true" @enderror aria-describedby="ssh-private-staging-help{{ $errors->has('private_staging_dir') ? ' ssh_upload_staging-error' : '' }}">
                         </label>
                         @error('private_staging_dir')<p class="field-error" id="ssh_upload_staging-error" role="alert">{{ $message }}</p>@enderror
                         <p class="field-help" id="ssh-private-staging-help">{{ __('Create this private directory in advance under the authenticated remote SSH account and verify mode 0700. No file data is sent if staging is missing or unsafe. Large uploads require sufficient PHP and proxy body limits.') }}</p>
@@ -37,7 +37,7 @@
                         @csrf
                         <h3>{{ __('Download SSH file to this browser') }}</h3>
                         <label>{{ __('Absolute remote source path') }}
-                            <input type="text" name="path" required maxlength="1024" autocomplete="off" placeholder="/home/account/reports/report.zip" id="ssh_download_path" @error('path') aria-invalid="true" aria-describedby="ssh_download_path-error" @enderror>
+                            <input type="text" name="path" required autocomplete="off" placeholder="/home/account/reports/report.zip" id="ssh_download_path" @error('path') aria-invalid="true" aria-describedby="ssh_download_path-error" @enderror>
                         </label>
                         @error('path')<p class="field-error" id="ssh_download_path-error" role="alert">{{ $message }}</p>@enderror
                         <button type="submit" class="button button-secondary">{{ __('Download verified file') }}</button>

@@ -10,7 +10,7 @@
         [
             'id' => 'wordpress-responses',
             'title' => __('WordPress responses'),
-            'description' => __('Set decoded response budgets for WordPress Bridge calls. These are per-message limits, not whole-file transfer quotas.'),
+            'description' => __('Set requested response budgets for WordPress Bridge calls. Each buffered response is also subject to the deployment budget of :bytes bytes (GATEWAY_HTTP_BUFFERED_MAX_BYTES). The smaller budget wins; whole-file transfers are independent.', ['bytes' => $bufferedResponseCeilingBytes]),
             'keys' => ['wp_response_kib', 'wp_readonly_response_kib'],
         ],
         [
@@ -151,7 +151,7 @@
     <details class="operations-guidance">
         <summary>{{ __('How these limits interact') }}</summary>
         <ul>
-            <li>{{ __('WordPress responses count the decoded JSON-RPC envelope, including metadata. Confirmed read-only calls can use their separate higher limit; the independent 8 MiB hard response guard remains in force.') }}</li>
+            <li>{{ __('WordPress responses count the decoded JSON-RPC envelope, including metadata. Confirmed read-only calls can use their separate higher limit; the independent deployment-wide buffered response budget still applies.') }}</li>
             <li>{{ __('The overall WordPress timeout must be at least the connection timeout. The existing OAuth refresh/recovery window cannot be extended by these settings.') }}</li>
             <li>{{ __('SSH whole-file limits are independent of Owner-selected inline SFTP read/write windows, 64 KiB temporary streaming blocks, and WordPress transfer limits. The binary sidecar must be independently enabled and authorized.') }}</li>
             <li>{{ __('SSH Job concurrency counts only live admission leases, not retained historical records. Remote systemd runtime and metadata retention are independent. A stale or ambiguous Job is never automatically replayed; remote uncertainty remains visible after its admission lease ends.') }}</li>
@@ -187,6 +187,9 @@
                                             : ($isTime ? __('seconds') : __('KiB')))));
                             $fieldId = 'setting_'.$key;
                             $effective = $state['overrides'][$key] ?? $defaults[$key];
+                            if (in_array($key, ['wp_response_kib', 'wp_readonly_response_kib'], true)) {
+                                $effective = min(max(1, $effective), $bufferedResponseCeilingBytes / 1024);
+                            }
                             if ($key === 'wp_request_timeout_seconds') {
                                 $effective = max($effective, $state['overrides']['wp_connect_timeout_seconds'] ?? $defaults['wp_connect_timeout_seconds']);
                             }

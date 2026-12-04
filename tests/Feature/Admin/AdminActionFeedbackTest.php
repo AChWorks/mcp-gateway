@@ -103,7 +103,7 @@ final class AdminActionFeedbackTest extends TestCase
         $failed = $this->from('/admin/operations?search=trailing%20space%20&empty=&_admin_feedback='.str_repeat('f', 40))
             ->put('/admin/operations', [
                 'version' => '0',
-                'values' => ['wp_response_kib' => '999999', 'wp_readonly_response_kib' => '256'],
+                'values' => ['wp_response_kib' => '4294967296', 'wp_readonly_response_kib' => '256'],
                 'current_password' => 'CorrectHorse!234',
             ])->assertAdminRedirect('/admin/operations?search=trailing%20space%20&empty=')
             ->assertSessionHasErrors('values.wp_response_kib');
@@ -113,7 +113,7 @@ final class AdminActionFeedbackTest extends TestCase
         $this->get('/admin/targets')->assertOk()
             ->assertDontSee('id="admin-feedback"', false);
         $this->get($location)->assertOk()
-            ->assertSee('value="999999"', false)
+            ->assertSee('value="4294967296"', false)
             ->assertSee('aria-invalid="true"', false)
             ->assertSee('The values.wp response kib field must not be greater than')
             ->assertDontSee('Target operations paused.');

@@ -91,9 +91,8 @@
                 const savedElsewhere = sameIntent ? Number(form.dataset.offPageCount || 0) : 0;
                 const count = savedElsewhere + checkboxes().filter((input) => input.checked).length;
                 counter.textContent = (form.dataset.selectionCountLabel || ':count selected').replace(':count', String(count));
-                counter.classList.toggle('field-error', count > 100);
                 form.querySelectorAll('button[name="action"][value="review"]')
-                    .forEach((review) => { review.disabled = count === 0 || count > 100; });
+                    .forEach((review) => { review.disabled = count === 0; });
             };
             form.addEventListener('change', update);
             const selectPage = form.querySelector('[data-select-page]');

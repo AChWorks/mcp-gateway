@@ -166,10 +166,10 @@ final class ActivityRecorder
     }
 
     /**
-     * Required transactional evidence for a bounded page of Target mutations.
+     * Required transactional evidence for a bounded working set of mutations.
      * The caller owns the transaction and must not swallow an insert failure.
      *
-     * @param  list<array{string,string,string,Target,?string}>  $events
+     * @param  list<array{string,string,string,?Target,?string}>  $events
      */
     public function recordRequiredBatch(array $events): void
     {

@@ -310,7 +310,7 @@ if ($mode === 'init') {
         'effective_ssh_transfer_limits' => app(OperationalSettings::class)->sshTransferLimits(),
         'effective_response_limit_bytes' => app(OperationalSettings::class)->responseLimitBytes(false),
         'effective_readonly_response_limit_bytes' => app(OperationalSettings::class)->responseLimitBytes(true),
-        'absolute_http_response_bound_bytes' => SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES,
+        'absolute_http_response_bound_bytes' => SafeHttpClient::bufferedResponseCeilingBytes(),
     ];
     echo json_encode($summary, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
 } else {

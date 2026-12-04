@@ -31,9 +31,7 @@ final class SshStagedScriptExecution
 
     public static function validInterpreter(string $path): bool
     {
-        return str_starts_with($path, '/') && strlen($path) <= 1024
-            && mb_check_encoding($path, 'UTF-8')
-            && preg_match('/[\x00-\x1f\x7f]/', $path) !== 1;
+        return SshNativePath::valid($path);
     }
 
     /**

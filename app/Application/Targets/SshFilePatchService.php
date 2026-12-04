@@ -22,7 +22,7 @@ final readonly class SshFilePatchService
         User $user, Target $target, string $path, string $find, string $replace,
         bool $apply = false, ?string $expectedSha256 = null,
     ): array {
-        if ($find === '' || strlen($path) > 1024 || strlen($find) > $this->maxFileBytes()
+        if ($find === '' || ! SshNativePath::valid($path) || strlen($find) > $this->maxFileBytes()
             || strlen($replace) > $this->maxFileBytes()
             || ! mb_check_encoding($find, 'UTF-8') || ! mb_check_encoding($replace, 'UTF-8')
             || str_contains($find, "\0") || str_contains($replace, "\0")

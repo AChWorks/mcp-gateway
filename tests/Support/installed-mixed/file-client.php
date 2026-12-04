@@ -69,7 +69,11 @@ try {
     $check(($wpContext['target']['file_transfer']['whole_file_modes'] ?? null) === [],
         'WordPress Target incorrectly inherited SSH whole-file sidecar');
     $url = 'https://11.22.33.45'.substr($uploadPath, 0, -strlen('/upload'));
-    $send = static function (string $token, string $path, string $bytes, array $extra = []) use ($http, $url, $stage): ResponseInterface {
+    $bodyMetadata = $mode['endpoints']['upload']['body_metadata'] ?? [];
+    $check(($bodyMetadata['framing'] ?? null) === 'uint32_be_json_byte_length_then_utf8_json_then_raw_file'
+        && ($bodyMetadata['content_type'] ?? null) === 'application/vnd.mcp-gateway.ssh-file.v2',
+        'body metadata option missing from live discovery');
+    $send = static function (string $token, string $path, string $bytes, array $extra = [], bool $framed = false) use ($http, $url, $stage, $bodyMetadata): ResponseInterface {
         $metadata = [
             'path' => $path, 'private_staging_dir' => $stage,
             'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes), 'overwrite' => false,
@@ -78,13 +82,19 @@ try {
         $json = json_encode($metadata, JSON_THROW_ON_ERROR);
         $encoded = rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
         $source = fopen('php://temp/maxmemory:65536', 'w+b');
+        if ($framed) {
+            fwrite($source, pack('N', strlen($json)).$json);
+        }
         fwrite($source, $bytes);
+        $length = ftell($source);
         rewind($source);
         try {
             return $http->post($url.'/upload', [
                 'headers' => [
-                    'Authorization' => 'Bearer '.$token, 'Content-Type' => 'application/octet-stream',
-                    'X-Gateway-Metadata' => $encoded, 'Content-Length' => (string) strlen($bytes),
+                    'Authorization' => 'Bearer '.$token,
+                    'Content-Type' => $framed ? $bodyMetadata['content_type'] : 'application/octet-stream',
+                    ...($framed ? [] : ['X-Gateway-Metadata' => $encoded]),
+                    'Content-Length' => (string) $length,
                 ],
                 'body' => $source,
             ]);
@@ -156,13 +166,27 @@ try {
     foreach ($fixtures as $type => $bytes) {
         $check(is_string($bytes), 'fixture must be binary string: '.$type);
         $path = '/home/'.$sshUser.'/whole-file-'.bin2hex(random_bytes(8)).'-'.$type;
+        $deepRoot = null;
+        $extra = [];
+        $framed = $type === 'utf8';
         $begin = hrtime(true);
-        $upload = $send($ownerToken, $path, $bytes);
-        $body = json_decode((string) $upload->getBody(), true);
-        $check($upload->getStatusCode() === 201 && ($body['ok'] ?? false) === true,
-            'binary HTTP upload failed for '.$type.' (status='.$upload->getStatusCode().' code='.($body['error']['code'] ?? 'none').')');
-        $check(($body['sha256'] ?? null) === hash('sha256', $bytes), 'remote SHA mismatch for '.$type);
         try {
+            if ($framed) {
+                $deepRoot = $path;
+                $deep = $deepRoot.'/'.implode('/', array_fill(0, 15, str_repeat('x', 210)));
+                $path = $deep.'/file.bin';
+                $extra = ['private_staging_dir' => $deep.'/private'];
+                $check(strlen($path) > 3072 && strlen($path) < 4096, 'deep path fixture is not beyond legacy metadata budget');
+                $made = ($client->callTool('ssh-command-run', [
+                    'target_id' => $target, 'command' => 'umask 077; mkdir -p -- '.escapeshellarg($extra['private_staging_dir']),
+                ]))->structuredContent;
+                $check(($made['ok'] ?? false) && ($made['result']['exit_code'] ?? null) === 0, 'deep private fixture creation failed');
+            }
+            $upload = $send($ownerToken, $path, $bytes, $extra, $framed);
+            $body = json_decode((string) $upload->getBody(), true);
+            $check($upload->getStatusCode() === 201 && ($body['ok'] ?? false) === true,
+                'binary HTTP upload failed for '.$type.' (status='.$upload->getStatusCode().' code='.($body['error']['code'] ?? 'none').')');
+            $check(($body['sha256'] ?? null) === hash('sha256', $bytes), 'remote SHA mismatch for '.$type);
             if (in_array($type, ['empty', 'two_fifty_six_kib', 'binary', 'pdf'], true)) {
                 $stat = ($client->callTool('ssh-file-stat', [
                     'target_id' => $target, 'path' => $path,
@@ -187,7 +211,7 @@ try {
                 'client-side whole file SHA/length mismatch for '.$type);
         } finally {
             $clean = ($client->callTool('ssh-command-run', [
-                'target_id' => $target, 'command' => 'rm -f -- '.escapeshellarg($path),
+                'target_id' => $target, 'command' => ($deepRoot === null ? 'rm -f -- ' : 'rm -rf -- ').escapeshellarg($deepRoot ?? $path),
             ]))->structuredContent;
             $check($clean['ok'] ?? false, 'cleanup failed');
         }
@@ -195,6 +219,8 @@ try {
             'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes),
             'roundtrip_ms' => round((hrtime(true) - $begin) / 1e6, 2),
             'client_receiving_mode' => 'HTTP binary bytes captured in client-owned private stream',
+            'metadata_mode' => $framed ? 'body_framed' : 'legacy_header',
+            'remote_path_bytes' => strlen($path),
         ];
     }
 

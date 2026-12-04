@@ -41,7 +41,8 @@ final class VerifiedTransferSpool
 
                 // Read at most the expected remainder plus ONE byte to detect
                 // an overlong source without consuming unbounded attacker data.
-                $length = min(self::BLOCK_BYTES, $expectedBytes - $received + 1);
+                $remaining = $expectedBytes - $received;
+                $length = $remaining >= self::BLOCK_BYTES ? self::BLOCK_BYTES : $remaining + 1;
                 $chunk = fread($source, $length);
                 if (! is_string($chunk)) {
                     throw new SshTargetConnectionException('input_unavailable');
@@ -50,7 +51,7 @@ final class VerifiedTransferSpool
                     break;
                 }
                 $size = strlen($chunk);
-                if ($received + $size > $expectedBytes || $received + $size > $maxBytes) {
+                if ($size > $expectedBytes - $received || $size > $maxBytes - $received) {
                     throw new SshTargetConnectionException('input_changed');
                 }
                 hash_update($hash, $chunk);

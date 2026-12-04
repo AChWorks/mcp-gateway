@@ -2,6 +2,7 @@
 
 namespace App\Application\Operations;
 
+use App\Application\Targets\SshFileRuntime;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -13,19 +14,19 @@ use RuntimeException;
 final class OperationalSettings
 {
     // Single Owner-only allowlist, NOT a generic config/.env editor.
-    // Ranges are provisional pending #153/#154 measurements. The 8 MiB
-    // HTTP body guard, fixed OAuth recovery window and PHP host limits
-    // remain separate immutable boundaries.
+    // Persisted KiB settings and their audit history use unsigned INT.
+    // Per-message HTTP capacity, fixed OAuth recovery and host limits
+    // remain independent of the requested operational settings.
     private const SETTING_RANGES = [
-        'wp_response_kib' => ['minimum' => 16, 'maximum' => 1024],
-        'wp_readonly_response_kib' => ['minimum' => 16, 'maximum' => 2048],
+        'wp_response_kib' => ['minimum' => 16, 'maximum' => 4294967295],
+        'wp_readonly_response_kib' => ['minimum' => 16, 'maximum' => 4294967295],
         // WordPress Bridge's one-shot 60-second refresh-token recovery window
         // makes longer synchronous HTTP attempts unsafe to expose as a knob.
         // This is NOT a logical operation or streaming/job timeout.
         'wp_connect_timeout_seconds' => ['minimum' => 1, 'maximum' => 15],
         'wp_request_timeout_seconds' => ['minimum' => 2, 'maximum' => 30],
         // Distinct aggregate SFTP object and whole-transfer budgets (not MCP frames).
-        'ssh_transfer_max_kib' => ['minimum' => 256, 'maximum' => 65536],
+        'ssh_transfer_max_kib' => ['minimum' => 256, 'maximum' => 4294967295],
         'ssh_transfer_max_seconds' => ['minimum' => 5, 'maximum' => 3600],
         // Sync SSH commands remain bounded by PHP/proxy/transport limits.
         // Larger or slower scripts use the retained Direct SSH Job path.
@@ -135,7 +136,7 @@ final class OperationalSettings
         return match ($key) {
             'wp_response_kib' => (int) config('bridge.http.max_response_bytes', 65536),
             'wp_readonly_response_kib' => (int) config('bridge.http.readonly_tool_max_response_bytes', 262144),
-            'ssh_transfer_max_kib' => min(67108864, max(1, (int) config('ssh.file_transfer.max_bytes', 8388608))),
+            'ssh_transfer_max_kib' => min(SshFileRuntime::MAX_EXACT_OFFSET, max(1, (int) config('ssh.file_transfer.max_bytes', 8388608))),
             default => throw new RuntimeException('Operational setting has no byte default: '.$key),
         };
     }
@@ -159,7 +160,7 @@ final class OperationalSettings
         }
 
         // Preserve the exact legacy config/.env byte fallback, including
-        // non-KiB-aligned values and the existing hard decoded body bound.
+        // non-KiB-aligned values and the independent decoded body budget.
         return $this->defaultBytes($key);
     }
 
@@ -183,7 +184,7 @@ final class OperationalSettings
     public function chatgptWordpressFileLimits(): array
     {
         return [
-            'max_bytes' => min(67108864, max(1, (int) config('bridge.file_input.max_bytes', 8388608))),
+            'max_bytes' => max(1, (int) config('bridge.file_input.max_bytes', 8388608)),
             'max_seconds' => min(120, max(1, (int) config('bridge.file_input.max_seconds', 120))),
         ];
     }

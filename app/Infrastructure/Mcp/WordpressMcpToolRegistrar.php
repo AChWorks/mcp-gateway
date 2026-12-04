@@ -37,7 +37,7 @@ final readonly class WordpressMcpToolRegistrar
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
                         'ability' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
-                        'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100000, 'default' => 1],
+                        'page' => ['type' => 'integer', 'minimum' => 1, 'default' => 1],
                         'per_page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 10],
                         'namespace' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
                         'search' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
@@ -58,8 +58,8 @@ final readonly class WordpressMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'title' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 200],
-                        'content' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 65536],
+                        'title' => ['type' => 'string', 'minLength' => 1],
+                        'content' => ['type' => 'string', 'minLength' => 1],
                         'operation_id' => [
                             'type' => 'string', 'minLength' => 8, 'maxLength' => 128,
                             'pattern' => '^[A-Za-z0-9_.:-]{8,128}$',

@@ -59,7 +59,7 @@ final readonly class AccessBatchCatalog
         $context = AccessBatchContext::parse($contextValue);
         $subject = $this->subject($context, $subjectId);
         $selected = $context->selection($selectedIds, true);
-        $page = filter_var($filters['page'] ?? 1, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 1000000]]);
+        $page = filter_var($filters['page'] ?? 1, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $search = $filters['search'] ?? '';
         $membership = $filters['membership'] ?? 'members';
         $connector = $filters['connector_type'] ?? '';
@@ -70,8 +70,12 @@ final readonly class AccessBatchCatalog
         }
         $search = trim($search);
         $connector = trim($connector);
+        $offset = AccessBatchRows::offset($page);
+        $selectedMore = false;
+        $unavailable = [];
         if ($context->itemsAreTargets()) {
             $query = $this->access->scopeTargets(Target::query(), $actor, GatewayPermission::TargetsView);
+            $base = clone $query;
             if ($search !== '') {
                 $query->where(static fn (Builder $q) => $q->where('display_name', 'like', '%'.$search.'%')
                     ->orWhere('target_id', 'like', '%'.$search.'%'));
@@ -83,10 +87,12 @@ final readonly class AccessBatchCatalog
                 $this->targetMembershipFilter($query, $context, $subject, $membership === 'members');
             }
             if ($membership === 'selected') {
-                $query->whereIn('targets.id', $selected);
+                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $query, 'targets.id', $selected, $offset);
+                $query->whereIn('targets.id', $visible);
+                $offset = 0;
             }
             $rows = $query->orderBy('display_name')->orderBy('target_id')
-                ->offset(($page - 1) * AccessBatchContext::PAGE_SIZE)
+                ->offset($offset)
                 ->limit(AccessBatchContext::PAGE_SIZE + 1)
                 ->get(['targets.id', 'targets.target_id', 'targets.display_name', 'targets.connector_type', 'targets.created_by_user_id']);
             $hasMore = $rows->count() > AccessBatchContext::PAGE_SIZE;
@@ -94,6 +100,7 @@ final readonly class AccessBatchCatalog
             $items = $this->targetRows($context, $subject, $models);
         } elseif ($context === AccessBatchContext::GroupUsers) {
             $query = User::query();
+            $base = clone $query;
             if ($search !== '') {
                 $query->where(static fn (Builder $q) => $q->where('name', 'like', '%'.$search.'%')
                     ->orWhere('email', 'like', '%'.$search.'%'));
@@ -104,10 +111,12 @@ final readonly class AccessBatchCatalog
                     ->where('target_group_id', $subject->getKey()), 'and', $membership === 'available');
             }
             if ($membership === 'selected') {
-                $query->whereIn('id', $selected);
+                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $query, 'id', $selected, $offset);
+                $query->whereIn('id', $visible);
+                $offset = 0;
             }
             $rows = $query->orderBy('name')->orderBy('id')
-                ->offset(($page - 1) * AccessBatchContext::PAGE_SIZE)
+                ->offset($offset)
                 ->limit(AccessBatchContext::PAGE_SIZE + 1)
                 ->get(['id', 'name', 'email', 'role', 'access_enabled', 'target_scope_mode']);
             $hasMore = $rows->count() > AccessBatchContext::PAGE_SIZE;
@@ -122,6 +131,7 @@ final readonly class AccessBatchCatalog
             ))->all();
         } else {
             $query = TargetGroup::query();
+            $base = clone $query;
             if ($search !== '') {
                 $query->where('name', 'like', '%'.$search.'%');
             }
@@ -131,10 +141,12 @@ final readonly class AccessBatchCatalog
                     ->where('user_id', $subject->getKey()), 'and', $membership === 'available');
             }
             if ($membership === 'selected') {
-                $query->whereIn('id', $selected);
+                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $query, 'id', $selected, $offset);
+                $query->whereIn('id', $visible);
+                $offset = 0;
             }
             $rows = $query->orderBy('name')->orderBy('id')
-                ->offset(($page - 1) * AccessBatchContext::PAGE_SIZE)
+                ->offset($offset)
                 ->limit(AccessBatchContext::PAGE_SIZE + 1)->get(['id', 'name']);
             $hasMore = $rows->count() > AccessBatchContext::PAGE_SIZE;
             $models = $rows->take(AccessBatchContext::PAGE_SIZE)->values();
@@ -148,22 +160,41 @@ final readonly class AccessBatchCatalog
             ))->all();
         }
 
-        $unavailable = [];
-        if ($membership === 'selected' && $selected !== []) {
-            $existingIds = match (true) {
-                $context->itemsAreTargets() => $this->access->scopeTargets(Target::query(), $actor, GatewayPermission::TargetsView)
-                    ->whereIn('id', $selected)->pluck('id')->all(),
-                $context === AccessBatchContext::GroupUsers => User::query()->whereIn('id', $selected)->pluck('id')
-                    ->map(static fn ($id): string => (string) $id)->all(),
-                default => TargetGroup::query()->whereIn('id', $selected)->pluck('id')->all(),
-            };
-            $unavailable = array_values(array_diff($selected, $existingIds));
-        }
-
         return [
             'context' => $context->value, 'subject' => $this->subjectData($subject),
             'items' => $items, 'page' => $page, 'per_page' => AccessBatchContext::PAGE_SIZE,
-            'has_more' => $hasMore, 'selected_count' => count($selected), 'unavailable_ids' => $unavailable,
+            'has_more' => $membership === 'selected' ? $selectedMore : $hasMore,
+            'selected_count' => count($selected), 'unavailable_ids' => $unavailable,
+        ];
+    }
+
+    /**
+     * Selected-only pages use stable explicit identity order and page both
+     * visible and missing selections, rather than rendering every missing ID.
+     * Only identity projections are collected across the SQL working sets.
+     *
+     * @template T of Target|User|TargetGroup
+     *
+     * @param  Builder<T>  $base
+     * @param  Builder<T>  $filtered
+     * @param  list<string>  $selected
+     * @return array{list<string>,list<string>,bool}
+     */
+    private function selectedPage(Builder $base, Builder $filtered, string $column, array $selected, int $offset): array
+    {
+        $existing = array_fill_keys(AccessBatchRows::read($selected, static fn (array $chunk) => (clone $base)
+            ->whereIn($column, $chunk)->pluck($column))->all(), true);
+        $matches = array_fill_keys(AccessBatchRows::read($selected, static fn (array $chunk) => (clone $filtered)
+            ->whereIn($column, $chunk)->pluck($column))->all(), true);
+        $pageable = array_values(array_filter($selected, static fn (string $id): bool => isset($matches[$id]) || ! isset($existing[$id])));
+        $page = array_slice($pageable, $offset, AccessBatchContext::PAGE_SIZE + 1);
+        $more = count($page) > AccessBatchContext::PAGE_SIZE;
+        $page = array_slice($page, 0, AccessBatchContext::PAGE_SIZE);
+
+        return [
+            array_values(array_filter($page, static fn (string $id): bool => isset($existing[$id]))),
+            array_values(array_filter($page, static fn (string $id): bool => ! isset($existing[$id]))),
+            $more,
         ];
     }
 

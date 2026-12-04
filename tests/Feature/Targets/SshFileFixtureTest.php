@@ -9,6 +9,7 @@ use App\Application\Mcp\TargetFileInputMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshCommandRuntime;
 use App\Application\Targets\SshFileRuntime;
+use App\Application\Targets\SshPrivateArtifactWitness;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetConnectionService;
 use App\Application\Targets\SshTargetReconfiguration;
@@ -86,6 +87,32 @@ final class SshFileFixtureTest extends TestCase
             self::assertTrue($read['result']['end_of_file']);
         } finally {
             $cleanup = $commands->run($owner, $target, 'rm -f -- '.escapeshellarg($path));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
+    public function test_native_sftp_reads_a_real_deep_multibyte_path_without_an_application_length_ceiling(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('password');
+        $root = $this->home().'/deep-'.bin2hex(random_bytes(6));
+        $directory = $root.'/'.implode('/', array_fill(0, 8, str_repeat('x', 160)));
+        $path = $directory.'/'.str_repeat("\u{00e9}", 40).'.bin';
+        $quote = SshPrivateArtifactWitness::quote(...);
+        $commands = app(SshCommandRuntime::class);
+        $tools = app(SshFileMcpToolHandlers::class);
+        self::assertGreaterThan(1024, strlen($path));
+        try {
+            $created = $commands->run($owner, $target, 'umask 077; mkdir -p -- '.$quote($directory).' && printf XYZ > '.$quote($path));
+            self::assertSame(0, $created['exit_code'], json_encode($created));
+            $stat = $tools->stat($owner, $target->target_id, $path);
+            self::assertTrue($stat['ok'], json_encode($stat));
+            $read = $tools->read($owner, $target->target_id, $path, 0, 3,
+                $stat['result']['file']['size'], $stat['result']['file']['mtime']);
+            self::assertTrue($read['ok'], json_encode($read));
+            self::assertSame('XYZ', base64_decode($read['result']['data'], true));
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -rf -- '.$quote($root));
             self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
         }
     }

@@ -77,8 +77,8 @@ final readonly class FileTransferMcpToolRegistrar
                         'ssh_destination' => [
                             'type' => 'object',
                             'properties' => [
-                                'path' => ['type' => 'string', 'minLength' => 2, 'maxLength' => 1024],
-                                'private_staging_dir' => ['type' => 'string', 'minLength' => 2, 'maxLength' => 1024],
+                                'path' => ['type' => 'string', 'minLength' => 2],
+                                'private_staging_dir' => ['type' => 'string', 'minLength' => 2],
                                 'overwrite' => ['type' => 'boolean', 'default' => false],
                                 'expected_size' => ['type' => 'integer', 'minimum' => 0],
                                 'expected_mtime' => ['type' => 'integer', 'minimum' => 0],

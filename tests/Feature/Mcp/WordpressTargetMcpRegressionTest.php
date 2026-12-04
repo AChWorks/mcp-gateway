@@ -7,6 +7,7 @@ use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\TargetMcpToolHandlers;
 use App\Application\Mcp\WordpressTargetMcpToolHandlers;
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\WordpressTargetOperations;
 use App\Application\Targets\WpAiBridgeTargetConnectionException;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
@@ -1785,7 +1786,7 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             ['', 'Body', 'test-20261020-0001'],
             ['Title', '', 'test-20261020-0001'],
             ['Title', 'Body', 'bad key'],
-            ['Title', str_repeat('x', 65537), 'test-20261020-0001'],
+            ['Title', "\xff", 'test-20261020-0001'],
         ] as [$title, $body, $id]) {
             self::assertSame('invalid_input', app(WordpressTargetMcpToolHandlers::class)->publishCreate(
                 $publisher, $site->target_id, $title, $body, $id,
@@ -1793,6 +1794,39 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             )['error']['code']);
         }
         self::assertCount(0, $this->publishInputs);
+    }
+
+    public function test_authenticated_wordpress_large_catalog_page_and_publish_input_use_existing_provider_contract(): void
+    {
+        $site = $this->createSite('capacity');
+        $this->pair($site);
+        $publisher = $this->publisher('capacity');
+        $this->assignPublisher($publisher, $site);
+        [$ownerBearer] = $this->issueMcpBearer($this->principal);
+        $page = $this->callOverAuthenticatedMcp($ownerBearer, 'wordpress-abilities-read', [
+            'target_id' => $site->target_id, 'page' => 100001,
+        ]);
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertSame(100001, $page['catalog']['page']);
+
+        // Generic ability policy is separate from the narrow publication
+        // grant; a small override must not narrow valid publication input.
+        DB::table('operational_settings')->where('id', 1)->update(['wp_ability_input_kib' => 16]);
+        $this->app->forgetInstance(OperationalSettings::class);
+        $this->fakePublishBridge();
+        [$bearer] = $this->issueMcpBearer($publisher);
+        $title = str_repeat('title-', 40);
+        $body = str_repeat('body-', 16000);
+        $result = $this->callOverAuthenticatedMcp($bearer, 'wordpress-content-publish-create', [
+            'target_id' => $site->target_id, 'title' => $title, 'content' => $body,
+            'operation_id' => 'capacity-publication-1',
+        ]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame($title, $this->publishInputs[0]['title']);
+        self::assertSame($body, $this->publishInputs[0]['content']);
+        self::assertSame('create', $this->publishInputs[0]['action']);
+        self::assertSame('publish', $this->publishInputs[0]['status']);
+        self::assertCount(1, $this->publishInputs);
     }
 
     public function test_publisher_post_dispatch_unknown_never_claims_success_or_retries(): void

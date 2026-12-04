@@ -63,7 +63,7 @@ final readonly class SshMcpToolRegistrar
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
                         'script' => ['type' => 'string', 'minLength' => 1, 'maxLength' => $commandLimits['max_bytes']],
-                        'interpreter' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024, 'description' => 'Absolute path to the executable interpreter on the Target, for example /bin/sh or /usr/bin/python3. No implicit interpreter selection or command-line flags.'],
+                        'interpreter' => ['type' => 'string', 'minLength' => 1, 'description' => 'Absolute path to the executable interpreter on the Target, for example /bin/sh or /usr/bin/python3. No implicit interpreter selection or command-line flags.'],
                         'timeout_seconds' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $commandLimits['max_seconds'], 'default' => 10],
                     ],
                     'required' => ['target_id', 'script', 'interpreter'],
@@ -187,7 +187,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                     ],
                     'required' => ['target_id', 'path'],
                     'additionalProperties' => false,
@@ -204,7 +204,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                         'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 100],
                         'cursor' => ['type' => 'string', 'minLength' => 66, 'maxLength' => 80],
                     ],
@@ -226,7 +226,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                         'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => SshFileRuntime::MAX_EXACT_OFFSET, 'default' => 0],
                         'length' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $fileLimits['read_bytes'], 'default' => min(16384, $fileLimits['read_bytes'])],
                         'expected_size' => ['type' => 'integer', 'minimum' => 0],
@@ -251,7 +251,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                         'content_base64' => ['type' => 'string', 'maxLength' => 4 * intdiv($fileLimits['write_bytes'] + 2, 3)],
                         'overwrite' => ['type' => 'boolean', 'default' => false],
                         'expected_size' => ['type' => 'integer', 'minimum' => 0],

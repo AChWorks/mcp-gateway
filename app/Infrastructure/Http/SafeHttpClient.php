@@ -15,8 +15,16 @@ use Illuminate\Support\Facades\Http;
 
 final class SafeHttpClient
 {
-    // Maximum decoded body accepted by a single shared-PHP request, regardless of env settings.
-    public const ABSOLUTE_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+    // Default deployment-wide decoded body budget for ordinary buffered requests.
+    public const DEFAULT_BUFFERED_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+    /** Deployment-wide buffered response budget, separate from file streams. */
+    public static function bufferedResponseCeilingBytes(): int
+    {
+        $configured = (int) config('bridge.http.buffered_max_response_bytes', self::DEFAULT_BUFFERED_MAX_RESPONSE_BYTES);
+
+        return $configured > 0 ? max(1024, $configured) : self::DEFAULT_BUFFERED_MAX_RESPONSE_BYTES;
+    }
 
     public function __construct(
         private readonly OutboundTargetPolicy $targets,
@@ -78,7 +86,7 @@ final class SafeHttpClient
         $budget = (int) config('bridge.http.api_document_max_bytes', 2097152);
 
         return $this->send('GET', $url, $headers, [], 'none',
-            min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, $budget)), relay: $relay,
+            min(self::bufferedResponseCeilingBytes(), max(1024, $budget)), relay: $relay,
             beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget);
     }
 
@@ -151,7 +159,7 @@ final class SafeHttpClient
         $payload = $multipartParts ?? $formFields ?? $rawBody ?? [];
 
         return $this->send($method, $url, $headers, $payload, $format,
-            responseLimitBytes: min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, (int) config('bridge.http.api_response_max_bytes', 1048576))),
+            responseLimitBytes: min(self::bufferedResponseCeilingBytes(), max(1024, (int) config('bridge.http.api_response_max_bytes', 1048576))),
             relay: $relay, query: $query, rawContentType: $contentType, beforeDispatch: $beforeDispatch);
     }
 
@@ -216,10 +224,10 @@ final class SafeHttpClient
             throw new OutboundRequestException('network_failure', 'Outbound request deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
         }
         $requestedBytes = $responseLimitBytes ?? $budget->responseBytes ?? $this->settings->responseLimitBytes(false);
-        // The 8 MiB bound still applies to all ordinary in-memory responses.
+        // The deployment-wide bound applies to all ordinary buffered responses.
         // A file sink has a separate finite caller-authorized whole-file budget.
         $maxBytes = $fileSink === null
-            ? min(self::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, $requestedBytes))
+            ? min(self::bufferedResponseCeilingBytes(), max(1024, $requestedBytes))
             : max(1, $requestedBytes);
         // FileParams must have ONE caller-owned bounded spool. Sending into
         // an intermediate BoundedResponseBody spool and copying later would

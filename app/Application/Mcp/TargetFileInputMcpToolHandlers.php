@@ -5,6 +5,7 @@ namespace App\Application\Mcp;
 use App\Application\Access\AccessControl;
 use App\Application\Files\ChatGptFileIngress;
 use App\Application\Files\SshWholeFileTransfer;
+use App\Application\Targets\SshNativePath;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Models\User;
@@ -145,9 +146,7 @@ final readonly class TargetFileInputMcpToolHandlers
         }
         foreach (['path', 'private_staging_dir'] as $key) {
             $value = $destination[$key];
-            if (! is_string($value) || strlen($value) < 2 || strlen($value) > 1024
-                || ! str_starts_with($value, '/') || ! mb_check_encoding($value, 'UTF-8')
-                || preg_match('/[\x00-\x1f\x7f]/', $value) === 1) {
+            if (! is_string($value) || $value === '/' || ! SshNativePath::valid($value)) {
                 return false;
             }
         }

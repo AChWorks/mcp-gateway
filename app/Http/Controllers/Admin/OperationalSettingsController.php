@@ -6,6 +6,7 @@ use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Operations\OperationalSettings;
 use App\Domain\Access\GatewayPermission;
 use App\Http\Controllers\Controller;
+use App\Infrastructure\Http\SafeHttpClient;
 use App\Support\OutboundDnsCompatibility;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -24,6 +25,7 @@ final class OperationalSettingsController extends Controller
             'definitions' => OperationalSettings::allowed(),
             'dnsCompatibility' => OutboundDnsCompatibility::snapshot(),
             'defaults' => $settings->defaults(),
+            'bufferedResponseCeilingBytes' => SafeHttpClient::bufferedResponseCeilingBytes(),
         ]);
     }
 

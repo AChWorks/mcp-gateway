@@ -14,8 +14,6 @@ enum AccessBatchContext: string
 
     public const PAGE_SIZE = 50;
 
-    public const MAX_SELECTION = 100;
-
     public static function parse(string $value): self
     {
         return self::tryFrom($value) ?? throw new DomainException('batch_invalid_context');
@@ -41,7 +39,7 @@ enum AccessBatchContext: string
      */
     public function selection(array $values, bool $allowEmpty = false): array
     {
-        if ((! $allowEmpty && $values === []) || count($values) > self::MAX_SELECTION) {
+        if (! $allowEmpty && $values === []) {
             throw new DomainException('batch_invalid_selection');
         }
         $result = [];

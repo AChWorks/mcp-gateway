@@ -70,8 +70,17 @@ final class AccessBatchConcurrencyTest extends TestCase
             'target_id' => 'batch-concurrency-target', 'display_name' => 'Locked Target',
             'connector_type' => 'wp_ai_bridge', 'connection_state' => 'disconnected',
         ]);
+        $ids = [$target->id];
+        for ($i = 0; $i < 501; $i++) {
+            $ids[] = Target::query()->create([
+                'target_id' => 'batch-concurrency-scope-'.$i,
+                'display_name' => 'Scope fixture '.$i,
+                'connector_type' => 'wp_ai_bridge',
+                'connection_state' => 'disconnected',
+            ])->id;
+        }
         $review = app(AccessBatchWorkflow::class)->review(
-            $this->owner, 'user-targets', (string) $user->id, 'allow', [$target->id],
+            $this->owner, 'user-targets', (string) $user->id, 'allow', $ids,
         );
         $this->whileWorkerWaits('users', (string) $user->id, [
             'context' => 'user-targets', 'subject' => (string) $user->id, 'token' => $review['token'],

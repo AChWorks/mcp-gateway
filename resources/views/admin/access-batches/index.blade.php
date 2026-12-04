@@ -114,7 +114,7 @@
                 <button class="button button-secondary" type="submit" name="action" value="clear">{{ __('Clear selection') }}</button>
             </div>
         </div>
-        <p class="field-help access-selection-help">{{ __('Choose up to 100 explicit items. Search, paging and Review save the checkboxes on this page and preserve choices on other pages. Unchecked or unseen rows are never removal requests.') }}</p>
+        <p class="field-help access-selection-help">{{ __('Choose explicit items across pages. Search, paging and Review save the checkboxes on this page and preserve choices on other pages. Unchecked or unseen rows are never removal requests.') }}</p>
         @endunless
 
         @if ($data['items'] === [])

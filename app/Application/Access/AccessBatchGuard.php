@@ -4,6 +4,8 @@ namespace App\Application\Access;
 
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Access\GatewayRole;
+use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetGroup;
 use App\Models\User;
 use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -40,7 +42,35 @@ final class AccessBatchGuard
         User::query()->where('role', GatewayRole::Owner->value)->where('access_enabled', true)
             ->orderBy('id')->lockForUpdate()->get(['id']);
 
-        return User::query()->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        usort($ids, static fn (string $a, string $b): int => (int) $a <=> (int) $b);
+
+        return (new Collection(AccessBatchRows::read($ids, static fn (array $chunk) => User::query()
+            ->whereIn('id', $chunk)->orderBy('id')->lockForUpdate()->get())->all()))->keyBy('id');
+    }
+
+    /**
+     * @param  list<string>  $ids
+     * @return Collection<int|string,TargetGroup>
+     */
+    public static function lockGroups(array $ids): Collection
+    {
+        sort($ids, SORT_STRING);
+
+        return (new Collection(AccessBatchRows::read($ids, static fn (array $chunk) => TargetGroup::query()
+            ->whereIn('id', $chunk)->orderBy('id')->lockForUpdate()->get())->all()))->keyBy('id');
+    }
+
+    /**
+     * @param  list<string>  $ids
+     * @return Collection<int|string,Target>
+     */
+    public static function lockTargets(array $ids): Collection
+    {
+        sort($ids, SORT_STRING);
+
+        return (new Collection(AccessBatchRows::read($ids, static fn (array $chunk) => Target::query()
+            ->whereIn('id', $chunk)->orderBy('id')->lockForUpdate()
+            ->get(['id', 'target_id', 'display_name', 'connector_type', 'created_by_user_id']))->all()))->keyBy('id');
     }
 
     public static function isOwner(User $user): bool

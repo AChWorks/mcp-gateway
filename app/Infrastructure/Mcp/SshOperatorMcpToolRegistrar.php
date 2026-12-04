@@ -27,7 +27,7 @@ final readonly class SshOperatorMcpToolRegistrar
         $commandRead = new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: true);
         $commandWrite = new ToolAnnotations(readOnlyHint: false, destructiveHint: true, openWorldHint: true);
         $target = ['type' => 'string', 'minLength' => 1, 'maxLength' => 64];
-        $path = ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024];
+        $path = ['type' => 'string', 'minLength' => 1];
         $timeout = ['type' => 'integer', 'minimum' => 1, 'maximum' => $seconds, 'default' => min(10, $seconds)];
 
         $builder
@@ -74,7 +74,7 @@ final readonly class SshOperatorMcpToolRegistrar
                         'host' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 253],
                         'port' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 65535],
                         'scheme' => ['type' => 'string', 'enum' => ['http', 'https'], 'default' => 'https'],
-                        'path' => $path,
+                        'path' => [...$path, 'maxLength' => 1024],
                         'dns_name' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 253],
                         'timeout_seconds' => $timeout,
                     ],
