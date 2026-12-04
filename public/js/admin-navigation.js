@@ -342,6 +342,7 @@
         if (!destination) return;
         event.preventDefault();
         history.replaceState(history.state, '', url.href);
+        destination.dispatchEvent(new Event('gateway:admin-reveal-fragment', { bubbles: true }));
         destination.scrollIntoView();
         if (!destination.hasAttribute('tabindex')) destination.setAttribute('tabindex', '-1');
         destination.focus({ preventScroll: true });

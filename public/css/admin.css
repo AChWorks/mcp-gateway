@@ -710,12 +710,14 @@ fieldset {
     font-weight: 650;
 }
 
+input:not([type]),
 input[type="text"],
 input[type="email"],
 input[type="password"],
 input[type="search"],
 input[type="url"],
 input[type="number"],
+input[type="file"],
 select,
 textarea {
     min-height: var(--ui-control-height);
@@ -731,6 +733,23 @@ textarea {
 .field select,
 .field textarea {
     width: 100%;
+    min-width: 0;
+}
+
+input[type="file"] {
+    max-inline-size: 100%;
+    padding: 0.35rem 0.5rem;
+}
+
+input[type="file"]::file-selector-button {
+    font: inherit;
+    color: var(--ui-ink);
+    background: var(--ui-surface-subtle);
+    border: 1px solid var(--ui-border-strong);
+    border-radius: 0.4rem;
+    padding: 0.35rem 0.65rem;
+    margin-inline-end: 0.6rem;
+    cursor: pointer;
 }
 
 select {
@@ -747,12 +766,14 @@ select {
     cursor: pointer;
 }
 
+input:not([type]):hover,
 input[type="text"]:hover,
 input[type="email"]:hover,
 input[type="password"]:hover,
 input[type="search"]:hover,
 input[type="url"]:hover,
 input[type="number"]:hover,
+input[type="file"]:hover,
 select:hover,
 textarea:hover {
     border-color: var(--ui-ink);
@@ -1098,6 +1119,7 @@ input[type="radio"]:checked::before {
     color: var(--ui-danger-contrast);
 }
 
+input:not([type]):focus-visible,
 input[type="text"]:focus-visible,
 input[type="email"]:focus-visible,
 input[type="password"]:focus-visible,
@@ -1762,9 +1784,81 @@ td input[type="checkbox"] {
     margin-top: 0.55rem;
 }
 
+/* Local editor navigation is not global navigation or a second form. */
 .operations-form {
     display: grid;
-    gap: 1.5rem;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--ui-panel-stack-gap);
+    align-items: start;
+}
+
+.operations-sections {
+    margin: 0;
+    display: grid;
+    gap: 0.25rem;
+    align-content: start;
+}
+
+.operations-sections > p {
+    margin: 0;
+    padding: 0.45rem 0.75rem;
+    font-weight: 650;
+}
+
+.operations-sections a {
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+}
+
+.operations-sections a[aria-current] {
+    font-weight: 650;
+    box-shadow: inset 0 0 0 1px var(--ui-selected-border);
+}
+
+.operations-content,
+.operations-category {
+    min-width: 0;
+}
+
+.operations-category {
+    display: grid;
+    gap: var(--ui-panel-stack-gap);
+}
+
+.operations-category + .operations-category {
+    margin-block-start: var(--ui-panel-stack-gap);
+}
+
+.operations-category[hidden],
+.operations-sections [hidden],
+[data-operations-draft-summary][hidden] {
+    display: none;
+}
+
+.operations-category:not([hidden]) ~ .operations-category:not([hidden]) {
+    margin-block-start: var(--ui-panel-stack-gap);
+}
+
+.operations-form[data-enhanced] .operations-category {
+    margin-block-start: 0;
+}
+
+.operations-content {
+    container-type: inline-size;
+}
+
+@container (max-width: 38rem) {
+    .operations-field-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (min-width: 70rem) {
+    .operations-form {
+        grid-template-columns: minmax(12rem, 15rem) minmax(0, 1fr);
+    }
 }
 
 .operations-group {
@@ -1825,6 +1919,11 @@ td input[type="checkbox"] {
     color: var(--ui-muted);
     margin-inline-start: 0.45rem;
     font-size: 0.83rem;
+}
+
+.operations-confirmation {
+    padding-block-start: 0;
+    border: 0;
 }
 
 .operations-confirmation .field {

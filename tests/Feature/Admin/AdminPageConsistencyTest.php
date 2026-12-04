@@ -30,7 +30,17 @@ final class AdminPageConsistencyTest extends TestCase
 
         $links = $xpath->query('//nav[@aria-label="Operational settings sections"]/a');
         self::assertNotFalse($links);
-        self::assertSame(11, $links->length);
+        self::assertSame(6, $links->length);
+        self::assertSame([
+            '#settings-wordpress-responses', '#settings-oauth-dcr',
+            '#settings-ssh-commands', '#settings-ssh-jobs',
+            '#settings-ssh-transfers', '#settings-target-batch',
+        ], array_map(static fn ($link) => $link->getAttribute('href'), iterator_to_array($links)));
+        self::assertSame(6, (int) $xpath->evaluate('count(//form[@data-operations-editor]//*[@data-operations-category])'));
+        self::assertSame(9, (int) $xpath->evaluate('count(//form[@data-operations-editor]//*[@data-operations-category]//fieldset)'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//*[@id="outbound-dns-preflight-title"][not(ancestor::form)])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//form[@data-operations-editor]//*[@id="settings-confirmation"][not(ancestor::*[@data-operations-category])])'));
+        self::assertSame(0, (int) $xpath->evaluate('count(//form[@data-operations-editor]//input[@type="number"][@disabled or ancestor::fieldset[@disabled]])'));
         foreach ($links as $link) {
             $id = substr($link->getAttribute('href'), 1);
             self::assertSame(1, (int) $xpath->evaluate('count(//*[@id="'.$id.'"])'));

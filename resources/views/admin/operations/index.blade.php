@@ -71,6 +71,15 @@
             'keys' => ['ssh_file_read_window_kib', 'ssh_file_write_window_kib', 'ssh_file_list_name_kib', 'ssh_file_operations_per_minute'],
         ],
     ];
+    $categories = [
+        ['title' => __('WordPress'), 'groups' => ['wordpress-responses', 'wordpress-input', 'wordpress-deadlines']],
+        ['title' => __('OAuth'), 'groups' => ['oauth-dcr']],
+        ['title' => __('SSH commands'), 'groups' => ['ssh-commands']],
+        ['title' => __('SSH Jobs'), 'groups' => ['ssh-jobs']],
+        ['title' => __('SSH & SFTP transfers'), 'groups' => ['ssh-transfers', 'ssh-inline']],
+        ['title' => __('Target Batch'), 'groups' => ['target-batch']],
+    ];
+    $groups = collect($groups)->keyBy('id');
     $descriptions = [
         'wp_response_kib' => __('Ordinary, OAuth and mutating responses'),
         'wp_readonly_response_kib' => __('Confirmed read-only Ability responses'),
@@ -111,39 +120,56 @@
     </div>
 </div>
 
-<nav class="section-nav" aria-label="{{ __('Operational settings sections') }}">
-    <a href="#outbound-dns-preflight-title">{{ __('Host readiness') }}</a>
-    @foreach ($groups as $group)
-        <a href="#settings-{{ $group['id'] }}">{{ $group['title'] }}</a>
-    @endforeach
-    <a href="#settings-confirmation">{{ __('Confirm changes') }}</a>
-</nav>
-
 <section class="panel panel-wide" aria-labelledby="outbound-dns-preflight-title">
     <div class="section-heading">
-        <h2 id="outbound-dns-preflight-title" tabindex="-1">{{ __('Outbound DNS compatibility preflight') }}</h2>
+        <h2 id="outbound-dns-preflight-title" tabindex="-1">{{ __('Host readiness') }}</h2>
         @if ($dnsCompatibility['applicable'])
             <span class="badge badge-{{ $dnsCompatibility['ready'] ? 'success' : 'neutral' }}">{{ $dnsCompatibility['ready'] ? __('PHP files accessible') : __('Check PHP file access') }}</span>
         @endif
     </div>
+    <p class="field-help">{{ __('Outbound DNS compatibility preflight') }}. {{ __('Read-only diagnostic; not a connection or authentication test.') }}</p>
     @if (! $dnsCompatibility['applicable'])
         <p>{{ __('This Linux-focused file preflight does not apply to the current host. Follow the platform DNS resolver configuration documentation.') }}</p>
     @else
-        <p>{{ __('The Gateway HTTPS safety policy uses bounded React DNS and the PHP worker must be able to read its system resolver configuration. This check runs inside PHP with its effective filesystem restrictions; it does not send a DNS query or authenticate WordPress.') }}</p>
+        <details class="target-help-details" @if(!$dnsCompatibility['ready']) open @endif>
+            <summary>{{ __('Resolver file details') }}</summary>
+        <p>{{ __('The Gateway HTTPS safety policy uses bounded React DNS and the PHP worker must be able to read its system resolver configuration. This check runs inside PHP with its effective filesystem restrictions; it does not send a DNS query or authenticate a provider.') }}</p>
         <dl class="detail-list">
             <dt><code>/etc/resolv.conf</code></dt><dd>{{ $dnsCompatibility['resolv_conf_readable'] ? __('Readable by PHP') : __('Not readable by PHP') }}</dd>
             <dt><code>/etc/hosts</code></dt><dd>{{ $dnsCompatibility['hosts_readable'] ? __('Readable by PHP') : __('Not readable by PHP') }}</dd>
             <dt><code>open_basedir</code></dt><dd>{{ $dnsCompatibility['open_basedir_active'] ? __('Enabled for this PHP worker') : __('Not configured for this PHP worker') }}</dd>
         </dl>
+        </details>
         @if (! $dnsCompatibility['ready'])
             <p class="target-recovery-warning">{{ __('If an OpenLiteSpeed LSAPI VHost uses php_admin_value open_basedir, update the effective VHost allowlist through aaPanel to include only the necessary resolver files (and real symlink targets), not the entire filesystem. Retest after PHP worker reload. Do not turn off open_basedir or bypass TLS/SSRF checks.') }}</p>
         @else
-            <p class="field-help">{{ __('Readable system files are a prerequisite, not a guarantee of DNS, TLS, outbound network access or WordPress OAuth validity.') }}</p>
+            <p class="field-help">{{ __('Readable system files are a prerequisite, not a guarantee of DNS, TLS, outbound network access or provider authentication.') }}</p>
         @endif
     @endif
 </section>
 
-<section class="panel panel-wide operations-panel" aria-labelledby="operational-limits-title">
+<section class="content-stack operations-panel" aria-labelledby="operational-limits-title">
+    <form class="operations-form" data-operations-editor method="post" action="{{ route('admin.operations.update') }}">
+        @csrf
+        @method('PUT')
+        <input type="hidden" name="version" value="{{ $state['version'] }}">
+        <nav class="section-nav operations-sections" aria-label="{{ __('Operational settings sections') }}">
+            <p class="field-help">{{ __('Settings sections') }}</p>
+            @foreach ($categories as $category)
+                @php
+                    $anchor = 'settings-'.$category['groups'][0];
+                @endphp
+                <a href="#{{ $anchor }}" data-operations-link="{{ $anchor }}">
+                    <span>{{ $category['title'] }}</span>
+                    <span class="badge badge-neutral" data-operations-change-count hidden></span>
+                    @if(collect($category['groups'])->flatMap(fn ($id) => $groups[$id]['keys'])->contains(fn ($key) => $errors->has('values.'.$key)))
+                        <span class="badge badge-danger">{{ __('Review errors') }}</span>
+                    @endif
+                </a>
+            @endforeach
+        </nav>
+        <div class="content-stack operations-content">
+        <div class="panel panel-wide">
     <div class="section-heading operations-heading">
         <div>
             <h2 id="operational-limits-title">{{ __('Resource budgets and timeouts') }}</h2>
@@ -166,12 +192,12 @@
         </ul>
     </details>
 
-    <form class="operations-form" method="post" action="{{ route('admin.operations.update') }}">
-        @csrf
-        @method('PUT')
-        <input type="hidden" name="version" value="{{ $state['version'] }}">
-
-        @foreach ($groups as $group)
+        @foreach ($categories as $category)
+            <section class="operations-category" data-operations-category="{{ 'settings-'.$category['groups'][0] }}" aria-label="{{ $category['title'] }}">
+            @foreach ($category['groups'] as $groupId)
+                @php
+                    $group = $groups[$groupId];
+                @endphp
             <fieldset class="operations-group" tabindex="-1" id="settings-{{ $group['id'] }}">
                 <legend>{{ $group['title'] }}</legend>
                 <p class="field-help operations-group-intro reading-width">{{ $group['description'] }}</p>
@@ -217,6 +243,7 @@
                                     step="1"
                                     placeholder="{{ $defaults[$key] }}"
                                     value="{{ old('values.'.$key, $state['overrides'][$key] ?? '') }}"
+                                    data-setting-saved="{{ $state['overrides'][$key] ?? '' }}"
                                     aria-describedby="{{ $fieldId }}_info{{ $errors->has('values.'.$key) ? ' '.$fieldId.'_error' : '' }}"
                                     @error('values.'.$key) aria-invalid="true" @enderror
                                 >
@@ -242,13 +269,20 @@
                     @endforeach
                 </div>
             </fieldset>
+            @endforeach
+            </section>
         @endforeach
+        </div>
+        <div class="panel panel-wide">
         @error('values')<p class="form-error" role="alert">{{ $message }}</p>@enderror
         @error('version')<p class="form-error" role="alert">{{ $message }}</p>@enderror
 
         <fieldset class="operations-group operations-confirmation" tabindex="-1" id="settings-confirmation">
             <legend>{{ __('Confirm changes') }}</legend>
             <p class="field-help">{{ __('Editing these limits does not grant any new Target permission, unlock binary transfer, or replace an external server setting. Changes are version-checked and audited.') }}</p>
+            <p class="panel-note" data-operations-draft-summary role="status" hidden
+                data-no-changes="{{ __('No draft changes.') }}"
+                data-changes="{{ __(':count changed settings across all sections.') }}"></p>
             <div class="field">
                 <label for="current_password">{{ __('Current Owner password') }}</label>
                 <input id="current_password" type="password" name="current_password" data-admin-requires-intent required
@@ -263,6 +297,8 @@
                 <p class="field-help">{{ __('Blank numeric fields restore the configured defaults when saved.') }}</p>
             </div>
         </fieldset>
+        </div>
+        </div>
     </form>
 </section>
 
