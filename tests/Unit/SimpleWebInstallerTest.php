@@ -116,6 +116,26 @@ final class SimpleWebInstallerTest extends TestCase
     }
 
     #[Test]
+    public function it_preserves_literal_database_connection_identifiers(): void
+    {
+        $template = "DB_HOST=\nDB_DATABASE=\nDB_USERNAME=\n";
+        $input = $this->validInput(['db_host' => 'true', 'db_database' => 'NULL', 'db_username' => 'empty']);
+        self::assertSame([], SimpleWebInstaller::validateInput($input, 'gateway.example.com'));
+        $values = Dotenv::parse(SimpleWebInstaller::buildEnvironment($template, $input, 'base64:synthetic-only'));
+        $key = 'GATEWAY_INSTALLER_TEST_'.bin2hex(random_bytes(8));
+        $repository = Env::getRepository();
+        try {
+            foreach (['DB_HOST' => 'true', 'DB_DATABASE' => 'NULL', 'DB_USERNAME' => 'empty'] as $field => $expected) {
+                self::assertTrue($repository->set($key, $values[$field]));
+                self::assertSame($expected, Env::get($key));
+                self::assertTrue($repository->clear($key));
+            }
+        } finally {
+            $repository->clear($key);
+        }
+    }
+
+    #[Test]
     public function it_only_exposes_exact_application_authored_installation_failures(): void
     {
         $safe = 'Could not connect to MariaDB/MySQL with the supplied database details.';
