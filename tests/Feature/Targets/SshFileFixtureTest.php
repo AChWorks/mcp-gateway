@@ -61,6 +61,35 @@ final class SshFileFixtureTest extends TestCase
         });
     }
 
+    public function test_sftp_reads_exact_sparse_file_position_above_former_one_tib_ceiling(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('password');
+        $path = $this->home().'/sftp-sparse-'.bin2hex(random_bytes(6)).'.bin';
+        $offset = 1099511627777;
+        $commands = app(SshCommandRuntime::class);
+        $tools = app(SshFileMcpToolHandlers::class);
+        try {
+            // Write a few bytes into an actual sparse file: the logical
+            // offset is large but the allocated fixture is only one block.
+            $create = $commands->run($owner, $target, 'umask 077; printf XYZ | dd bs=1 seek='.$offset
+                .' of='.escapeshellarg($path).' conv=notrunc status=none');
+            self::assertSame(0, $create['exit_code'], json_encode($create));
+            $file = $tools->stat($owner, $target->target_id, $path);
+            self::assertTrue($file['ok'], json_encode($file));
+            self::assertSame($offset + 3, $file['result']['file']['size']);
+            $read = $tools->read($owner, $target->target_id, $path, $offset, 3,
+                $offset + 3, $file['result']['file']['mtime']);
+            self::assertTrue($read['ok'], json_encode($read));
+            self::assertSame('XYZ', base64_decode($read['result']['data'], true));
+            self::assertSame($offset, $read['result']['offset']);
+            self::assertTrue($read['result']['end_of_file']);
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -f -- '.escapeshellarg($path));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
     public function test_password_sftp_create_stat_list_ranged_binary_read_and_atomic_replace(): void
     {
         $owner = $this->owner();

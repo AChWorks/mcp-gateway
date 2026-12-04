@@ -125,6 +125,18 @@ final class OperationDiagnosticsTest extends TestCase
         self::assertStringContainsString('revocation', OperationDiagnostics::summary('revocation_pending'));
     }
 
+    public function test_byte_count_diagnostics_preserve_large_nonnegative_integer_evidence(): void
+    {
+        $safe = OperationDiagnostics::safeContext([
+            'limit_bytes' => 1099511627777, 'observed_bytes' => PHP_INT_MAX,
+        ]);
+        self::assertSame(1099511627777, $safe['limit_bytes']);
+        self::assertSame(PHP_INT_MAX, $safe['observed_bytes']);
+        $invalid = OperationDiagnostics::safeContext(['limit_bytes' => -1, 'observed_bytes' => '42']);
+        self::assertArrayNotHasKey('limit_bytes', $invalid);
+        self::assertArrayNotHasKey('observed_bytes', $invalid);
+    }
+
     public function test_relay_guidance_describes_native_ssh_without_obsolete_host_attestation(): void
     {
         $unavailable = OperationDiagnostics::nextStep('relay_unavailable');

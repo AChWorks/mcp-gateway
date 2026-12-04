@@ -35,8 +35,6 @@ final readonly class SshJobCoordinator
 {
     private const MAX_SCRIPT_BYTES = 524288;
 
-    private const MAX_OUTPUT_BYTES = 1048576;
-
     private const MAX_INLINE_SCRIPT_BYTES = 16384;
 
     private const MIN_RUNTIME_SECONDS = 16;
@@ -125,6 +123,9 @@ final readonly class SshJobCoordinator
                 || $runtimeSeconds > $policy['max_runtime_seconds']) {
                 throw new SshTargetConnectionException('invalid_input');
             }
+            // Validate only new admission. Existing Jobs and exact request
+            // recovery remain readable even if a later deployment is misconfigured.
+            $captureLimit = $this->configuredCaptureLimit();
             // A crash before the durable launch_unknown fence can never have
             // dispatched work. Recover only this pre-side-effect state. The
             // in-flight probe is fenced by a conditional transition below.
@@ -149,6 +150,7 @@ final readonly class SshJobCoordinator
                 'status' => 'preparing',
                 'launch_admitted' => false,
                 'runtime_seconds' => $runtimeSeconds,
+                'capture_limit_bytes' => $captureLimit,
                 // Freeze the Owner policy for this individual Job. A later
                 // settings update may affect new Jobs, but cannot shorten
                 // an already-started Job's predispatch/reconciliation period.
@@ -213,7 +215,7 @@ final readonly class SshJobCoordinator
         $wrapper = implode("\n", [
             '#!/bin/sh',
             'umask 077',
-            'limit='.self::MAX_OUTPUT_BYTES,
+            'limit='.(int) $row->capture_limit_bytes,
             'stdout_pipe='.escapeshellarg($directory.'/stdout.pipe'),
             'stderr_pipe='.escapeshellarg($directory.'/stderr.pipe'),
             'stdout_file='.escapeshellarg($directory.'/stdout'),
@@ -553,7 +555,7 @@ final readonly class SshJobCoordinator
 
         $rows = DB::table('ssh_command_jobs')
             ->select(['id', 'status', 'created_at', 'updated_at', 'expires_at',
-                'runtime_seconds', 'exit_code', 'terminal_reason', 'launch_admitted'])
+                'runtime_seconds', 'capture_limit_bytes', 'exit_code', 'terminal_reason', 'launch_admitted'])
             ->where('user_id', $user->getKey())
             ->where('target_record_id', $target->getKey())
             ->where('client_identity_hash', $clientHash)
@@ -574,6 +576,7 @@ final readonly class SshJobCoordinator
             'updated_at' => $row->updated_at,
             'expires_at' => $row->expires_at,
             'max_runtime_seconds' => $row->runtime_seconds,
+            'capture_limit_bytes_per_stream' => (int) $row->capture_limit_bytes,
             'exit_code' => $row->exit_code,
             'terminal_reason' => $row->terminal_reason,
             'complete' => in_array($row->status, ['completed', 'failed', 'canceled'], true),
@@ -611,14 +614,16 @@ final readonly class SshJobCoordinator
         if ($row->status === 'retired') {
             throw new SshTargetConnectionException('job_unavailable');
         }
+        $captureLimit = (int) $row->capture_limit_bytes;
         if (! in_array($stream, ['stdout', 'stderr'], true)
-            || $offset < 0 || $offset > self::MAX_OUTPUT_BYTES || $length < 1
+            || $offset < 0 || $offset > $captureLimit || $length < 1
             || $length > $this->settings->sshJobOutputWindowBytes()) {
             throw new SshTargetConnectionException('invalid_input');
         }
         if ($row->launch_admitted !== null && ! (bool) $row->launch_admitted) {
             return [
                 'job_id' => $jobId, 'stream' => $stream, 'available' => false,
+                'capture_limit_bytes_per_stream' => $captureLimit,
                 'offset' => $offset, 'encoding' => 'base64', 'data' => '',
                 'complete' => $this->terminal($row), 'status' => $row->status,
                 'launch_admitted' => false,
@@ -639,6 +644,7 @@ final readonly class SshJobCoordinator
             // an EOF/complete guarantee from absence of the spool.
             return [
                 'job_id' => $jobId, 'stream' => $stream, 'available' => false,
+                'capture_limit_bytes_per_stream' => $captureLimit,
                 'offset' => $offset, 'encoding' => 'base64', 'data' => '',
                 'complete' => false, 'status' => $row->status,
             ];
@@ -648,11 +654,11 @@ final readonly class SshJobCoordinator
         // A short SFTP spool at EOF does NOT prove both FIFO readers finished.
         // The wrapper writes exit-code only after waiting for both readers,
         // and converts any reader failure to 125. A legitimate overflow
-        // always fills the 1 MiB spool: do not make a needless, rate-limited
+        // always fills this Job's captured spool: do not make a needless, rate-limited
         // second SFTP call for ordinary small outputs.
         $overflowConfirmed = false;
         if (($file['end_of_file'] ?? false) === true
-            && (int) $file['size'] >= self::MAX_OUTPUT_BYTES
+            && (int) $file['size'] >= $captureLimit
             && in_array($row->status, ['completed', 'failed', 'canceled'], true)) {
             try {
                 // Keep the marker probe bound to the original Job Target.
@@ -671,6 +677,7 @@ final readonly class SshJobCoordinator
 
         return [
             'job_id' => $jobId, 'stream' => $stream, 'available' => true,
+            'capture_limit_bytes_per_stream' => $captureLimit,
             'offset' => $file['offset'], 'size' => $file['size'],
             'length' => $file['length'], 'encoding' => $file['encoding'],
             'data' => $file['data'], 'end_of_file' => $file['end_of_file'],
@@ -696,7 +703,7 @@ final readonly class SshJobCoordinator
         if ($overflowConfirmed) {
             return true;
         }
-        if ($fileSize >= self::MAX_OUTPUT_BYTES
+        if ($fileSize >= (int) $row->capture_limit_bytes
             || ! in_array($row->status, ['completed', 'failed'], true)
             || $row->terminal_reason !== 'script_exit'
             || $row->exit_code === null
@@ -1678,6 +1685,7 @@ final readonly class SshJobCoordinator
             'exit_code' => $row->exit_code,
             'terminal_reason' => $row->terminal_reason,
             'max_runtime_seconds' => $row->runtime_seconds,
+            'capture_limit_bytes_per_stream' => (int) $row->capture_limit_bytes,
             'expires_at' => $row->expires_at,
             'complete' => in_array($row->status, ['completed', 'failed', 'canceled'], true),
             'retry_safe' => false,
@@ -1688,6 +1696,24 @@ final readonly class SshJobCoordinator
             ...$evidence,
             ...$remoteReason === null ? [] : ['remote_error_code' => $remoteReason],
         ];
+    }
+
+    private function configuredCaptureLimit(): int
+    {
+        $configured = config('ssh.job_output_capture_bytes');
+        $bytes = is_int($configured) || is_string($configured)
+            ? filter_var($configured, FILTER_VALIDATE_INT, [
+                'options' => ['min_range' => 1, 'max_range' => SshFileRuntime::MAX_EXACT_OFFSET],
+            ]) : false;
+        if ($bytes === false) {
+            throw new SshTargetConnectionException('job_unavailable', [
+                'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                'request_not_sent' => true,
+                'gateway_error_message' => 'SSH_JOB_OUTPUT_CAPTURE_BYTES must be a positive exact byte count within the supported SFTP offset representation.',
+            ]);
+        }
+
+        return $bytes;
     }
 
     private function directory(string $id): string

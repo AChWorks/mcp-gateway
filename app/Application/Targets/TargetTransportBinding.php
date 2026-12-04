@@ -90,20 +90,57 @@ final readonly class TargetTransportBinding
      */
     public function changeBoundTargetAvailability(Target $locked, bool $enabled): void
     {
-        $epoch = (int) $locked->transport_revision;
-        $reverse = $locked->usesReverseRoute();
-        if ($enabled && $epoch >= 4294967295) {
-            throw new TargetConnectorFailure(
-                __('Cannot enable this route while an assigned Target binding revision is exhausted.'),
-                $reverse ? 'enabled' : 'relay',
-            );
-        }
+        $this->applyAvailabilityPage([$locked], $enabled);
+        // Preserve the single-Target caller's existing refreshed-model contract.
+        $locked->refresh();
+    }
 
-        $this->applyBinding(
-            $locked, $locked->getAttribute('relay_record_id'), $locked->reverse_listener_port,
-            $locked->reverse_tunnel_identity, min(4294967295, $epoch + 1),
-            'target-'.($reverse ? 'reverse' : 'relay').($enabled ? '-enabled' : '-disabled'),
-        );
+    /**
+     * Keep the existing complete, ordered lock set under the provider's
+     * transaction, but project metadata and write bounded pages. An availability
+     * edge does not change route selection or invalidate configured OAuth routes.
+     *
+     * @param  EloquentBuilder<Target>  $query
+     */
+    public function changeBoundTargetsAvailability(EloquentBuilder $query, bool $enabled): void
+    {
+        $targets = $query->orderBy('id')->lockForUpdate()->get([
+            'id', 'target_id', 'connector_type', 'transport_revision', 'reverse_listener_port',
+        ]);
+        // At 14 Activity fields, 64 rows stay below the portable 999 SQL
+        // parameter budget. This is a write page, not a fleet size ceiling.
+        foreach ($targets->chunk(64) as $page) {
+            $this->applyAvailabilityPage($page->values()->all(), $enabled);
+        }
+    }
+
+    /** @param list<Target> $targets */
+    private function applyAvailabilityPage(array $targets, bool $enabled): void
+    {
+        $ids = [];
+        $events = [];
+        foreach ($targets as $target) {
+            $reverse = $target->usesReverseRoute();
+            if ($enabled && (int) $target->transport_revision >= 4294967295) {
+                throw new TargetConnectorFailure(
+                    __('Cannot enable this route while an assigned Target binding revision is exhausted.'),
+                    $reverse ? 'enabled' : 'relay',
+                );
+            }
+            $ids[] = $target->getKey();
+            $events[] = [CorrelationId::current(),
+                'target-'.($reverse ? 'reverse' : 'relay').($enabled ? '-enabled' : '-disabled'),
+                'success', $target, null];
+        }
+        if ($ids === []) {
+            return;
+        }
+        DB::table('targets')->whereIn('id', $ids)->update([
+            'transport_revision' => DB::raw('CASE WHEN transport_revision < 4294967295 THEN transport_revision + 1 ELSE transport_revision END'),
+            'last_tested_at' => null,
+            'updated_at' => now(),
+        ]);
+        $this->activity->recordRequiredBatch($events);
     }
 
     /**
@@ -141,9 +178,7 @@ final readonly class TargetTransportBinding
     /** Global Disable commits before external publication. */
     public function disableManagedReverse(): void
     {
-        foreach ($this->managedTargets()->orderBy('id')->lockForUpdate()->get() as $target) {
-            $this->changeBoundTargetAvailability($target, false);
-        }
+        $this->changeBoundTargetsAvailability($this->managedTargets(), false);
     }
 
     /**
@@ -155,9 +190,7 @@ final readonly class TargetTransportBinding
      */
     public function activateManagedReverse(bool $global, array $claimedIds): void
     {
-        foreach ($this->managedTargets($claimedIds, $global)->orderBy('id')->lockForUpdate()->get() as $target) {
-            $this->changeBoundTargetAvailability($target, true);
-        }
+        $this->changeBoundTargetsAvailability($this->managedTargets($claimedIds, $global), true);
     }
 
     /** Caller owns the Target lock and has validated/allocated the listener. */

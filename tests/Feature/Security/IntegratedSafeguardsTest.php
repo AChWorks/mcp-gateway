@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Security;
 
+use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\TargetMcpToolHandlers;
 use App\Application\Mcp\WordpressTargetMcpToolHandlers;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
@@ -138,6 +139,54 @@ final class IntegratedSafeguardsTest extends TestCase
         self::assertStringNotContainsString('payload', $encoded);
         self::assertStringNotContainsString('authorization', strtolower($encoded));
         self::assertStringNotContainsString('client_id_hash', $encoded);
+    }
+
+    public function test_retained_activity_is_traversable_beyond_prune_target_and_diagnostics_page_fifty(): void
+    {
+        $owner = $this->owner('retained-owner@example.test');
+        config(['activity.max_rows' => 3]);
+        $target = Target::query()->create([
+            'target_id' => 'retained-fixture', 'display_name' => 'Retained fixture',
+            'connector_type' => 'wp_ai_bridge',
+        ]);
+        $events = [];
+        for ($index = 0; $index < 511; $index++) {
+            $events[] = [
+                'id' => (string) Str::ulid(), 'correlation_id' => (string) Str::uuid(),
+                'actor_type' => 'system', 'target_id' => $target->target_id,
+                'target_record_id' => $target->id, 'operation' => 'fixture-operation',
+                'outcome' => 'failure', 'created_at' => now()->subSeconds($index),
+            ];
+        }
+        foreach (array_chunk($events, 50) as $chunk) {
+            DB::table('activity_events')->insert($chunk);
+        }
+        $feed = app(ActivityFeed::class);
+        $seen = [];
+        for ($page = 1; $page <= 6; $page++) {
+            $result = $feed->page($owner, $page, 100, $target->target_id);
+            self::assertSame($page, $result['page']);
+            self::assertSame($page < 6, $result['has_more']);
+            array_push($seen, ...array_column($result['items'], 'id'));
+        }
+        self::assertSame(array_column($events, 'id'), $seen);
+        self::assertSame(['items' => [], 'page' => PHP_INT_MAX, 'per_page' => 100, 'has_more' => false],
+            $feed->page($owner, PHP_INT_MAX, 100, $target->target_id));
+        $diagnostics = app(OperationDiagnosticsMcpToolHandlers::class);
+        $page51 = $diagnostics->read($owner, target_id: $target->target_id, page: 51);
+        self::assertTrue($page51['ok']);
+        self::assertSame(51, $page51['page']);
+        self::assertTrue($page51['has_more']);
+        self::assertSame(array_column(array_slice($events, 500, 10), 'correlation_id'),
+            array_column($page51['events'], 'diagnostic_reference'));
+        $page52 = $diagnostics->read($owner, target_id: $target->target_id, page: 52);
+        self::assertTrue($page52['ok']);
+        self::assertFalse($page52['has_more']);
+        self::assertSame([$events[510]['correlation_id']], array_column($page52['events'], 'diagnostic_reference'));
+        self::assertSame('diagnostic_unavailable', $diagnostics->read($owner, target_id: $target->target_id, page: 53)['error']['code']);
+        $this->actingAs($owner)->get('/admin/activity?target_id='.$target->target_id.'&page=21')
+            ->assertOk()->assertSee($events[510]['correlation_id']);
+        self::assertSame(511, DB::table('activity_events')->count());
     }
 
     public function test_default_application_logging_is_bounded_daily_rotation(): void

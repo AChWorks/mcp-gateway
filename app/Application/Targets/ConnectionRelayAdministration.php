@@ -37,10 +37,7 @@ final readonly class ConnectionRelayAdministration
                 'updated_at' => now(),
             ]);
 
-            $targets = Target::query()->where('relay_record_id', $locked->getKey())->orderBy('id')->lockForUpdate()->get();
-            foreach ($targets as $target) {
-                $this->bindings->changeBoundTargetAvailability($target, $enabled);
-            }
+            $this->bindings->changeBoundTargetsAvailability(Target::query()->where('relay_record_id', $locked->getKey()), $enabled);
             $this->activity->recordRequired(CorrelationId::current(), $enabled ? 'connection-relay-enable' : 'connection-relay-disable', 'success');
 
             return true;

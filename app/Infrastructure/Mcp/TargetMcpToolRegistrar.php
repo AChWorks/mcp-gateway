@@ -90,7 +90,7 @@ final readonly class TargetMcpToolRegistrar
                     'properties' => [
                         'diagnostic_reference' => ['type' => 'string', 'format' => 'uuid'],
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 50, 'default' => 1],
+                        'page' => ['type' => 'integer', 'minimum' => 1, 'default' => 1],
                     ],
                     'required' => [],
                     'additionalProperties' => false,

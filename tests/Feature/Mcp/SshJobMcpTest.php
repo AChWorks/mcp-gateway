@@ -5,6 +5,7 @@ namespace Tests\Feature\Mcp;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\SshJobMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
+use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshJobCoordinator;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
@@ -15,11 +16,13 @@ use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Infrastructure\Mcp\GatewayMcpEndpoint;
 use App\Models\User;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use phpseclib4\Exception\FileSystemException;
 use Tests\TestCase;
@@ -88,6 +91,38 @@ final class SshJobMcpTest extends TestCase
         $status = $tool->status($user, $target->target_id, $client, $id);
         self::assertSame('failed', $status['result']['status']);
         self::assertFalse($status['result']['retry_safe']);
+    }
+
+    public function test_job_capture_budget_is_frozen_at_admission_and_recovery_ignores_later_config(): void
+    {
+        $owner = $this->user('owner');
+        $target = $this->target();
+        $client = hash('sha256', 'capture-policy');
+        $request = (string) Str::uuid();
+        $tool = app(SshJobMcpToolHandlers::class);
+        config(['ssh.job_output_capture_bytes' => '4194304']);
+        $first = $tool->start($owner, $target->target_id, $client, $request, 'echo fixture');
+        self::assertSame('egress_denied', $first['error']['code']);
+        $id = $first['result']['job_id'];
+        self::assertSame(4194304, $first['result']['capture_limit_bytes_per_stream']);
+        self::assertSame(4194304, (int) DB::table('ssh_command_jobs')->where('id', $id)->value('capture_limit_bytes'));
+        config(['ssh.job_output_capture_bytes' => '2097152']);
+        $second = $tool->start($owner, $target->target_id, $client, (string) Str::uuid(), 'echo fixture');
+        self::assertSame(2097152, $second['result']['capture_limit_bytes_per_stream']);
+        config(['ssh.job_output_capture_bytes' => 'not-a-byte-count']);
+        $recovered = $tool->start($owner, $target->target_id, $client, $request, 'echo fixture');
+        self::assertSame($id, $recovered['result']['job_id']);
+        self::assertSame(4194304, $recovered['result']['capture_limit_bytes_per_stream']);
+        self::assertSame(4194304, $tool->status($owner, $target->target_id, $client, $id)['result']['capture_limit_bytes_per_stream']);
+        self::assertSame('job_unavailable', $tool->start($owner, $target->target_id, $client, (string) Str::uuid(), 'echo fixture')['error']['code']);
+        self::assertSame(2, DB::table('ssh_command_jobs')->count());
+        $list = $tool->list($owner, $target->target_id, $client);
+        self::assertSame([2097152, 4194304], array_column($list['result']['jobs'], 'capture_limit_bytes_per_stream'));
+        $output = $tool->output($owner, $target->target_id, $client, $id, offset: 3145728);
+        self::assertTrue($output['ok']);
+        self::assertFalse($output['result']['available']);
+        self::assertSame(4194304, $output['result']['capture_limit_bytes_per_stream']);
+        self::assertSame('invalid_input', $tool->output($owner, $target->target_id, $client, $id, offset: 4194305)['error']['code']);
     }
 
     public function test_scoped_read_only_job_listing_filters_paginates_and_rejects_tampered_cursors(): void
@@ -420,11 +455,16 @@ final class SshJobMcpTest extends TestCase
             'short partial file with confirmed overflow' => ['failed', 'systemd_timeout', null, $belowCap, true, true, true],
         ];
 
+        $custom = (object) ['status' => 'completed', 'terminal_reason' => 'script_exit', 'exit_code' => 0, 'capture_limit_bytes' => 4194304];
+        self::assertFalse($method->invoke($jobs, $custom, 3145728, true, false));
+        self::assertNull($method->invoke($jobs, $custom, 4194304, true, false));
+        self::assertTrue($method->invoke($jobs, $custom, 4194304, true, true));
         foreach ($cases as $label => [$status, $reason, $code, $size, $eof, $overflow, $expected]) {
             $record = (object) [
                 'status' => $status,
                 'terminal_reason' => $reason,
                 'exit_code' => $code,
+                'capture_limit_bytes' => $atCap,
             ];
             self::assertSame($expected,
                 $method->invoke($jobs, $record, $size, $eof, $overflow), $label);
@@ -689,6 +729,31 @@ final class SshJobMcpTest extends TestCase
         self::assertSame(0, DB::table('ssh_command_jobs')->count());
     }
 
+    public function test_capture_budget_upgrade_preserves_legacy_job_policy_and_identity(): void
+    {
+        $owner = $this->user('owner');
+        $target = $this->target();
+        $client = hash('sha256', 'capture-upgrade');
+        $request = (string) Str::uuid();
+        $tool = app(SshJobMcpToolHandlers::class);
+        $id = $tool->start($owner, $target->target_id, $client, $request, 'echo fixture')['result']['job_id'];
+        // Simulate the populated exact previous schema, not an empty install.
+        Schema::table('ssh_command_jobs', static function (Blueprint $table): void {
+            $table->dropColumn('capture_limit_bytes');
+        });
+        $before = (array) DB::table('ssh_command_jobs')->where('id', $id)->sole();
+        config(['ssh.job_output_capture_bytes' => 4194304]);
+        $migration = require database_path('migrations/0001_01_01_000019_record_ssh_job_capture_budget.php');
+        $migration->up();
+        $after = (array) DB::table('ssh_command_jobs')->where('id', $id)->sole();
+        self::assertSame(1048576, (int) $after['capture_limit_bytes']);
+        unset($after['capture_limit_bytes']);
+        self::assertSame($before, $after);
+        $recovered = $tool->start($owner, $target->target_id, $client, $request, 'echo fixture');
+        self::assertSame($id, $recovered['result']['job_id']);
+        self::assertSame(1048576, $recovered['result']['capture_limit_bytes_per_stream']);
+    }
+
     public function test_v3_schema_rollback_refuses_to_discard_even_terminal_no_replay_handles(): void
     {
         $owner = $this->user('owner');
@@ -772,6 +837,10 @@ final class SshJobMcpTest extends TestCase
         self::assertTrue($byName['ssh-job-status']['annotations']['readOnlyHint']);
         self::assertTrue($byName['ssh-job-cancel']['annotations']['destructiveHint']);
         self::assertStringContainsString('per call', $byName['ssh-job-output']['description']);
+        self::assertArrayNotHasKey('maximum', $byName['operation-diagnostics-read']['inputSchema']['properties']['page']);
+        foreach (['ssh-job-output', 'ssh-file-read', 'ssh-logs-query'] as $name) {
+            self::assertSame(SshFileRuntime::MAX_EXACT_OFFSET, $byName[$name]['inputSchema']['properties']['offset']['maximum']);
+        }
         self::assertStringContainsString('NOT an append/chunk upload', $byName['ssh-file-write']['description']);
         self::assertStringContainsString('separate from file-transfer/Job limits', $byName['ssh-command-run']['description']);
 

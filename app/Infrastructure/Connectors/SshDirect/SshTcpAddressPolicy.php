@@ -7,7 +7,7 @@ use App\Infrastructure\Http\PublicIpAddressPolicy;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 
 /**
- * Resolve an operator-registered SSH endpoint to bounded public numeric peers.
+ * Resolve an operator-registered SSH endpoint to policy-approved public numeric peers.
  *
  * This is only a TCP dialing precondition, NOT evidence of an authenticated or
  * pinned-host-key-verified SSH server. A later SSH adapter must connect to one
@@ -19,8 +19,6 @@ use App\Infrastructure\Http\UnsafeOutboundTarget;
  */
 final class SshTcpAddressPolicy implements SshDialAddressPolicy
 {
-    private const MAX_DNS_ADDRESSES = 16;
-
     private readonly SshDeadlineDnsResolver $boundedDns;
 
     public function __construct(
@@ -45,10 +43,10 @@ final class SshTcpAddressPolicy implements SshDialAddressPolicy
         if ($answers === []) {
             throw new UnsafeOutboundTarget('SSH destination has no DNS address.', 'dns_no_address');
         }
-        if (count($answers) > self::MAX_DNS_ADDRESSES) {
-            throw new UnsafeOutboundTarget('SSH destination exceeds the approved DNS address count.', 'dns_too_many_addresses');
-        }
-
+        // The native resolver already receives a finite DNS answer set;
+        // validate every answer, deduplicate, and keep its original order.
+        // Dialers attempt ONE approved numeric peer, not every DNS record.
+        // An arbitrary record-count ceiling adds no dial/credential protection.
         $approved = [];
         foreach ($answers as $address) {
             $packed = @inet_pton($address);

@@ -107,7 +107,7 @@ Values below are the defaults in the sample template, **not necessarily** the pr
 | Key | Sample default | Effect / operator note |
 | --- | --- | --- |
 | `ACTIVITY_RETENTION_DAYS` | `30` days | Age-based activity-metadata retention; effective minimum 1 day |
-| `ACTIVITY_MAX_ROWS` | `5000` rows | Target maximum after scheduled pruning; transient overage is possible |
+| `ACTIVITY_MAX_ROWS` | `5000` rows | Target maximum after scheduled pruning; transient overage is possible. All still-retained authorized rows are pageable; this is not a read ceiling. |
 | `ACTIVITY_PAGE_SIZE_MAX` | `100` rows | Maximum items per Activity page; clamped to 1–100 |
 | `ACTIVITY_DIAGNOSTIC_CODE_MAX_BYTES` | `4096` bytes | Owner-configurable budget for retained original structured error codes; explicit truncation, minimum 128 bytes |
 | `ACTIVITY_DIAGNOSTIC_MESSAGE_MAX_BYTES` | `65536` bytes | Owner-configurable budget for actual observed error messages; credential values selectively redacted, truncation marked, minimum 1024 bytes |
@@ -190,13 +190,14 @@ Timing diagnostics are limited to fixed numeric phase durations and observed req
 
 Remote timeout/response settings are **budgets**, not guarantees of response speed or permission to bypass DNS pinning, SSRF checks, TLS verification, host-key verification or OAuth permissions.
 
-### Direct SSH whole-file and verification bounds
+### Direct SSH whole-file, Job capture and verification bounds
 
 | Key | Example / fresh-install behavior | Effect / operator note |
 | --- | --- | --- |
 | `SSH_FILE_TRANSFER_ENABLED` | `true` for **new installer/template**; `false` when absent | Authenticated SSH Direct whole-file browser/HTTPS exchange only. Existing private `.env` is preserved during updates. It enables the same SFTP backend that optional ChatGPT `target-file-input` SSH mode uses, but does not prove the ChatGPT host delivers a file. Real host, client, Target and resource admission remain required. |
 | `SSH_FILE_TRANSFER_MAX_BYTES` | `8388608` bytes (8 MiB) | Default per-object whole-file size budget; independent of separately Owner-configured SFTP per-call windows (16 KiB defaults) and PHP/proxy caps |
 | `SSH_FILE_TRANSFER_MAX_SECONDS` | `30` seconds | Synchronous whole-file deadline, clamped to 1–3600 s; independent of SSH Job lifetime, supported HTTP/PHP/proxy/client windows and the short signed-source fetch |
+| `SSH_JOB_OUTPUT_CAPTURE_BYTES` | `1048576` bytes (1 MiB) per stream | Operator-managed positive byte budget for each newly admitted Job stdout/stderr. Persisted per Job, independent of output read windows, script input and regular files. Choose against remote filesystem capacity, concurrent Jobs and retention; maximum exact SFTP position is 2^53−1, not a promise of physical capacity. Invalid new-admission configuration is diagnosed without blocking existing Job recovery. |
 | `SSH_VERIFY_MAX_ATTEMPTS_PER_MINUTE` | `6` attempts/minute | SSH credential verification admission by Target; not a transfer throughput rate |
 | `SSH_VERIFY_DECAY_SECONDS` | `60` seconds | SSH credential verification admission decay period |
 | `SSH_VERIFY_LEASE_SECONDS` | `30` seconds | SSH verification admission lease |
@@ -336,7 +337,7 @@ database-backed Owner control, **not** an invented `.env` key. In particular,
 | `ssh_command_stdout_kib` | 16 KiB | 16–512 KiB | Captured command stdout before discarding further output |
 | `ssh_command_stderr_kib` | 8 KiB | 8–512 KiB | Captured command stderr before discarding further output |
 | `ssh_job_max_script_kib` | 16 KiB | 16–512 KiB | Entire staged Job script bytes; internal verified SFTP chunks stay bounded |
-| `ssh_job_output_window_kib` | 16 KiB | 16–512 KiB | Per-call Job spool read; 1 MiB retained stream quota unchanged |
+| `ssh_job_output_window_kib` | 16 KiB | 16–512 KiB | Per-call Job spool read; total per-stream capture is independently set by the Job admission snapshot of `SSH_JOB_OUTPUT_CAPTURE_BYTES` |
 | `ssh_file_read_window_kib` | 16 KiB | 16–512 KiB | Per-call ordinary SFTP read |
 | `ssh_file_write_window_kib` | 16 KiB | 16–512 KiB | Per-call ordinary SFTP decoded write (Base64 expands over the wire) |
 | `ssh_file_list_name_kib` | 16 KiB | 16–512 KiB | Maximum aggregate UTF-8 names per SFTP directory page; each page retains at most 100 entries and has a signed continuation cursor |

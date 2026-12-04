@@ -268,7 +268,7 @@ final class OperationDiagnostics
         }
         foreach (['limit_bytes', 'observed_bytes'] as $key) {
             $value = $details[$key] ?? null;
-            if (is_int($value) && $value >= 0 && $value <= 1099511627776) {
+            if (is_int($value) && $value >= 0) {
                 $safe[$key] = $value;
             }
         }

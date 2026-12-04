@@ -266,6 +266,7 @@ final class SshJobFixtureTest extends TestCase
 
         $settings = app(OperationalSettings::class);
         $settings->save($owner, ['ssh_job_output_window_kib' => 512], $settings->state()['version']);
+        config(['ssh.job_output_capture_bytes' => 1572864]);
 
         // The former systemd-wide LimitFSIZE=1MiB terminated innocent package
         // extraction/writes. The temporary file is deliberately >1MiB, and
@@ -276,8 +277,8 @@ fixture="$(mktemp /tmp/ssh-job-large-write-XXXXXXXX)"
 trap 'rm -f -- "$fixture"' EXIT
 head -c 3145728 /dev/zero > "$fixture"
 test "$(wc -c < "$fixture")" -eq 3145728
-head -c 1114112 /dev/zero
-head -c 1114112 /dev/zero >&2
+head -c 1638400 /dev/zero
+head -c 1310720 /dev/zero >&2
 SH;
 
         $jobs = app(SshJobMcpToolHandlers::class);
@@ -286,6 +287,10 @@ SH;
         );
         self::assertTrue($start['ok'], json_encode($start));
         $id = $start['result']['job_id'];
+        self::assertSame(1572864, $start['result']['capture_limit_bytes_per_stream']);
+        // Subsequent config changes must not shorten the original capture
+        // address space or reinterpret its full/overflow markers.
+        config(['ssh.job_output_capture_bytes' => 1048576]);
 
         $status = null;
         for ($i = 0; $i < 40; $i++) {
@@ -299,26 +304,29 @@ SH;
         self::assertSame('completed', $status['result']['status'] ?? null, json_encode($status));
         self::assertSame(0, $status['result']['exit_code'] ?? null, json_encode($status));
 
-        foreach (['stdout', 'stderr'] as $stream) {
+        foreach (['stdout' => 1572864, 'stderr' => 1310720] as $stream => $retained) {
             $digest = hash_init('sha256');
-            foreach ([0, 524288] as $offset) {
+            for ($offset = 0; $offset < $retained; $offset += 524288) {
                 $output = $jobs->output($owner, $target->target_id, $client, $id, $stream, $offset, 524288);
                 self::assertTrue($output['ok'], $output['error']['code'] ?? '');
-                self::assertSame(1048576, $output['result']['size']);
-                self::assertSame(524288, $output['result']['length']);
+                self::assertSame($retained, $output['result']['size']);
+                self::assertSame(1572864, $output['result']['capture_limit_bytes_per_stream']);
+                $length = min(524288, $retained - $offset);
+                self::assertSame($length, $output['result']['length']);
                 $bytes = base64_decode($output['result']['data'], true);
-                self::assertSame(str_repeat("\0", 524288), $bytes);
+                self::assertSame(str_repeat("\0", $length), $bytes);
                 hash_update($digest, $bytes);
-                self::assertSame($offset === 524288, $output['result']['end_of_file']);
-                self::assertSame($offset === 524288 ? true : null, $output['result']['truncated']);
+                $eof = $offset + $length === $retained;
+                self::assertSame($eof, $output['result']['end_of_file']);
+                self::assertSame($eof ? $stream === 'stdout' : null, $output['result']['truncated']);
             }
-            self::assertSame(hash('sha256', str_repeat("\0", 1048576)), hash_final($digest));
-            $tail = $jobs->output($owner, $target->target_id, $client, $id, $stream, 1048570, 16);
+            self::assertSame(hash('sha256', str_repeat("\0", $retained)), hash_final($digest));
+            $tail = $jobs->output($owner, $target->target_id, $client, $id, $stream, $retained - 6, 16);
             self::assertTrue($tail['ok'], $tail['error']['code'] ?? '');
             self::assertSame(6, $tail['result']['length']);
             self::assertSame(str_repeat("\0", 6), base64_decode($tail['result']['data'], true));
             self::assertTrue($tail['result']['end_of_file']);
-            self::assertTrue($tail['result']['truncated']);
+            self::assertSame($stream === 'stdout', $tail['result']['truncated']);
         }
 
         $directory = '/var/tmp/.mcp-gateway-job-'.$id;
