@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright');
+const { captureAdmin } = require('./admin-render-evidence.cjs');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
 
@@ -16,6 +17,7 @@ async function layout(page, label) {
             await page.emulateMedia({colorScheme});
             const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
             assert.ok(overflow <= 2, JSON.stringify({label, width, colorScheme, overflow}));
+            await captureAdmin(page, 'rest-' + label, (width === 1440 && colorScheme === 'light') || (width === 390 && colorScheme === 'dark'));
         }
     }
 }
@@ -205,7 +207,9 @@ async function serviceWorkflow(page, variant) {
             assert.equal(await health.count(), 1);
             await health.getByRole('link', {name: 'Details'}).click();
             await page.getByRole('heading', {name: 'GET /health', exact: true}).waitFor();
+            await captureAdmin(page, 'rest-' + variant + '-discovery-detail');
             await page.goto(target + '/edit?section=api-connection');
+            await captureAdmin(page, 'rest-' + variant + '-api-edit');
             await page.locator('#rest-edit-rest_auth_mode').selectOption('user_oauth');
             if (variant === 'js') assert.equal(await page.locator('#rest-edit-rest_auth_secret').isEnabled(), false);
             await confirm(page, '#rest-edit-current_password');
@@ -227,6 +231,7 @@ async function serviceWorkflow(page, variant) {
             await page.getByRole('button', {name: 'Link account', exact: true}).click();
             await page.waitForURL(url => url.pathname === new URL(target + '/oauth-account').pathname);
             await page.getByText('Account authorization did not complete. Check your current connection status.').first().waitFor();
+            await captureAdmin(page, 'rest-' + variant + '-account-denial');
             deny = false;
             await page.getByRole('button', {name: 'Link account', exact: true}).click();
             await page.waitForURL(url => url.pathname === new URL(target + '/oauth-account').pathname);
@@ -239,6 +244,7 @@ async function serviceWorkflow(page, variant) {
             await page.getByLabel('Disconnect my personal account').check();
             await page.getByRole('button', {name: 'Disconnect', exact: true}).click();
             await page.getByText('Not linked', {exact: true}).first().waitFor();
+            await captureAdmin(page, 'rest-' + variant + '-account-disconnected');
             await serviceWorkflow(page, variant);
             assert.deepEqual(errors, []);
             await context.close();

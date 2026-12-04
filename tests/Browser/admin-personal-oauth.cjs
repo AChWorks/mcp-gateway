@@ -2,6 +2,7 @@
 // Real Chromium against the existing disposable loopback Laravel fixture.
 const assert = require('node:assert/strict');
 const {chromium}=require('playwright');
+const { captureAdmin } = require('./admin-render-evidence.cjs');
 const base=process.env.GATEWAY_BROWSER_BASE_URL;
 if(!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base||'')) throw Error('Local fixture only');
 const pass=x=>console.log('PASS: '+x);
@@ -34,6 +35,7 @@ const pass=x=>console.log('PASS: '+x);
       await pp.getByRole('link',{name:'Discover provider',exact:true}).click();
       await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
       await pp.getByRole('heading',{name:'Select authorization server'}).waitFor();
+      await captureAdmin(pp, 'mcp-' + variant + '-provider-selection');
       await pp.locator('#oauth-issuer').selectOption('https://provider.browser.test/personal');
       await pp.getByRole('button',{name:'Review provider',exact:true}).click();
       await pp.getByRole('heading',{name:'Review discovered provider'}).waitFor();
@@ -49,6 +51,7 @@ const pass=x=>console.log('PASS: '+x);
           const overflow=await pp.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
           if(overflow>2) console.error(await pp.evaluate(()=>[...document.querySelectorAll('main *')].filter(el=>el.getBoundingClientRect().right>innerWidth+2).slice(0,10).map(el=>[el.tagName,el.id,el.className,Math.round(el.getBoundingClientRect().width)])));
           assert.ok(overflow<=2,JSON.stringify({variant,width,theme,overflow,page:'provider review'}));
+          await captureAdmin(pp, 'mcp-' + variant + '-provider-review', (width === 1440 && theme === 'light') || (width === 390 && theme === 'dark'));
         }
       }
       await pp.locator('#oauth-provider-password').fill('isolated-browser-password');
@@ -62,6 +65,7 @@ const pass=x=>console.log('PASS: '+x);
       assert.ok(!(await pp.content()).includes('browser-personal-access'));
       await pp.getByRole('button',{name:'Test my connection'}).click();
       await pp.getByText('Your account connection was verified using the live catalog. No tool was executed.').first().waitFor();
+      await captureAdmin(pp, 'mcp-' + variant + '-account-verified');
       // Rediscovery must keep the existing issuer, but allow intentional review of another.
       await pp.goto(target+'/oauth-provider');
       await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
@@ -78,6 +82,7 @@ const pass=x=>console.log('PASS: '+x);
       await pp.getByLabel('Disconnect my personal account').check();
       await pp.getByRole('button',{name:'Disconnect',exact:true}).click();
       await pp.getByText('Not linked',{exact:true}).waitFor();
+      await captureAdmin(pp, 'mcp-' + variant + '-account-disconnected');
       await pp.goto(target+'/oauth-provider');
       await pp.getByRole('button',{name:'Discover provider',exact:true}).click();
       await pp.getByRole('heading',{name:'Review discovered provider'}).waitFor();

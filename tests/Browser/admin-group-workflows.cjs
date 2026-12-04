@@ -3,6 +3,7 @@
 // Actual native Laravel grouping/access tasks in the explicitly guarded loopback fixture.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { captureAdmin } = require('./admin-render-evidence.cjs');
 const { mkdirSync } = require('node:fs');
 const { join } = require('node:path');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
@@ -114,6 +115,7 @@ async function sectionSpacing(page, probeFormStack = false) {
 }
 async function capture(page, name, fullPage = false) {
     await sectionSpacing(page);
+    await captureAdmin(page, 'group-' + name, false);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false,
         'Grouping page overflow: ' + name);
     if (artifactDirectory) {

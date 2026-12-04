@@ -4,6 +4,7 @@
 // No production accounts, real downstream request, payload or credential logging.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
+const { assertSharedControlGeometry, captureAdmin } = require('./admin-render-evidence.cjs');
 const { readFileSync, mkdirSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { join } = require('node:path');
@@ -158,26 +159,6 @@ async function selectSettingsCategory(page, id) {
 // Check the shared control anatomy, not just the absence of page overflow.
 // Include implicit text inputs; checkbox/radio and button variants have their
 // own semantics. Never collect input values or credentials in diagnostics.
-async function assertSharedControlGeometry(page, scenario) {
-    const problems = await page.evaluate(() => {
-        const root = getComputedStyle(document.documentElement);
-        const rem = parseFloat(root.fontSize);
-        const min = parseFloat(root.getPropertyValue('--ui-control-height')) * rem;
-        return [...document.querySelectorAll('main input, main select, main textarea')]
-            .filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'
-                && (el.tagName !== 'INPUT' || ['text', 'search', 'url', 'email', 'password', 'number', 'file'].includes(el.type)))
-            .flatMap(el => {
-                const css = getComputedStyle(el), box = el.getBoundingClientRect();
-                return box.height + 1 < min || parseFloat(css.borderTopLeftRadius) < rem * .5
-                    || parseFloat(css.borderTopWidth) < 1 || parseFloat(css.paddingLeft) < rem * .3
-                    ? [{ id: el.id, type: el.type, height: box.height, minimum: min,
-                        radius: css.borderTopLeftRadius, padding: css.paddingLeft, border: css.borderTopWidth }]
-                    : [];
-            });
-    });
-    assert.deepEqual(problems, [], 'Shared control anatomy: ' + scenario);
-}
-
 async function designSystem(browser) {
     const run = await create(browser);
     const page = run.page;
@@ -243,11 +224,29 @@ async function designSystem(browser) {
             await open('/admin/targets/create?connector_type=generic_rest');
             await page.locator('#rest-create-rest_auth_mode').selectOption('basic');
             if (width !== 768) await pair('#rest-create-rest_auth_username', '#rest-create-rest_auth_secret', width >= 1440);
+            const apiAuth = page.locator('#rest-create-rest_auth_mode');
+            for (const mode of ['none', 'bearer', 'api_key', 'user_oauth', 'client_credentials']) {
+                await apiAuth.selectOption(mode);
+                await observe(tag + '-rest-auth-' + mode);
+            }
+            await apiAuth.selectOption('basic');
+            await page.getByText('Additional authentication bindings (optional)', { exact: true }).click();
+            const binding = page.locator('[data-rest-extra-list] [data-rest-extra]').first();
+            for (const mode of ['', 'api_key', 'basic', 'bearer']) {
+                await binding.locator('[data-rest-extra-mode]').selectOption(mode);
+                await binding.scrollIntoViewIfNeeded();
+                await observe(tag + '-rest-binding-' + (mode || 'unused'));
+            }
+            await page.getByText('Additional authentication bindings (optional)', { exact: true }).click();
             await page.getByText('OpenAPI description and connection verification (optional)', { exact: true }).click();
             const source = page.locator('#rest-create-rest_spec_source');
             for (const mode of ['none', 'url', 'upload']) {
                 await source.selectOption(mode);
                 if (mode === 'url') {
+                    for (const auth of ['none', 'bearer', 'api_key']) {
+                        await page.locator('#rest-create-rest_doc_auth_mode').selectOption(auth);
+                        await observe(tag + '-rest-doc-' + auth);
+                    }
                     await page.locator('#rest-create-rest_doc_auth_mode').selectOption('basic');
                     if (width !== 768) {
                         await pair('#rest-create-rest_spec_source', '#rest-create-rest_doc_auth_mode', width >= 1440);
