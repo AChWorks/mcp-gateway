@@ -204,6 +204,7 @@ if ($mode === 'init') {
     $save($state);
     echo "Real WordPress authorization-code + signed client assertion succeeded (redacted).\n";
 } elseif ($mode === 'wp-parity') {
+    installedMixedFixtureRoot($stateFile);
     $state = $read();
     $owner = User::query()->findOrFail($state['owner_id']);
     $target = Target::query()->where('target_id', $state['wp_target'])->firstOrFail();
@@ -221,6 +222,18 @@ if ($mode === 'init') {
         $settings->save($owner, ['wp_response_kib' => $profile === 'fixture' ? 96 : null], $settings->state()['version']);
         $result = ['response_bytes' => $settings->responseLimitBytes(false),
             'readonly_bytes' => $settings->responseLimitBytes(true)];
+    } elseif (in_array($profile, ['publish-budget', 'publish-budget-restore'], true)) {
+        // Deliberately distinguish generic Ability input from the fixed
+        // create-only operation and the provider's returned JSON envelope.
+        $small = $profile === 'publish-budget';
+        $settings->save($owner, [
+            'wp_ability_input_kib' => $small ? 16 : 1024,
+            'wp_response_kib' => $small ? 512 : 96,
+        ], $settings->state()['version']);
+        $result = [
+            'generic_input_bytes' => $settings->wpAbilityInputBytes(),
+            'response_bytes' => $settings->responseLimitBytes(false),
+        ];
     } elseif ($profile === 'diagnostic') {
         $reference = $argv[3] ?? '';
         if (! preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $reference)) {

@@ -18,8 +18,13 @@ final class SftpAdmissionProbe
     public static function readsCredential(QueryExecuted $query, string $credentialId): bool
     {
         $sql = str_replace(['"', chr(96)], '', strtolower($query->sql));
-        if (! str_contains($sql, 'from target_credentials where target_credentials.id = ?')
-            || (string) ($query->bindings[0] ?? '') !== $credentialId) {
+        // The shared effect fence now reads one fresh joined binding. Match
+        // the exact credential predicate/identity rather than the retired
+        // standalone lookup; retain the nearest-runtime check below.
+        if (! str_contains($sql, 'left join target_credentials as binding_credential')
+            || ! str_contains($sql, 'binding_credential.id = ?')
+            || ! str_contains($sql, 'binding_credential_encrypted_payload')
+            || (string) ($query->bindings[1] ?? '') !== $credentialId) {
             return false;
         }
 

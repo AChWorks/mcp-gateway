@@ -96,6 +96,37 @@ function qualifyWordpressMutationAndTransfer(
     $check($native('lease-inventory')['lease_files'] === 0, 'Denied staging created a lease.');
     $check($native('post', 'denied') === [], 'Provider denied creation nevertheless stored a draft.');
     $check($native('builder-on')['builder_write'] === 1, 'Builder grant not enabled in disposable WP.');
+    // Real fixed-operation create beyond both former title/body ceilings,
+    // despite a deliberately smaller unrelated generic Ability input budget.
+    $title = $prefix.'-publish-'.str_repeat('x', 220);
+    $body = '<p>'.str_repeat('Gateway disposable fixture payload ', 2300).'</p>';
+    $publishEvidence = [];
+    $check(strlen($title) > 200 && strlen($body) > 65536, 'Publication fixture must cross former product caps.');
+    $check($native('specialized-post') === [], 'Unexpected owned publication baseline.');
+    try {
+        $check($setting('publish-budget') === ['generic_input_bytes' => 16384, 'response_bytes' => 524288],
+            'Independent publication budgets not installed.');
+        $check($native('live-on')['live_content'] === 1, 'Disposable live-content grant missing.');
+        $published = $call($gateway, 'wordpress-content-publish-create', [
+            'target_id' => $state['wp_target'], 'title' => $title, 'content' => $body,
+            'operation_id' => $prefix.'-publish',
+        ], 'large_specialized_publish');
+        $check(($published['ok'] ?? false) === true && ($published['status'] ?? '') === 'publish',
+            'Large specialized publication failed: '.($published['error']['code'] ?? 'missing receipt'));
+        $expected = [
+            'id' => $published['remote_id'], 'principal_id' => 1, 'status' => 'publish',
+            'title_bytes' => strlen($title), 'title_sha256' => hash('sha256', $title),
+            'content_bytes' => strlen($body), 'content_sha256' => hash('sha256', $body),
+        ];
+        $check($native('specialized-post') === [$expected], 'Independent native publication observation differs.');
+        $publishEvidence = $expected + ['generic_ability_input_bytes' => 16384, 'gateway_response_bytes' => 524288];
+    } finally {
+        $check($native('specialized-cleanup')['removed'] <= 1, 'Multiple owned publications detected.');
+        $check($native('specialized-post') === [], 'Owned publication survived cleanup.');
+        $check($native('live-off')['live_content'] === 0, 'Could not restore baseline live-content policy.');
+        $check($setting('publish-budget-restore') === ['generic_input_bytes' => 1048576, 'response_bytes' => 98304],
+            'Could not restore fixture budgets.');
+    }
     $catalogs = [];
     foreach ([$upsert => false, $transfer => true, $export => false] as $ability => $destructive) {
         $d = $call($direct, 'mcp-adapter-execute-ability', ['ability_name' => 'wp-ai-bridge/abilities-read',
@@ -309,7 +340,7 @@ function qualifyWordpressMutationAndTransfer(
     }
     unset($entry);
 
-    return ['same_downstream_grant' => true, 'catalog_effects' => $catalogs, 'drafts' => $drafts, 'denials' => $denials,
+    return ['same_downstream_grant' => true, 'large_specialized_publish' => $publishEvidence + ['owned_post_removed' => true], 'catalog_effects' => $catalogs, 'drafts' => $drafts, 'denials' => $denials,
         'provider_response_bytes' => $policy['response_bytes'],
         'provider_transfer_policy' => array_intersect_key($limits['direct'], array_flip(['max_chunk_bytes', 'request_bytes', 'max_file_bytes', 'max_active_bytes', 'max_sessions', 'lease_seconds'])),
         'input_staging' => $inputs, 'output_exports' => $output, 'decoded_response_budget_measurements' => $measurements,

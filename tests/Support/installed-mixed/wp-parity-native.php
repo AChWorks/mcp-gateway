@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 use WP_AI_Bridge\Support\Payload_Settings;
+use WP_AI_Bridge\Support\Settings;
 use WP_AI_Bridge\Support\Transfer_Settings;
 
 // CLI-only observations and setup inside the existing disposable installation.
@@ -53,6 +54,44 @@ switch ($mode) {
         $before['builder_write'] = $mode === 'builder-on' ? 1 : 0;
         update_option('wp_ai_bridge_settings', $before);
         $result = ['builder_write' => (int) get_option('wp_ai_bridge_settings')['builder_write']];
+        break;
+    case 'live-on':
+    case 'live-off':
+        $before = get_option('wp_ai_bridge_settings');
+        if (! is_array($before) || ! isset($before['builder_write'])) {
+            throw new RuntimeException('Unexpected disposable publication policy.');
+        }
+        $before[Settings::GROUP_LIVE_CONTENT] = $mode === 'live-on' ? 1 : 0;
+        update_option('wp_ai_bridge_settings', $before);
+        $result = ['live_content' => (int) get_option('wp_ai_bridge_settings')[Settings::GROUP_LIVE_CONTENT]];
+        break;
+    case 'specialized-post':
+    case 'specialized-cleanup':
+        // Only this randomly named fixture's published post; no broad delete.
+        global $wpdb;
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID, post_author, post_status, post_title, post_content FROM {$wpdb->posts} WHERE post_type = 'post' AND post_title LIKE %s",
+            $wpdb->esc_like($prefix.'-publish-').'%',
+        ), ARRAY_A);
+        if (! is_array($rows)) {
+            throw new RuntimeException('Could not observe owned publication fixture.');
+        }
+        if ($mode === 'specialized-cleanup') {
+            foreach ($rows as $row) {
+                if ((int) $row['post_author'] !== 1 || ! wp_delete_post((int) $row['ID'], true) || get_post((int) $row['ID'])) {
+                    throw new RuntimeException('Owned publication cleanup failed.');
+                }
+            }
+            $result = ['removed' => count($rows)];
+            break;
+        }
+        $result = array_map(static fn (array $row): array => [
+            'id' => (int) $row['ID'], 'principal_id' => (int) $row['post_author'],
+            'status' => $row['post_status'], 'title_bytes' => strlen($row['post_title']),
+            'title_sha256' => hash('sha256', $row['post_title']),
+            'content_bytes' => strlen($row['post_content']),
+            'content_sha256' => hash('sha256', $row['post_content']),
+        ], $rows);
         break;
     case 'policy':
         $payload = (new Payload_Settings)->all();
