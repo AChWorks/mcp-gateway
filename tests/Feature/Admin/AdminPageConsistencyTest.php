@@ -50,7 +50,12 @@ final class AdminPageConsistencyTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")][@method="post"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")]//input[@name="_method"][@value="PUT"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")]//input[@name="version"])'));
-        self::assertSame(count(OperationalSettings::allowed()), (int) $xpath->evaluate('count(//form[contains(@class,"operations-form")]//input[@type="number"])'));
+        $controls = $xpath->query('//form[@data-operations-editor]//*[@name and starts-with(@name,"values[")]');
+        self::assertNotFalse($controls);
+        self::assertEqualsCanonicalizing(
+            array_map(static fn (string $key): string => 'values['.$key.']', array_keys(OperationalSettings::allowed())),
+            array_map(static fn ($control): string => $control->getAttribute('name'), iterator_to_array($controls)),
+        );
         $this->assertDescriptionReferencesResolve($xpath);
         Http::assertNothingSent();
     }

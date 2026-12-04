@@ -474,10 +474,19 @@ final class OperationalSettingsAdminTest extends TestCase
         ])->assertAdminRedirect('/admin/operations');
         $stale = array_fill_keys(array_keys(OperationalSettings::allowed()), '');
         $stale['wp_response_kib'] = '256';
-        foreach (['CorrectHorse!234', 'wrong-password'] as $password) {
+        $recovery = 'Your earlier draft was not applied. Current saved settings are shown. Review and re-enter your intended changes, then confirm and save.';
+        foreach ([
+            ['0', $stale, 'CorrectHorse!234', 'version'],
+            ['0', $stale, 'wrong-password', 'current_password'],
+            ['0', array_replace($stale, ['wp_response_kib' => '1']), 'CorrectHorse!234', 'values.wp_response_kib'],
+            ['invalid', $stale, 'CorrectHorse!234', 'version'],
+            [null, $stale, 'CorrectHorse!234', 'version'],
+            [['invalid'], $stale, 'CorrectHorse!234', 'version'],
+            ['-1', $stale, 'CorrectHorse!234', 'version'],
+        ] as [$revision, $submitted, $password, $errorKey]) {
             $reply = $this->from('/admin/operations')->put('/admin/operations', [
-                'version' => '0', 'values' => $stale, 'current_password' => $password,
-            ])->assertAdminRedirect('/admin/operations');
+                'version' => $revision, 'values' => $submitted, 'current_password' => $password,
+            ])->assertAdminRedirect('/admin/operations')->assertSessionHasErrors($errorKey);
             $html = $this->get($reply->headers->get('Location'))->assertOk()->getContent();
             $dom = new \DOMDocument;
             $previous = libxml_use_internal_errors(true);
@@ -485,14 +494,42 @@ final class OperationalSettingsAdminTest extends TestCase
             libxml_clear_errors();
             libxml_use_internal_errors($previous);
             $xpath = new \DOMXPath($dom);
-            self::assertStringContainsString('Current settings are shown.', $html);
+            self::assertSame(1, substr_count($html, $recovery));
+            self::assertStringNotContainsString('Reload the page before saving.', $html);
+            self::assertSame(1, (int) $xpath->evaluate('count(//*[@data-admin-feedback][@tabindex="-1"][@autofocus])'));
+            self::assertSame(1, (int) $xpath->evaluate('count(//main//*[@role="alert"])'));
             self::assertSame('1', $xpath->evaluate('string(//input[@name="version"]/@value)'));
-            self::assertSame('128', $xpath->evaluate('string(//input[@id="setting_wp_response_kib"]/@value)'));
-            self::assertSame('90', $xpath->evaluate('string(//input[@id="setting_ssh_command_operations_per_minute"]/@value)'));
+            foreach ($values as $key => $value) {
+                self::assertSame($value, $xpath->evaluate('string(//input[@id="setting_'.$key.'"]/@value)'), $key);
+                self::assertSame(0, (int) $xpath->evaluate('count(//input[@id="setting_'.$key.'"][@aria-invalid="true"])'), $key);
+            }
             self::assertSame('', $xpath->evaluate('string(//input[@name="current_password"]/@value)'));
+            $feedback = $xpath->evaluate('normalize-space(//*[@id="admin-feedback"])');
+            if ($revision === '0') {
+                self::assertStringContainsString('Operational settings changed while you were editing.', $feedback);
+            } else {
+                self::assertStringContainsString('The submitted settings revision could not be verified.', $feedback);
+                self::assertStringContainsString('version', $feedback);
+            }
+            if ($errorKey === 'current_password') {
+                self::assertSame(1, substr_count($html, 'The current password is invalid.'));
+                self::assertStringContainsString('current-password-error', $xpath->evaluate('string(//input[@name="current_password"]/@aria-describedby)'));
+                self::assertSame(1, (int) $xpath->evaluate('count(//*[@id="current-password-error"])'));
+            } elseif ($errorKey === 'values.wp_response_kib') {
+                self::assertStringContainsString('wp response kib', $feedback);
+            }
             self::assertSame(1, (int) DB::table('operational_settings')->value('version'));
             self::assertSame(2, DB::table('operational_setting_changes')->count());
+            // Correlated result is one-shot, not persisted as a notice.
+            $this->get($reply->headers->get('Location'))->assertOk()->assertDontSee($recovery);
         }
+        $values['wp_response_kib'] = '256';
+        $this->from('/admin/operations')->put('/admin/operations', [
+            'version' => '1', 'values' => $values, 'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect('/admin/operations');
+        self::assertSame(2, (int) DB::table('operational_settings')->value('version'));
+        self::assertSame(3, DB::table('operational_setting_changes')->count());
+        self::assertSame(90, (new OperationalSettings)->state()['overrides']['ssh_command_operations_per_minute']);
     }
 
     public function test_malformed_nested_numeric_input_renders_validation_recovery(): void
@@ -507,7 +544,7 @@ final class OperationalSettingsAdminTest extends TestCase
         $this->get($reply->headers->get('Location'))->assertOk()
             ->assertSee('setting_wp_response_kib_error')
             ->assertSee('value="90"', false)
-            ->assertDontSee('Current settings are shown.');
+            ->assertDontSee('Current saved settings are shown.');
         self::assertSame(0, (int) DB::table('operational_settings')->value('version'));
         self::assertSame(0, DB::table('operational_setting_changes')->count());
     }

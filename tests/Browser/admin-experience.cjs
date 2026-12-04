@@ -7,6 +7,7 @@ const { chromium } = require('playwright');
 const { assertSharedControlGeometry } = require('./admin-render-evidence.cjs');
 const { readFileSync, mkdirSync } = require('node:fs');
 const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) {
@@ -145,6 +146,22 @@ async function assertLifecycleCards(page) {
             }
         }
     }
+}
+
+let supportedSettingNames;
+async function submittedSettings(form) {
+    // Read the same checked-out PHP allowlist used by the controller.
+    // No second list of setting keys or additional HTTP endpoint.
+    supportedSettingNames ??= JSON.parse(execFileSync('php', ['-r',
+        "require 'vendor/autoload.php'; echo json_encode(array_keys(\\App\\Application\\Operations\\OperationalSettings::allowed()), JSON_THROW_ON_ERROR);",
+    ], {cwd: join(__dirname, '../..'), encoding: 'utf8'}))
+        .map(key => 'values[' + key + ']').sort();
+    const entries = await form.evaluate(el => Array.from(new FormData(el).entries())
+        .filter(([name]) => name.startsWith('values[')));
+    entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    assert.deepEqual(entries.map(([name]) => name), supportedSettingNames,
+        'Each supported setting must occur exactly once, including hidden categories.');
+    return entries;
 }
 
 async function selectSettingsCategory(page, id) {
@@ -593,9 +610,7 @@ async function nativeFormsAndScope(browser) {
         assert.equal(await fileRate.getAttribute('placeholder'), '30');
         assert.equal(await page.locator('[data-operations-category]:visible').count(), 1);
         assert.equal(await page.locator('[data-operations-category="settings-wordpress-responses"]').isVisible(), true);
-        assert.equal(await page.locator('[data-operations-editor]').evaluate(form =>
-            Array.from(new FormData(form).keys()).filter(name => name.startsWith('values[')).length), 29,
-            'Hidden categories must not drop successful controls.');
+        await submittedSettings(page.locator('[data-operations-editor]'));
         await selectSettingsCategory(page, 'ssh-commands');
         await commandRate.fill('90');
         await selectSettingsCategory(page, 'ssh-transfers');
@@ -719,8 +734,13 @@ async function settingsRecovery(browser) {
             if (js) await selectSettingsCategory(tab, category);
         };
         const save = async (tab, password, expected) => {
+            await tab.bringToFront();
             await tab.locator('[name="current_password"]').fill(password);
-            if (js) await tab.locator('[data-admin-owner-approval-input]').check();
+            if (js) {
+                const approval = tab.locator('[data-admin-owner-approval-input]');
+                assert.equal(await approval.isChecked(), false);
+                await approval.check();
+            }
             const reply = tab.waitForResponse(r => r.request().method() === 'POST'
                 && new URL(r.url()).pathname === '/admin/operations');
             await tab.getByRole('button', {name: 'Save operational settings', exact: true}).click();
@@ -734,8 +754,17 @@ async function settingsRecovery(browser) {
         try {
             await enter(page);
             await open(page);
-            const stale = await run.context.newPage();
-            await open(stale);
+            const rejected = [];
+            for (const scenario of ['revision', 'password', 'field']) {
+                const tab = await run.context.newPage();
+                tab.on('pageerror', error => run.errors.push(error.message));
+                tab.on('request', request => {
+                    if (new URL(request.url()).origin !== base) run.external.push(new URL(request.url()).origin);
+                });
+                await open(tab);
+                rejected.push({tab, scenario});
+            }
+            const stale = rejected[0].tab;
             const start = Number(await revision(page));
             const wpValue = js ? '141' : '142';
             const sshValue = js ? '111' : '112';
@@ -745,23 +774,60 @@ async function settingsRecovery(browser) {
             await wp.fill(wpValue);
             await choose(page, 'ssh-commands');
             await ssh.fill(sshValue);
-            assert.equal(await editor(page).evaluate(form =>
-                Array.from(new FormData(form).keys()).filter(name => name.startsWith('values[')).length), 29);
+            await submittedSettings(editor(page));
             await save(page, fixturePassword, success);
             assert.equal(Number(await revision(page)), start + 1);
-            await choose(stale, 'wordpress-responses');
-            await field(stale, 'wp_response_kib').fill('255');
-            await save(stale, fixturePassword, 'Operational settings changed. Reload the page before saving.');
-            await stale.getByText(/Current settings are shown. Review them and re-enter/).waitFor();
-            assert.equal(await revision(stale), await revision(page));
-            assert.equal(await field(stale, 'wp_response_kib').inputValue(), wpValue);
-            assert.equal(await field(stale, 'ssh_command_operations_per_minute').inputValue(), sshValue);
-            if (js) assert.equal(await editor(stale).getAttribute('data-admin-dirty'), null);
-            if (artifactDirectory) await stale.screenshot({
-                path: join(artifactDirectory, 'settings-conflict-' + js + '.png'), fullPage: true,
-            });
+            const persisted = await submittedSettings(editor(page));
+            const recovery = 'Your earlier draft was not applied. Current saved settings are shown. Review and re-enter your intended changes, then confirm and save.';
+            for (const {tab, scenario} of rejected) {
+                await tab.bringToFront();
+                await choose(tab, 'wordpress-responses');
+                await field(tab, 'wp_response_kib').fill(scenario === 'field' ? '1' : '255');
+                if (scenario === 'field') {
+                    // Exercise actual server rejection before version comparison.
+                    await editor(tab).evaluate(form => form.noValidate = true);
+                }
+                await save(tab, scenario === 'password' ? 'invalid-test-value' : fixturePassword, recovery);
+                const feedback = tab.locator('#admin-feedback');
+                assert.equal(await tab.locator('[data-admin-feedback]').count(), 1);
+                assert.equal(await tab.locator('main [role="alert"]:visible').count(), 1);
+                assert.equal(await tab.getByText(recovery, {exact: true}).count(), 1);
+                assert.equal(await tab.getByText(/Reload the page before saving/).count(), 0);
+                assert.equal(await feedback.getByText('Operational settings changed while you were editing.', {exact: true}).count(), 1);
+                assert.equal(await feedback.getAttribute('autofocus'), '');
+                if (scenario === 'password') {
+                    assert.equal(await tab.getByText('The current password is invalid.', {exact: true}).count(), 1);
+                    assert.match(await tab.locator('[name="current_password"]').getAttribute('aria-describedby'), /current-password-error/);
+                    assert.equal(await feedback.locator('#current-password-error').count(), 1);
+                } else if (scenario === 'field') {
+                    assert.match(await feedback.innerText(), /wp response kib/);
+                }
+                assert.equal(await revision(tab), await revision(page));
+                assert.deepEqual(await submittedSettings(editor(tab)), persisted);
+                assert.equal(await editor(tab).locator('input[type="number"][aria-invalid="true"]').count(), 0);
+                if (js) {
+                    await tab.waitForFunction(() => document.activeElement?.id === 'admin-feedback');
+                    assert.equal(await editor(tab).getAttribute('data-admin-dirty'), null);
+                    assert.equal(await tab.locator('[data-admin-owner-approval-input]').isChecked(), false);
+                }
+                await assertReflow(tab, 'Settings conflict ' + scenario + ' ' + js);
+                if (artifactDirectory) await tab.screenshot({
+                    path: join(artifactDirectory, 'settings-conflict-' + scenario + '-' + js + '.png'), fullPage: true,
+                });
+                if (tab !== stale) await tab.close();
+            }
+            await stale.bringToFront();
             await choose(stale, 'ssh-commands');
             await field(stale, 'ssh_command_operations_per_minute').fill('119');
+            if (js) {
+                const password = stale.locator('[name="current_password"]');
+                await password.fill(fixturePassword);
+                const url = stale.url();
+                await stale.getByRole('button', {name: 'Save operational settings', exact: true}).click();
+                await editor(stale).getByText('After entering or choosing your current password, explicitly check this confirmation before submitting.', {exact: true}).waitFor();
+                assert.equal(stale.url(), url);
+                assert.equal(Number(await revision(stale)), start + 1);
+            }
             await save(stale, 'invalid-test-value', 'The current password is invalid.');
             assert.equal(await revision(stale), await revision(page));
             assert.equal(await field(stale, 'ssh_command_operations_per_minute').inputValue(), '119');
@@ -792,7 +858,7 @@ async function settingsRecovery(browser) {
             await stale.close();
             assert.deepEqual(run.errors, []);
             assert.deepEqual(run.external, []);
-            pass('Settings concurrent revision, password retry, reset, all 29 controls; ' + (js ? 'JS' : 'native'));
+            pass('Settings concurrent revision/password/field recovery, one focused notice, exact allowlist values, re-confirmation, retry and reset; ' + (js ? 'JS' : 'native'));
         } finally {
             await run.context.close();
         }

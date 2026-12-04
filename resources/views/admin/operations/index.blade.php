@@ -10,9 +10,17 @@
     // validation or password confirmation rejected it before the version check.
     // Never attach that stale full-form draft to a newer revision.
     $submittedVersion = old('version');
-    $hasSubmittedDraft = old('values') !== null;
-    $staleDraft = $hasSubmittedDraft && (!is_scalar($submittedVersion)
-        || (string) $submittedVersion !== (string) $state['version']);
+    $draftRevision = is_scalar($submittedVersion)
+        ? filter_var($submittedVersion, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]])
+        : false;
+    $staleDraft = old('values') !== null
+        && ($draftRevision === false || $draftRevision !== (int) $state['version']);
+    $discardedErrors = $staleDraft ? $errors->getBag('default')->getMessages() : [];
+    if ($staleDraft && $draftRevision !== false) {
+        // The returned page already contains the latest revision. Replace
+        // only the obsolete conflict instruction, not genuine validation errors.
+        unset($discardedErrors['version']);
+    }
     $groups = [
         [
             'id' => 'wordpress-responses',
@@ -119,6 +127,26 @@
         'batch_worker_max_seconds' => __('Worker time budget between child operations'),
     ];
 @endphp
+@if ($staleDraft)
+    @section('admin-errors-inline', '1')
+    <div id="admin-feedback" class="admin-feedback" data-admin-feedback tabindex="-1" autofocus
+        role="group" aria-label="{{ __('Operation feedback') }}">
+        <div class="alert alert-error" role="alert">
+            <strong>{{ $draftRevision === false
+                ? __('The submitted settings revision could not be verified.')
+                : __('Operational settings changed while you were editing.') }}</strong>
+            <p>{{ __('Your earlier draft was not applied. Current saved settings are shown. Review and re-enter your intended changes, then confirm and save.') }}</p>
+            @if ($discardedErrors !== [])
+                <p>{{ __('The rejected submission also had these errors:') }}</p>
+                <ul>
+                    @foreach ($discardedErrors as $key => $messages)
+                        <li @if($key === 'current_password') id="current-password-error" @endif>{{ implode(' ', array_unique($messages)) }}</li>
+                    @endforeach
+                </ul>
+            @endif
+        </div>
+    </div>
+@endif
 <div class="page-heading">
     <div>
         <div class="eyebrow">{{ __('Gateway operations') }}</div>
@@ -184,10 +212,6 @@
                     </div>
                     <span class="operations-version">{{ __('Settings revision :version', ['version' => $state['version']]) }}</span>
                 </div>
-
-                @if ($staleDraft)
-                    <p class="alert alert-error" role="alert">{{ __('Operational settings changed while you were editing. Current settings are shown. Review them and re-enter any intended changes before saving.') }}</p>
-                @endif
 
                 <details class="operations-guidance">
                     <summary>{{ __('How these limits interact') }}</summary>
@@ -290,8 +314,10 @@
                 @endforeach
             </div>
             <div class="panel panel-wide">
-                @error('values')<p class="form-error" role="alert">{{ $message }}</p>@enderror
-                @error('version')<p class="form-error" role="alert">{{ $message }}</p>@enderror
+                @unless($staleDraft)
+                    @error('values')<p class="form-error" role="alert">{{ $message }}</p>@enderror
+                    @error('version')<p class="form-error" role="alert">{{ $message }}</p>@enderror
+                @endunless
 
                 <fieldset class="operations-group operations-confirmation" tabindex="-1" id="settings-confirmation">
                     <legend>{{ __('Confirm changes') }}</legend>
@@ -306,7 +332,9 @@
                             aria-describedby="current-password-help{{ $errors->has('current_password') ? ' current-password-error' : '' }}"
                             @error('current_password') aria-invalid="true" @enderror>
                         <p class="field-help" id="current-password-help">{{ __('Required to authorize any settings change. The password is never stored as an override or logged.') }}</p>
-                        @error('current_password')<p class="form-error" id="current-password-error" role="alert">{{ $message }}</p>@enderror
+                        @unless($staleDraft)
+                            @error('current_password')<p class="form-error" id="current-password-error" role="alert">{{ $message }}</p>@enderror
+                        @endunless
                     </div>
                     <div class="operations-save-row">
                         <button class="button button-primary" type="submit">{{ __('Save operational settings') }}</button>
