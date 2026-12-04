@@ -591,6 +591,31 @@ final class AdminUiPresentationTest extends TestCase
         }
     }
 
+    public function test_ssh_job_capture_help_shows_the_current_deployment_budget_without_adding_a_control(): void
+    {
+        $this->actingAs($this->owner());
+        foreach ([
+            1048576 => '1,048,576',
+            3145729 => '3,145,729',
+            9007199254740991 => '9,007,199,254,740,991',
+        ] as $bytes => $formatted) {
+            config(['ssh.job_output_capture_bytes' => (string) $bytes]);
+            $this->get('/admin/operations')->assertOk()
+                ->assertSee('New Job capture: '.$formatted.' bytes per stream (SSH_JOB_OUTPUT_CAPTURE_BYTES).')
+                ->assertSee('Existing Jobs keep their capture budget; read windows are independent.')
+                ->assertDontSee('spools stay at 1 MiB')
+                ->assertDontSee('name="values[ssh_job_output_capture_bytes]"', false);
+        }
+        foreach ([0, '9007199254740992', 'PRIVATE_INVALID_FIXTURE', true, 1.5, null] as $invalid) {
+            config(['ssh.job_output_capture_bytes' => $invalid]);
+            $this->get('/admin/operations')->assertOk()
+                ->assertSee('Invalid SSH_JOB_OUTPUT_CAPTURE_BYTES prevents new Jobs.')
+                ->assertSee('Existing Jobs keep their capture budget; read windows are independent.')
+                ->assertDontSee('New Job capture:')
+                ->assertDontSee('PRIVATE_INVALID_FIXTURE');
+        }
+    }
+
     public function test_ssh_job_script_budget_uses_existing_accessible_owner_setting_fields(): void
     {
         $html = $this->actingAs($this->owner())

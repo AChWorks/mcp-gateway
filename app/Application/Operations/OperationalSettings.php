@@ -243,6 +243,18 @@ final class OperationalSettings
         ];
     }
 
+    /** Deployment-only capture budget for new Jobs; null means invalid configuration. */
+    public function sshJobCaptureLimitBytes(): ?int
+    {
+        $configured = config('ssh.job_output_capture_bytes');
+        $bytes = is_int($configured) || is_string($configured)
+            ? filter_var($configured, FILTER_VALIDATE_INT, [
+                'options' => ['min_range' => 1, 'max_range' => SshFileRuntime::MAX_EXACT_OFFSET],
+            ]) : false;
+
+        return $bytes === false ? null : $bytes;
+    }
+
     public function sshJobOutputWindowBytes(): int
     {
         return ($this->overrides()['ssh_job_output_window_kib'] ?? (int) $this->defaultValue('ssh_job_output_window_kib')) * 1024;

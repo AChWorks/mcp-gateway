@@ -188,6 +188,19 @@ async function matrix(browser) {
                         'Same-viewport Admin pages must share one outer canvas: ' + JSON.stringify({ width, path, sharedFrame, frame }));
                     } else sharedFrame = frame;
                     if (path === '/admin/oauth-clients') await assertLifecycleCards(run.page);
+                    if (path === '/admin/operations') {
+                        const jobs = run.page.locator('#settings-ssh-jobs');
+                        const help = jobs.locator('.operations-group-intro');
+                        assert.equal(await help.count(), 1);
+                        assert.match(await help.innerText(), /New Job capture: [0-9,]+ bytes per stream \(SSH_JOB_OUTPUT_CAPTURE_BYTES\)\. Existing Jobs keep their capture budget; read windows are independent\./);
+                        assert.equal(await jobs.locator('input').count(), 7, 'Capture budget must remain read-only.');
+                        const fits = await help.evaluate(el => {
+                            const grid = el.nextElementSibling;
+                            return el.scrollWidth <= el.clientWidth + 1 &&
+                                grid.getBoundingClientRect().top >= el.getBoundingClientRect().bottom;
+                        });
+                        assert.ok(fits, 'SSH Job capture help must wrap above the existing fields.');
+                    }
                     if (path === '/admin/targets/ui-ssh-connected/edit') {
                         const geometry = await run.page.evaluate(() => {
                             const grid = document.querySelector('section[aria-label="Target identity"] .target-field-grid');

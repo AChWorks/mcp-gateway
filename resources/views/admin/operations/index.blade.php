@@ -46,7 +46,9 @@
         [
             'id' => 'ssh-jobs',
             'title' => __('Detached SSH Jobs'),
-            'description' => __('Owner-configurable script input (16-512 KiB), bounded output-read windows, concurrent admission, runtime, retention and recovery. Existing retained stdout/stderr spools stay at 1 MiB per stream.'),
+            'description' => $sshJobCaptureLimitBytes === null
+                ? __('Invalid SSH_JOB_OUTPUT_CAPTURE_BYTES prevents new Jobs. Existing Jobs keep their capture budget; read windows are independent.')
+                : __('New Job capture: :bytes bytes per stream (SSH_JOB_OUTPUT_CAPTURE_BYTES). Existing Jobs keep their capture budget; read windows are independent.', ['bytes' => number_format($sshJobCaptureLimitBytes)]),
             'keys' => [
                 'ssh_job_max_active_per_user', 'ssh_job_max_runtime_seconds',
                 'ssh_job_retention_hours', 'ssh_job_preparing_grace_seconds',

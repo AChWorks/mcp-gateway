@@ -1700,12 +1700,8 @@ final readonly class SshJobCoordinator
 
     private function configuredCaptureLimit(): int
     {
-        $configured = config('ssh.job_output_capture_bytes');
-        $bytes = is_int($configured) || is_string($configured)
-            ? filter_var($configured, FILTER_VALIDATE_INT, [
-                'options' => ['min_range' => 1, 'max_range' => SshFileRuntime::MAX_EXACT_OFFSET],
-            ]) : false;
-        if ($bytes === false) {
+        $bytes = $this->settings->sshJobCaptureLimitBytes();
+        if ($bytes === null) {
             throw new SshTargetConnectionException('job_unavailable', [
                 'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
                 'request_not_sent' => true,

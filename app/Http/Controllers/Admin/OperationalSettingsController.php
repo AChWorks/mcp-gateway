@@ -26,6 +26,7 @@ final class OperationalSettingsController extends Controller
             'dnsCompatibility' => OutboundDnsCompatibility::snapshot(),
             'defaults' => $settings->defaults(),
             'bufferedResponseCeilingBytes' => SafeHttpClient::bufferedResponseCeilingBytes(),
+            'sshJobCaptureLimitBytes' => $settings->sshJobCaptureLimitBytes(),
         ]);
     }
 
