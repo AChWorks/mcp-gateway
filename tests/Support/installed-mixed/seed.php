@@ -15,8 +15,10 @@ use App\Application\Targets\SshTargetRegistration;
 use App\Application\Targets\WordpressTargetOperations;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Application\Targets\WpAiBridgeTargetRegistration;
+use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
+use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
@@ -234,6 +236,35 @@ if ($mode === 'init') {
             'generic_input_bytes' => $settings->wpAbilityInputBytes(),
             'response_bytes' => $settings->responseLimitBytes(false),
         ];
+    } elseif (in_array($profile, ['publish-grant', 'publish-grant-restore'], true)) {
+        // Temporary grant on the existing disposable scoped operator. Only
+        // its selected WordPress Target belongs to this fixture-owned group.
+        $userId = $state['operator_id'];
+        $name = 'Installed parity narrow publication';
+        $result = DB::transaction(static function () use ($profile, $userId, $target, $name): array {
+            $group = TargetGroup::query()->where('name', $name)->first();
+            if ($profile === 'publish-grant-restore') {
+                $group?->delete(); // All group-owned rows cascade; direct scope unchanged.
+
+                return ['grant' => false];
+            }
+            if ($group !== null) {
+                throw new RuntimeException('Unexpected preexisting publication fixture group.');
+            }
+            $group = TargetGroup::query()->create(['name' => $name]);
+            $groupId = $group->getKey();
+            $timestamps = ['created_at' => now(), 'updated_at' => now()];
+            DB::table('target_group_targets')->insert(['target_group_id' => $groupId, 'target_record_id' => $target->id] + $timestamps);
+            DB::table('target_group_users')->insert(['target_group_id' => $groupId, 'user_id' => $userId] + $timestamps);
+            DB::table('target_group_permission_denials')->insert([
+                'target_group_id' => $groupId, 'permission' => GatewayPermission::WordpressAbilitiesExecuteMutating->value,
+            ] + $timestamps);
+            DB::table('wordpress_publish_group_grants')->insert([
+                'target_group_id' => $groupId, 'user_id' => $userId,
+            ] + $timestamps);
+
+            return ['grant' => true];
+        });
     } elseif ($profile === 'diagnostic') {
         $reference = $argv[3] ?? '';
         if (! preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $reference)) {

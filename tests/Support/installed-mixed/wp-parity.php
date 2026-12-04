@@ -96,6 +96,15 @@ function qualifyWordpressMutationAndTransfer(
     $check($native('lease-inventory')['lease_files'] === 0, 'Denied staging created a lease.');
     $check($native('post', 'denied') === [], 'Provider denied creation nevertheless stored a draft.');
     $check($native('builder-on')['builder_write'] === 1, 'Builder grant not enabled in disposable WP.');
+    // Native provider pagination above the former Gateway page ceiling.
+    $page = ['page' => 100001, 'per_page' => 10];
+    $directPage = $call($direct, 'mcp-adapter-execute-ability', [
+        'ability_name' => 'wp-ai-bridge/abilities-read', 'parameters' => ['action' => 'list'] + $page,
+    ], 'parity_direct_high_page');
+    $routedPage = $call($gateway, 'wordpress-abilities-read', ['target_id' => $state['wp_target']] + $page, 'parity_routed_high_page');
+    $check(($directPage['success'] ?? false) === true && ($routedPage['ok'] ?? false) === true
+        && ($directPage['data']['page'] ?? null) === $page['page'] && ($directPage['data']['items'] ?? null) === []
+        && $directPage['data'] === ($routedPage['catalog'] ?? null), 'High provider catalog page did not preserve native pagination.');
     // Real fixed-operation create beyond both former title/body ceilings,
     // despite a deliberately smaller unrelated generic Ability input budget.
     $title = $prefix.'-publish-'.str_repeat('x', 220);
@@ -103,14 +112,23 @@ function qualifyWordpressMutationAndTransfer(
     $publishEvidence = [];
     $check(strlen($title) > 200 && strlen($body) > 65536, 'Publication fixture must cross former product caps.');
     $check($native('specialized-post') === [], 'Unexpected owned publication baseline.');
+    $publisher = Client::builder()->setClientInfo('mixed-parity-narrow-publisher', '1')
+        ->setInitTimeout(8)->setRequestTimeout(30)->setMaxRetries(0)->build();
+    $publisher->connect($connect($state['operator_token']));
     try {
         $check($setting('publish-budget') === ['generic_input_bytes' => 16384, 'response_bytes' => 524288],
             'Independent publication budgets not installed.');
         $check($native('live-on')['live_content'] === 1, 'Disposable live-content grant missing.');
-        $published = $call($gateway, 'wordpress-content-publish-create', [
-            'target_id' => $state['wp_target'], 'title' => $title, 'content' => $body,
-            'operation_id' => $prefix.'-publish',
-        ], 'large_specialized_publish');
+        $publication = ['target_id' => $state['wp_target'], 'title' => $title, 'content' => $body,
+            'operation_id' => $prefix.'-publish'];
+        $beforeGrant = $call($publisher, 'wordpress-content-publish-create', $publication, 'publish_before_grant');
+        $check(($beforeGrant['ok'] ?? true) === false && ($beforeGrant['error']['code'] ?? null) === 'forbidden'
+            && $native('specialized-post') === [], 'Missing narrow grant did not prevent publication.');
+        $check($setting('publish-grant') === ['grant' => true], 'Temporary scoped publication grant missing.');
+        $denials['publisher_generic_write'] = $denial('routed', $upsert, $create + [
+            'slug' => $prefix.'-publisher-denied', 'operation_id' => $prefix.'-publisher-denied',
+        ], 'publisher_generic_write', 'forbidden', $publisher);
+        $published = $call($publisher, 'wordpress-content-publish-create', $publication, 'large_specialized_publish');
         $check(($published['ok'] ?? false) === true && ($published['status'] ?? '') === 'publish',
             'Large specialized publication failed: '.($published['error']['code'] ?? 'missing receipt'));
         $expected = [
@@ -119,8 +137,17 @@ function qualifyWordpressMutationAndTransfer(
             'content_bytes' => strlen($body), 'content_sha256' => hash('sha256', $body),
         ];
         $check($native('specialized-post') === [$expected], 'Independent native publication observation differs.');
-        $publishEvidence = $expected + ['generic_ability_input_bytes' => 16384, 'gateway_response_bytes' => 524288];
+        $check($setting('publish-grant-restore') === ['grant' => false], 'Temporary publication grant was not revoked.');
+        $afterGrant = $call($publisher, 'wordpress-content-publish-create', array_replace($publication, [
+            'operation_id' => $prefix.'-revoked',
+        ]), 'publish_after_revocation');
+        $check(($afterGrant['ok'] ?? true) === false && ($afterGrant['error']['code'] ?? null) === 'forbidden'
+            && $native('specialized-post') === [$expected], 'Revoked grant did not prevent a new publication.');
+        $publishEvidence = $expected + ['generic_ability_input_bytes' => 16384, 'gateway_response_bytes' => 524288,
+            'scoped_operator' => true, 'before_grant_denied' => true, 'after_revocation_denied' => true];
     } finally {
+        $publisher->disconnect();
+        $check($setting('publish-grant-restore') === ['grant' => false], 'Temporary publication grant cleanup failed.');
         $check($native('specialized-cleanup')['removed'] <= 1, 'Multiple owned publications detected.');
         $check($native('specialized-post') === [], 'Owned publication survived cleanup.');
         $check($native('live-off')['live_content'] === 0, 'Could not restore baseline live-content policy.');
@@ -340,7 +367,7 @@ function qualifyWordpressMutationAndTransfer(
     }
     unset($entry);
 
-    return ['same_downstream_grant' => true, 'large_specialized_publish' => $publishEvidence + ['owned_post_removed' => true], 'catalog_effects' => $catalogs, 'drafts' => $drafts, 'denials' => $denials,
+    return ['same_downstream_grant' => true, 'large_specialized_publish' => $publishEvidence + ['owned_post_removed' => true], 'high_catalog_page' => $page + ['empty' => true, 'direct_routed_parity' => true], 'catalog_effects' => $catalogs, 'drafts' => $drafts, 'denials' => $denials,
         'provider_response_bytes' => $policy['response_bytes'],
         'provider_transfer_policy' => array_intersect_key($limits['direct'], array_flip(['max_chunk_bytes', 'request_bytes', 'max_file_bytes', 'max_active_bytes', 'max_sessions', 'lease_seconds'])),
         'input_staging' => $inputs, 'output_exports' => $output, 'decoded_response_budget_measurements' => $measurements,

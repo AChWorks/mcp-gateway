@@ -272,6 +272,51 @@ try {
     }
 
     $notFoundPath = '/home/'.$sshUser.'/missing-'.bin2hex(random_bytes(6));
+    // Qualify the advertised v2 parser on actual authenticated HTTPS, not
+    // only the in-process controller or the legacy metadata header.
+    $frame = static fn (string $json, string $bytes): string => pack('N', strlen($json)).$json.$bytes;
+    $meta = ['path' => $notFoundPath, 'private_staging_dir' => $stage, 'size' => 4,
+        'sha256' => hash('sha256', 'test'), 'overwrite' => false];
+    $json = json_encode($meta, JSON_THROW_ON_ERROR);
+    $valid = $frame($json, 'test');
+    $cases = [
+        'invalid_bearer' => ['invalid-bearer', $valid, [], 401, null],
+        'disabled_profile' => [$state['disabled_profile_token'], $valid, [], 401, null],
+        'hidden_target' => [$state['operator_token'], $valid, [], 404, 'target_not_found'],
+        'hidden_target_invalid_frame' => [$state['operator_token'], pack('N', 0), [], 404, 'target_not_found'],
+        'conflicting_metadata' => [$ownerToken, $valid, ['X-Gateway-Metadata' => 'e30'], 422, 'invalid_input'],
+        'unsupported_encoding' => [$ownerToken, $valid, ['Content-Encoding' => 'gzip'], 422, 'invalid_input'],
+        'short_prefix' => [$ownerToken, "\x00\x00", [], 422, 'input_changed'],
+        'zero_metadata' => [$ownerToken, pack('N', 0), [], 422, 'invalid_input'],
+        'metadata_exceeds_body' => [$ownerToken, pack('N', strlen($json) + 1).$json, [], 422, 'input_changed'],
+        'invalid_json' => [$ownerToken, $frame('{', 'test'), [], 422, 'invalid_input'],
+        'unknown_field' => [$ownerToken, $frame(json_encode($meta + ['unknown' => true], JSON_THROW_ON_ERROR), 'test'), [], 422, 'invalid_input'],
+        'length_mismatch' => [$ownerToken, $frame($json, 'short'), [], 422, 'input_changed'],
+        'hash_mismatch' => [$ownerToken, $frame($json, 'fail'), [], 422, 'input_changed'],
+    ];
+    $bound = $bodyMetadata['max_metadata_bytes'] ?? null;
+    $check(is_int($bound) && $bound > strlen($json) && $bound < 4294967295,
+        'Unexpected installed framed metadata budget');
+    $cases['metadata_exceeds_budget'] = [$ownerToken, pack('N', $bound + 1), [], 422, 'invalid_input'];
+    $framedDenials = [];
+    foreach ($cases as $label => [$bearer, $bytes, $headers, $status, $code]) {
+        $denied = $http->post($url.'/upload', [
+            'headers' => $headers + ['Authorization' => 'Bearer '.$bearer,
+                'Content-Type' => $bodyMetadata['content_type'], 'Content-Length' => (string) strlen($bytes)],
+            'body' => $bytes,
+        ]);
+        $error = json_decode((string) $denied->getBody(), true)['error']['code'] ?? null;
+        $check($denied->getStatusCode() === $status && ($code === null || $error === $code),
+            'Unexpected framed denial: '.$label.' (HTTP '.$denied->getStatusCode().', '.($error ?? 'no code').')');
+        $framedDenials[$label] = $status;
+    }
+    // Independently verify absence on the actual remote filesystem, using
+    // a command rather than consuming the SFTP rate budget under test.
+    $absent = $client->callTool('ssh-command-run', [
+        'target_id' => $target, 'command' => 'test ! -e '.escapeshellarg($notFoundPath),
+    ])->structuredContent;
+    $check(($absent['ok'] ?? false) && ($absent['result']['exit_code'] ?? null) === 0,
+        'A rejected framed request created the destination');
     $bad = $send('invalid-bearer', $notFoundPath, 'test');
     $check($bad->getStatusCode() === 401, 'invalid bearer upload not rejected');
     $bad = $send($state['disabled_profile_token'], $notFoundPath, 'test');
@@ -303,6 +348,8 @@ try {
         'model_consumed' => false,
         'chatgpt_host_file_handoff' => 'NOT_TESTED',
         'fixtures' => $tests,
+        'framed_denials' => $framedDenials,
+        'framed_denied_destination_absent' => true,
         'security_denials' => 'PASS invalid bearer, disabled client, scoped operator, denied destination, bad hash, missing source, wrong length, invalid version, actual oversize, duplicate write, stale source hash',
         'aggregate_ms' => round((hrtime(true) - $startOverall) / 1e6, 2),
         'client_peak_memory_bytes' => memory_get_peak_usage(true),
