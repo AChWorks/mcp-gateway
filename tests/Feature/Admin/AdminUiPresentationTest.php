@@ -827,7 +827,7 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, preg_match('/\\.shell\\s*\\{([^}]+)\\}/s', $css, $shell));
         self::assertStringContainsString('max-width: var(--ui-workspace-max);', $shell[1]);
         self::assertStringContainsString('margin-inline: auto;', $shell[1]);
-        self::assertStringContainsString('.form-page .form-stack > .field {', $css);
+        self::assertStringContainsString('.form-page .form-stack:not(.form-stack-wide) > .field,', $css);
         self::assertStringNotContainsString('.form-width {', $css);
         self::assertStringNotContainsString('max-width: 54rem;', $css);
     }

@@ -11,8 +11,12 @@
 </div>
 <section class="panel panel-wide" aria-labelledby="discovery-filters-title">
     <h2 id="discovery-filters-title">{{ __('Find capabilities') }}</h2>
-    <form class="form-stack" method="get" action="{{ route('admin.discovery.index') }}">
+    <form class="form-stack" data-discovery-filters method="get" action="{{ route('admin.discovery.index') }}">
         <div class="target-field-grid">
+            <div class="field target-span-all">
+                <label for="query">{{ __('Search') }}</label>
+                <input id="query" name="query" type="search" value="{{ $filters['query'] }}">
+            </div>
             <div class="field">
                 <label for="profile_id">{{ __('Discovery profile') }}</label>
                 <select id="profile_id" name="profile_id">
@@ -30,10 +34,6 @@
                 </select>
             </div>
             <div class="field">
-                <label for="query">{{ __('Search') }}</label>
-                <input id="query" name="query" type="search" value="{{ $filters['query'] }}">
-            </div>
-            <div class="field">
                 <label for="connector_type">{{ __('Connector') }}</label>
                 <select id="connector_type" name="connector_type">
                     <option value="">{{ __('Any connector') }}</option>
@@ -41,10 +41,6 @@
                         <option value="{{ $type }}" @selected($filters['connector_type'] === $type)>{{ $type }}</option>
                     @endforeach
                 </select>
-            </div>
-            <div class="field">
-                <label for="target_id">{{ __('Target ID') }}</label>
-                <input id="target_id" name="target_id" value="{{ $filters['target_id'] }}" maxlength="64">
             </div>
             <div class="field">
                 <label for="group_id">{{ __('Target group') }}</label>
@@ -55,10 +51,17 @@
                     @endforeach
                 </select>
             </div>
-            <div class="field">
-                <label for="category">{{ __('Provider category (capabilities only)') }}</label>
-                <input id="category" name="category" value="{{ $filters['category'] }}">
+            <div class="target-field-grid form-grid-conditional target-span-all">
+                <div class="field">
+                    <label for="target_id">{{ __('Target ID') }}</label>
+                    <input id="target_id" name="target_id" value="{{ $filters['target_id'] }}" maxlength="64">
+                </div>
+                <div class="field" data-discovery-category>
+                    <label for="category">{{ __('Provider category (capabilities only)') }}</label>
+                    <input id="category" name="category" value="{{ $filters['category'] }}">
+                </div>
             </div>
+            <p class="field-help target-span-all" data-discovery-retained-category hidden data-label="{{ __('Provider category retained for capability searches: :category') }}"></p>
         </div>
         <div class="action-row">
             <button class="button button-primary" type="submit">{{ __('Search') }}</button>

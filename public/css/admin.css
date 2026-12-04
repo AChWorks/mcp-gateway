@@ -425,7 +425,8 @@ code {
 
 /* Bound standalone fields without shrinking the whole form inside its card.
    Workspace shells own page width and centering for header and main together. */
-.form-page .form-stack > .field {
+.form-page .form-stack:not(.form-stack-wide) > .field,
+.form-page .form-stack > .field.field-compact {
     max-inline-size: 38rem;
 }
 
@@ -531,6 +532,25 @@ code {
 .form-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
+}
+
+/* A conditional row expands its only visible cell without duplicating controls. */
+.form-grid-conditional > :nth-child(1 of :not([hidden])):nth-last-child(1 of :not([hidden])) {
+    grid-column: 1 / -1;
+}
+
+.form-grid-cell {
+    min-width: 0;
+}
+
+.form-stack-wide > .form-stack,
+.form-grid-cell > .form-stack {
+    margin-block-start: 0;
+}
+
+[data-discovery-category][hidden],
+[data-discovery-retained-category][hidden] {
+    display: none;
 }
 
 .page-heading .action-row {
@@ -1827,17 +1847,13 @@ td input[type="checkbox"] {
     gap: var(--ui-panel-stack-gap);
 }
 
-.operations-category + .operations-category {
-    margin-block-start: var(--ui-panel-stack-gap);
-}
-
 .operations-category[hidden],
 .operations-sections [hidden],
 [data-operations-draft-summary][hidden] {
     display: none;
 }
 
-.operations-category:not([hidden]) ~ .operations-category:not([hidden]) {
+.operations-category + .operations-category:not([hidden]) {
     margin-block-start: var(--ui-panel-stack-gap);
 }
 

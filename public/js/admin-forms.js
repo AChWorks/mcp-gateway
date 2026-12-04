@@ -474,7 +474,7 @@
                 const marker = link?.querySelector('[data-operations-change-count]');
                 if (marker) {
                     marker.hidden = count === 0;
-                    marker.textContent = count ? String(count) : '';
+                    marker.textContent = count ? marker.dataset.label.replace(':count', String(count)) : '';
                 }
             });
             summary.textContent = total ? summary.dataset.changes.replace(':count', String(total)) : summary.dataset.noChanges;
@@ -483,7 +483,10 @@
         // settings revision. Native invalid events precede submit and focus.
         let revealingInvalid = false;
         form.addEventListener('invalid', event => {
-            if (revealingInvalid) return;
+            if (revealingInvalid) {
+                if (categoryOf(event.target)?.hidden) event.preventDefault();
+                return;
+            }
             revealingInvalid = true;
             queueMicrotask(() => { revealingInvalid = false; });
             show(categoryOf(event.target));
@@ -577,11 +580,31 @@
         });
     }
 
+    function initDiscoveryFilters(root) {
+        root.querySelectorAll('[data-discovery-filters]').forEach(form => {
+            if (!claim(form, 'DiscoveryFilters')) return;
+            const scope = form.querySelector('[name="view"]');
+            const category = form.querySelector('[data-discovery-category]');
+            const input = category.querySelector('input');
+            const retained = form.querySelector('[data-discovery-retained-category]');
+            const sync = () => {
+                // Retain any explicit filter draft, including while switching
+                // scopes; the server remains authoritative about applicability.
+                category.hidden = scope.value !== 'operations';
+                retained.hidden = !category.hidden || !input.value;
+                retained.textContent = retained.hidden ? '' : retained.dataset.label.replace(':category', input.value);
+            };
+            scope.addEventListener('change', sync);
+            sync();
+        });
+    }
+
     function init(root = document) {
         initEnrollment(root);
         initSshEnrollment(root);
         initGenericMcpAuthentication(root);
         initRestFields(root);
+        initDiscoveryFilters(root);
         initSshConfiguration(root);
         initSettings(root);
         initUserRoleRestrictions(root);
