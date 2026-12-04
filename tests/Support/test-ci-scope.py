@@ -45,6 +45,56 @@ class RoutingTest(unittest.TestCase):
         self.assertFalse(p["ssh_job"])
         self.assertFalse(p["installed"])
 
+    def test_environment_template_prose_is_not_a_runtime_configuration_change(self):
+        path = ".env.example"
+        old = ('APP_NAME="MCP Gateway"\nMAIL_FROM_NAME="${APP_NAME}"\n'
+               '# SESSION_SECURE_COOKIE=true\n# Previous explanation.\nLOG_CHANNEL=daily\n')
+        new = old.replace("# Previous explanation.", "# Default log rotation.\n\n# Operator explanation.")
+        with patch.object(scope, "read_at", side_effect=(old, new)), \
+             patch.object(scope, "same_mode", return_value=True):
+            plan = scope.compare_plan(self.files, "base", "head", [("M", path)])
+        self.assertEqual({path}, plan.nonfunctional_paths)
+        self.assertEqual({"metadata"}, set(scope.execution_groups(plan.output())))
+        self.assertTrue(plan.output()["configuration"])
+        plan.add("VERSION")
+        self.assertEqual({"metadata", "package"}, set(scope.execution_groups(plan.output())))
+
+    def test_environment_template_ambiguous_or_changed_entries_keep_runtime_checks(self):
+        path = ".env.example"
+        examples = (
+            ("APP_NAME=Gateway\n# Explain.\n", "APP_NAME=Other\n# Explain.\n"),
+            ("FOO=1\n# BAR=2\n", "FOO=1\n# BAR=3\n"),
+            ("FOO=1\n# BAR=2\n", "FOO=1\n# Explain.\n"),
+            ("FOO=1\n# BAR=2\n", "FOO=1\nBAR=2\n"),
+            ("FOO=1\n# Explain.\n", "FOO=1\n# BAR=2\n"),
+            ('FOO="one\n# old\ntwo"\n', 'FOO="one\n# new\ntwo"\n'),
+            ('FOO="one\\"two"\n# old\n', 'FOO="one\\"two"\n# new\n'),
+            ("FOO=one\\\n# old\n", "FOO=one\\\n# new\n"),
+            ("FOO='a=\"'\n# old\n", "FOO='a=\"'\n# new\n"),
+            ("FOO=1 # inline\n# old\n", "FOO=1 # inline\n# new\n"),
+            ("FOO=1\r\n# old\r\n", "FOO=1\r\n# new\r\n"),
+            ("FOO=1\n# old\n", "FOO=1\n# new\u2028BAR=2\n"),
+            ("FOO=1\n# old\n", "FOO=1\n# new"),
+            ("FOO=1\n# old\n", "FOO=1\nFOO=1\n# old\n"),
+            ("FOO=1\n# export BAR=2\n", "FOO=1\n# export BAR=3\n"),
+        )
+        for old, new in examples:
+            with self.subTest(old=old, new=new), \
+                 patch.object(scope, "read_at", side_effect=(old, new)), \
+                 patch.object(scope, "same_mode", return_value=True):
+                plan = scope.compare_plan(self.files, "base", "head", [("M", path)])
+                self.assertTrue(plan.output()["configuration"])
+                self.assertTrue(plan.output()["php"])
+                self.assertTrue(plan.output()["package"])
+                self.assertNotIn(path, plan.nonfunctional_paths)
+        for old, new in ((None, "# new\nFOO=1\n"), ("# old\nFOO=1\n", None),
+                         ("# old\nFOO=1\n", "# new\nFOO=1\n")):
+            with patch.object(scope, "read_at", side_effect=(old, new)), \
+                 patch.object(scope, "same_mode", return_value=False):
+                plan = scope.compare_plan(self.files, "base", "head", [("M", path)])
+                self.assertTrue(plan.output()["php"])
+                self.assertTrue(plan.output()["package"])
+
     def test_configuration_inventory_only(self):
         p = self.plan("docs/CONFIGURATION.md")
         self.assertTrue(p["configuration"])

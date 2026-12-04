@@ -186,6 +186,37 @@ def same_mode(base: str, head: str, path: str) -> bool:
     return old == new and old in (b"100644", b"100755")
 
 
+def env_template_nonfunctional_change(old: str, new: str) -> bool:
+    """Prove only whole-line prose changes in a simple dotenv template.
+
+    Preserve exact ordered active and commented assignments, including
+    duplicates. Do not infer equivalence for multiline/escaped values,
+    nonstandard separators, inline comments or unfamiliar dotenv syntax.
+    The existing broad route handles those valid or invalid inputs.
+    """
+    assignment = re.compile(r"""[A-Z][A-Z0-9_]*=(?:[^\s"'\\#]*|"[^"\\\r\n]*"|'[^'"\\\r\n]*')""")
+    commented_assignment = re.compile(r"^#\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=")
+
+    def entries(source: str) -> tuple[str, ...] | None:
+        if not source.endswith("\n") or re.search(r"[\x00-\x08\x0b-\x1f\x7f\x85\u2028\u2029]", source):
+            return None
+        kept = []
+        for line in source.split("\n"):
+            if not line.strip(" \t"):
+                continue
+            if line.startswith("#"):
+                if commented_assignment.match(line):
+                    kept.append(line)
+                continue
+            if not assignment.fullmatch(line):
+                return None
+            kept.append(line)
+        return tuple(kept)
+
+    before, after = entries(old), entries(new)
+    return old != new and before is not None and before == after
+
+
 def php_nonfunctional_change(old: str, new: str) -> bool:
     if old == new or not shutil.which("php"):
         return False
@@ -1249,10 +1280,19 @@ def compare_plan(files: set[str], base: str, head: str, paths=None, *, log=False
             php_candidate = status == "M" and path.endswith(".php") and matches(
                 path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*", "tests/Unit/*", "tests/Feature/*")
             workflow_candidate = status == "M" and path == ".github/workflows/ci.yml"
+            env_candidate = status == "M" and path == ".env.example"
+            compare_source = check_contract or copy_candidate or php_candidate or workflow_candidate or env_candidate
             previous = read_at(base, path) if (
-                check_contract or copy_candidate or php_candidate or workflow_candidate or
-                (matches(path, "tests/*Test.php") and status != "A")) else None
-            new_source = read_at(head, path) if check_contract or copy_candidate or php_candidate or workflow_candidate else None
+                compare_source or (matches(path, "tests/*Test.php") and status != "A")) else None
+            new_source = read_at(head, path) if compare_source else None
+            if (env_candidate and previous is not None and new_source is not None
+                    and env_template_nonfunctional_change(previous, new_source)
+                    and same_mode(base, head, path)):
+                plan.nonfunctional_paths.add(path)
+                plan.flags.add("configuration")
+                if log:
+                    print(f"Nonfunctional environment-template prose change: {path}")
+                continue
             contract = (not check_contract or previous is None or new_source is None or
                         contract_signature(path, previous) != contract_signature(path, new_source))
             if (php_candidate and (not check_contract or not contract)
