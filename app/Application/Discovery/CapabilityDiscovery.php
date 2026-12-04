@@ -225,7 +225,7 @@ final readonly class CapabilityDiscovery
     private function targets(User $actor, array $scope, ?DiscoveryProfile $profile): Builder
     {
         $query = $this->inventory->discoveryQuery($actor, $scope['view'] === 'operations' ? null : $scope['query'], $scope['connector_type']);
-        $this->catalog->scope($query, $actor);
+        $this->catalog->scope($query, $actor, $scope['connector_type']);
         if ($scope['target_id'] !== null) {
             $query->where('target_id', $scope['target_id']);
         }

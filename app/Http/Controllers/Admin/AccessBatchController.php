@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Application\Access\AccessBatchContext;
+use App\Application\Access\AccessBatchRows;
 use App\Application\Access\AccessBatchWorkflow;
 use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Admin\TargetConnectorAdmin;
@@ -89,11 +91,6 @@ final class AccessBatchController extends Controller
             ...array_diff($existing, [...$pageIds, ...$unavailable]),
             ...($action === 'select-page' ? [...$selectable, ...array_diff($checked, $selectable)] : $checked),
         ]));
-        if (count($ids) > 100) {
-            throw ValidationException::withMessages([
-                'selection' => __('Select at most 100 items for one change. Your previous saved selection is unchanged.'),
-            ]);
-        }
 
         // Authorize the context and validate the subject before writing even a draft.
         $workflow->page($actor, $context, $subject, ['page' => 1, 'membership' => 'all'], []);
@@ -128,7 +125,7 @@ final class AccessBatchController extends Controller
         $filters['page'] = match ($action) {
             'filter', 'selected', 'members' => 1,
             'previous' => max(1, $filters['page'] - 1),
-            'next' => $filters['page'] + 1,
+            'next' => $filters['page'] === PHP_INT_MAX ? PHP_INT_MAX : $filters['page'] + 1,
             default => $filters['page'],
         };
         if ($action === 'selected') {
@@ -160,11 +157,18 @@ final class AccessBatchController extends Controller
         $actor = $this->actor($request);
         $saved = $this->storedReview($request, $actor, $context, $subject, $review);
         $this->navigationContext($request, $context);
+        $fields = $request->validate(['page' => ['nullable', 'integer', 'min:1']]);
+        $count = count($saved['preview']['items']);
+        $lastPage = max(1, intdiv(max(0, $count - 1), AccessBatchContext::PAGE_SIZE) + 1);
+        $page = min((int) ($fields['page'] ?? 1), $lastPage);
+        $preview = $saved['preview'];
+        $preview['items'] = array_slice($preview['items'], AccessBatchRows::offset($page), AccessBatchContext::PAGE_SIZE);
 
         return view('admin.access-batches.review', [
             'context' => $context,
             'subjectId' => $subject,
-            'preview' => $saved['preview'],
+            'preview' => $preview,
+            'reviewPage' => $page, 'reviewLastPage' => $lastPage, 'reviewCount' => $count,
             'reviewId' => $review,
             'collectionUrl' => $this->collectionUrl($context, $subject, [
                 'membership' => 'selected', 'intent' => $saved['preview']['intent'],
@@ -255,7 +259,7 @@ final class AccessBatchController extends Controller
     private function filters(Request $request): array
     {
         $fields = $request->validate([
-            'page' => ['nullable', 'integer', 'min:1', 'max:1000000'],
+            'page' => ['nullable', 'integer', 'min:1'],
             'search' => ['nullable', 'string', 'max:160'],
             'membership' => ['nullable', Rule::in(['members', 'available', 'all', 'selected'])],
             'connector_type' => ['nullable', 'string', 'max:64'],
@@ -353,7 +357,7 @@ final class AccessBatchController extends Controller
     {
         $message = match ($exception->getMessage()) {
             'batch_invalid_context' => __('This access operation is unavailable. Return to the relevant group or user.'),
-            'batch_invalid_selection' => __('Select between 1 and 100 valid items, then review the change again.'),
+            'batch_invalid_selection' => __('Select valid items, then review the change again.'),
             'batch_selection_unavailable' => __('A selected item is no longer available. Review the selected list and remove unavailable items. Nothing was changed.'),
             'batch_review_invalid', 'batch_review_expired' => __('This review has expired or is no longer valid. Your selection is kept; review it again before saving.'),
             'batch_review_stale' => __('Membership or access settings changed after your review. Nothing was changed. Review the current state before confirming again.'),

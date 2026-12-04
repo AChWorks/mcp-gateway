@@ -308,6 +308,70 @@ final class ChatGptFileCapacityTest extends TestCase
         self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
     }
 
+    public function test_configured_capacity_above_old_ceilings_reserves_metadata_only_without_overflow(): void
+    {
+        config([
+            'bridge.file_input.capacity.max_active' => 40,
+            'bridge.file_input.capacity.wordpress_max_active' => 30,
+            'bridge.file_input.capacity.ssh_max_active' => 30,
+            'bridge.file_input.capacity.max_reserved_bytes' => 2147483648,
+        ]);
+        $capacity = app(ChatGptFileCapacity::class);
+        $leases = [];
+        try {
+            // Reservation metadata only: no signed GET and no real disk allocation.
+            for ($i = 0; $i < 20; $i++) {
+                $leases[] = $capacity->reserve('wordpress', 33554432, 30);
+            }
+            $leases[] = $capacity->reserve('ssh', 100663296, 30);
+            self::assertSame(21, DB::table('chatgpt_file_admission_leases')->count());
+            self::assertSame(872415232, (int) DB::table('chatgpt_file_admission_leases')->sum('reserved_bytes'));
+            // A tighter existing operator budget takes effect on NEW admissions;
+            // no active reservation is removed or shortened.
+            config(['bridge.file_input.capacity.max_reserved_bytes' => 800000000]);
+            try {
+                $capacity->reserve('ssh', 1, 30);
+                self::fail('Existing reservations exceed the changed operator budget.');
+            } catch (OutboundRequestException $e) {
+                self::assertSame('file_capacity_exceeded', $e->reason);
+            }
+            self::assertSame(21, DB::table('chatgpt_file_admission_leases')->count());
+        } finally {
+            foreach ($leases as $lease) {
+                $lease->release();
+            }
+        }
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
+
+        // Test integer representation, not physical storage capacity.
+        config(['bridge.file_input.capacity.max_reserved_bytes' => PHP_INT_MAX]);
+        $lease = $capacity->reserve('ssh', intdiv(PHP_INT_MAX, 2), 30);
+        try {
+            $one = $capacity->reserve('wordpress', 1, 30);
+            try {
+                self::assertSame(PHP_INT_MAX, (int) DB::table('chatgpt_file_admission_leases')->sum('reserved_bytes'));
+                try {
+                    $capacity->reserve('wordpress', 1, 30);
+                    self::fail('Aggregate capacity arithmetic overflowed.');
+                } catch (OutboundRequestException $e) {
+                    self::assertSame('file_capacity_exceeded', $e->reason);
+                }
+            } finally {
+                $one->release();
+            }
+        } finally {
+            $lease->release();
+        }
+        try {
+            $capacity->reserve('ssh', intdiv(PHP_INT_MAX, 2) + 1, 30);
+            self::fail('An unrepresentable reservation must not wrap.');
+        } catch (OutboundRequestException $e) {
+            self::assertSame('file_capacity_exceeded', $e->reason);
+        }
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
+        Http::assertNothingSent();
+    }
+
     public function test_oversized_single_reservation_and_mode_budgets_are_bounded(): void
     {
         config()->set('bridge.file_input.capacity.max_reserved_bytes', 1048576);
@@ -325,7 +389,7 @@ final class ChatGptFileCapacityTest extends TestCase
 
         config()->set('bridge.file_input.capacity.max_reserved_bytes', PHP_INT_MAX);
         config()->set('bridge.file_input.capacity.max_active', PHP_INT_MAX);
-        self::assertSame(536870912, $capacity->limits()['max_reserved_bytes']);
-        self::assertSame(16, $capacity->limits()['max_active']);
+        self::assertSame(PHP_INT_MAX, $capacity->limits()['max_reserved_bytes']);
+        self::assertSame(PHP_INT_MAX, $capacity->limits()['max_active']);
     }
 }

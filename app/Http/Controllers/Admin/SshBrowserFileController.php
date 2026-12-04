@@ -34,11 +34,12 @@ final class SshBrowserFileController extends Controller
         } catch (SshTargetConnectionException $exception) {
             return $this->failed($exception->reason);
         }
-        $maxKiB = (int) ceil($this->files->limits()['max_bytes'] / 1024);
+        $maxBytes = $this->files->limits()['max_bytes'];
+        $maxKiB = intdiv($maxBytes, 1024) + (int) ($maxBytes % 1024 !== 0);
         $input = $request->validate([
             'local_file' => ['required', 'file', 'max:'.$maxKiB],
-            'destination' => ['required', 'string', 'max:1024'],
-            'private_staging_dir' => ['required', 'string', 'max:1024'],
+            'destination' => ['required', 'string'],
+            'private_staging_dir' => ['required', 'string'],
             'overwrite' => ['sometimes', 'accepted'],
         ]);
 
@@ -49,9 +50,11 @@ final class SshBrowserFileController extends Controller
         }
 
         $size = filesize($sourcePath);
+        if (! is_int($size) || $size > $maxBytes) {
+            return $this->failed('file_too_large');
+        }
         $hash = hash_file('sha256', $sourcePath);
-        if (! is_int($size) || $size > $this->files->limits()['max_bytes']
-            || ! is_string($hash)) {
+        if (! is_string($hash)) {
             return $this->failed('file_too_large');
         }
 
@@ -95,7 +98,7 @@ final class SshBrowserFileController extends Controller
             return $this->failed($exception->reason);
         }
         $input = $request->validate([
-            'path' => ['required', 'string', 'max:1024'],
+            'path' => ['required', 'string'],
         ]);
         try {
             $file = $this->files->download($user, $target, $input['path'], [

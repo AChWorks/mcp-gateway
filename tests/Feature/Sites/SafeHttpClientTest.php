@@ -380,10 +380,10 @@ final class SafeHttpClientTest extends TestCase
         }
     }
 
-    public function test_operator_config_cannot_disable_the_absolute_response_size_ceiling(): void
+    public function test_per_operation_config_cannot_bypass_the_default_buffered_response_ceiling(): void
     {
         config()->set('bridge.http.max_response_bytes', PHP_INT_MAX);
-        Http::fake(fn (Request $request) => Http::response(str_repeat('z', SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES + 1), 200));
+        Http::fake(fn (Request $request) => Http::response(str_repeat('z', SafeHttpClient::DEFAULT_BUFFERED_MAX_RESPONSE_BYTES + 1), 200));
 
         /** @var SafeHttpClient $client */
         $client = app(SafeHttpClient::class);
@@ -393,8 +393,30 @@ final class SafeHttpClientTest extends TestCase
             self::fail('Absolute response safety ceiling was bypassed.');
         } catch (OutboundRequestException $exception) {
             self::assertSame('response_too_large', $exception->reason);
-            self::assertSame(SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES, $exception->details['limit_bytes']);
+            self::assertSame(SafeHttpClient::DEFAULT_BUFFERED_MAX_RESPONSE_BYTES, $exception->details['limit_bytes']);
         }
+    }
+
+    public function test_deployment_buffered_budget_can_exceed_the_default_without_bypassing_per_operation_limits(): void
+    {
+        $body = str_repeat('z', 9 * 1048576);
+        config()->set('bridge.http.buffered_max_response_bytes', 10 * 1048576);
+        config()->set('bridge.http.max_response_bytes', 9 * 1048576);
+        Http::fake(fn (Request $request) => Http::response($body, 200));
+        $client = app(SafeHttpClient::class);
+        self::assertSame($body, $client->get('https://wp.example.test/.well-known/oauth-protected-resource')->body);
+
+        Http::swap(new Factory);
+        Http::fake(fn (Request $request) => Http::response($body, 200));
+        try {
+            $client->postJson('https://wp.example.test/mcp', [], [], 8 * 1048576);
+            self::fail('The independent operation budget must still apply.');
+        } catch (OutboundRequestException $exception) {
+            self::assertSame('response_too_large', $exception->reason);
+            self::assertSame(8 * 1048576, $exception->details['limit_bytes']);
+        }
+        config()->set('bridge.http.buffered_max_response_bytes', 0);
+        self::assertSame(SafeHttpClient::DEFAULT_BUFFERED_MAX_RESPONSE_BYTES, SafeHttpClient::bufferedResponseCeilingBytes());
     }
 
     public function test_response_limit_is_normalized_across_success_and_error_statuses(): void

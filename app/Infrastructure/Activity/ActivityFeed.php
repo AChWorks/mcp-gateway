@@ -37,13 +37,19 @@ final readonly class ActivityFeed
         }
 
         $perPage = max(1, min((int) config('activity.page_size_max', 100), $perPage));
-        $maxRows = max(1, (int) config('activity.max_rows', 5000));
-        $maxPage = intdiv($maxRows + $perPage - 1, $perPage) + 1;
-        $page = max(1, min($maxPage, $page));
+        // Retention controls pruning, not the set of readable retained rows.
+        // Scheduled pruning can leave more rows than its configured target.
+        $page = max(1, $page);
         $targetId = $this->filter($targetId, 64);
         $operation = $this->filter($operation, 128);
         if ($correlationId !== null && ! Str::isUuid($correlationId)) {
             throw new InvalidArgumentException('Invalid diagnostic reference.');
+        }
+
+        // Offset arithmetic must remain an integer on PHP and the SQL driver.
+        // A page beyond that addressable row space is necessarily empty.
+        if ($page - 1 > intdiv(PHP_INT_MAX, $perPage)) {
+            return ['items' => [], 'page' => $page, 'per_page' => $perPage, 'has_more' => false];
         }
 
         // Activity visibility is the intersection of Target visibility AND

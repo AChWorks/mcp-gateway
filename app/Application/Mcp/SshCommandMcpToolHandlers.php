@@ -154,6 +154,7 @@ final readonly class SshCommandMcpToolHandlers
                     ? 'SSH Target is unavailable.'
                     : 'SSH command could not be started safely.',
                 'next_step' => OperationDiagnostics::nextStep($code),
+                ...OperationDiagnostics::rateLimitRetry($code, $observed),
                 ...($limits !== [] ? ['effective_limits' => [
                     'max_command_bytes' => $limits['max_bytes'],
                     'max_timeout_seconds' => $limits['max_seconds'],

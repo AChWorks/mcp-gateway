@@ -61,7 +61,7 @@ final readonly class WordpressTargetOperations
         $ability = $this->optional($ability);
         $namespace = $this->optional($namespace);
         $search = $this->optional($search);
-        if ($page < 1 || $page > 100000 || $per_page < 1 || $per_page > 100
+        if ($page < 1 || $per_page < 1 || $per_page > 100
             || $this->invalidFilter($ability) || $this->invalidFilter($namespace) || $this->invalidFilter($search)
             || ($ability !== null && ($page !== 1 || $per_page !== 10 || $namespace !== null || $search !== null))) {
             return $this->failed($operation, $target, 'invalid_input', 'Invalid WordPress catalog arguments.');
@@ -258,13 +258,13 @@ final readonly class WordpressTargetOperations
         }
 
         $throughAi = $clientId !== null || $profileKey !== null || $profileGeneration !== null;
-        if ($title === '' || mb_strlen($title) > 200 || strlen($content) > 65536
-            || trim($content) === ''
+        if ($title === '' || trim($content) === ''
+            || ! mb_check_encoding($title, 'UTF-8') || ! mb_check_encoding($content, 'UTF-8')
             || preg_match('/^[A-Za-z0-9_.:-]{8,128}$/D', $operationId) !== 1
             || ($throughAi && ($clientId === null || $clientId === ''
                 || $profileKey === null || $profileKey === ''
                 || $profileGeneration === null || $profileGeneration < 1))) {
-            return $this->failed($operation, $target, 'invalid_input', 'Invalid bounded WordPress post input or operation identity.');
+            return $this->failed($operation, $target, 'invalid_input', 'Invalid WordPress post input or operation identity.');
         }
 
         // The initial positive grant is an immutable admission ceiling.
@@ -284,6 +284,9 @@ final readonly class WordpressTargetOperations
             return $this->failed($operation, $target, 'target_paused', 'This Target is paused by the Gateway Owner.');
         }
 
+        // The authenticated MCP ingress already bounds the whole encoded request;
+        // the Bridge independently validates its actual provider envelope. Do not
+        // apply a smaller generic Ability budget to this distinct publish grant.
         $input = [
             'action' => 'create',
             'post_type' => 'post',

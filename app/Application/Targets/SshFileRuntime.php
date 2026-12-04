@@ -36,7 +36,10 @@ final readonly class SshFileRuntime
 {
     use StreamsSshFiles;
 
-    private const MAX_PATH_BYTES = 1024;
+    // The pinned SFTP SDK splits a byte offset using division by 2^32
+    // (binary64 arithmetic). MCP JSON clients also need exact integers.
+    // 2^53-1 is the interoperable exact position, not a transfer allocation.
+    public const MAX_EXACT_OFFSET = 9007199254740991;
 
     private const MAX_LIST_ITEMS = 100;
 
@@ -182,7 +185,7 @@ final readonly class SshFileRuntime
             // public ssh-file-read Tool's ceiling.
             $maxReadBytes = max($maxReadBytes, $this->settings->sshJobOutputWindowBytes());
         }
-        if ($offset < 0 || $offset > 1099511627776 || $length < 1 || $length > $maxReadBytes) {
+        if ($offset < 0 || $offset > self::MAX_EXACT_OFFSET || $length < 1 || $length > $maxReadBytes) {
             throw new SshTargetConnectionException('invalid_input');
         }
         $this->validatePrecondition($expectedSize, $expectedMtime);
@@ -200,6 +203,11 @@ final readonly class SshFileRuntime
                     $before = $this->stableRegularFile($sftp, $path);
                     $this->requireVersion($before, $expectedSize, $expectedMtime);
                     $bytesToRead = max(0, min($length, $before['size'] - $offset));
+                    if ($bytesToRead > self::MAX_EXACT_OFFSET - $offset) {
+                        throw new SshTargetConnectionException('invalid_input', [
+                            'gateway_error_message' => 'SFTP byte range exceeds the exact offset representation.',
+                        ]);
+                    }
                     if ($additionalPermissions !== []) {
                         $assertAuthority();
                     }
@@ -756,9 +764,7 @@ final readonly class SshFileRuntime
 
     private function validatePath(string $path): void
     {
-        if ($path === '' || strlen($path) > self::MAX_PATH_BYTES || ! str_starts_with($path, '/')
-            || ! mb_check_encoding($path, 'UTF-8')
-            || preg_match('/[\x00-\x1F\x7F]/', $path) === 1) {
+        if (! SshNativePath::valid($path)) {
             throw new SshTargetConnectionException('invalid_input');
         }
     }
@@ -857,7 +863,7 @@ final readonly class SshFileRuntime
             throw new SshTargetConnectionException('unsupported_file_type');
         }
         if (! isset($attributes['size'], $attributes['mtime'])
-            || ! is_int($attributes['size']) || ! is_int($attributes['mtime'])) {
+            || ! is_int($attributes['size']) || $attributes['size'] < 0 || ! is_int($attributes['mtime'])) {
             throw new SshTargetConnectionException('file_unavailable');
         }
 

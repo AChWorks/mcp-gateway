@@ -107,7 +107,7 @@ Values below are the defaults in the sample template, **not necessarily** the pr
 | Key | Sample default | Effect / operator note |
 | --- | --- | --- |
 | `ACTIVITY_RETENTION_DAYS` | `30` days | Age-based activity-metadata retention; effective minimum 1 day |
-| `ACTIVITY_MAX_ROWS` | `5000` rows | Target maximum after scheduled pruning; transient overage is possible |
+| `ACTIVITY_MAX_ROWS` | `5000` rows | Target maximum after scheduled pruning; transient overage is possible. All still-retained authorized rows are pageable; this is not a read ceiling. |
 | `ACTIVITY_PAGE_SIZE_MAX` | `100` rows | Maximum items per Activity page; clamped to 1–100 |
 | `ACTIVITY_DIAGNOSTIC_CODE_MAX_BYTES` | `4096` bytes | Owner-configurable budget for retained original structured error codes; explicit truncation, minimum 128 bytes |
 | `ACTIVITY_DIAGNOSTIC_MESSAGE_MAX_BYTES` | `65536` bytes | Owner-configurable budget for actual observed error messages; credential values selectively redacted, truncation marked, minimum 1024 bytes |
@@ -174,15 +174,16 @@ These settings are reused by registered REST API connectors, starting with Arvan
 | `BRIDGE_OAUTH_FLOW_TTL_SECONDS` | `600` seconds | WordPress Target authorization flow state lifetime |
 | `BRIDGE_REMOTE_CONNECT_TIMEOUT_SECONDS` | `2` seconds | Outbound WP AI Bridge connection timeout |
 | `BRIDGE_REMOTE_REQUEST_TIMEOUT_SECONDS` | `5` seconds | Outbound WP AI Bridge request timeout |
+| `GATEWAY_HTTP_BUFFERED_MAX_BYTES` | `8388608` bytes (8 MiB) | Deployment-wide decoded body budget for ordinary buffered HTTP and native MCP responses. Effective per-operation budget is the smaller of this value and the requested operation budget. Tune against measured JSON shape, concurrent workers and PHP memory; independent of streamed files. Nonpositive values retain the default. |
 | `BRIDGE_REMOTE_MAX_RESPONSE_BYTES` | `65536` bytes (64 KiB) | Bounded regular Bridge metadata/OAuth response size |
-| `BRIDGE_REMOTE_READONLY_TOOL_MAX_RESPONSE_BYTES` | `262144` bytes (256 KiB) | Larger read-only Bridge MCP tool budget, still subject to the transport hard ceiling |
+| `BRIDGE_REMOTE_READONLY_TOOL_MAX_RESPONSE_BYTES` | `262144` bytes (256 KiB) | Larger read-only Bridge MCP tool budget, still subject to the deployment-wide buffered budget |
 | `CHATGPT_FILEPARAMS_ENABLED` | `false` (OFF, including absent key) | Native ChatGPT FileParams discovery for `target-file-input` and `wordpress-file-input` is deliberately parked. OFF omits both tools from MCP discovery/calls; only a separately approved future real-host acceptance should set TRUE. Does **not** affect standard MCP SFTP read/write, authorized SSH browser upload/download, authenticated SSH binary sidecar, or WordPress native Abilities. Refresh the ChatGPT connection/tool catalog after changing. |
-| `CHATGPT_WP_FILE_MAX_BYTES` | `8388608` bytes (8 MiB) | Bounded WordPress-mode ChatGPT file-param private staging, source-clamped to 1–67108864 bytes (64 MiB); **not** the ordinary JSON-response or SSH whole-file limit. Effective Bridge/provider/host limits may be stricter. |
+| `CHATGPT_WP_FILE_MAX_BYTES` | `8388608` bytes (8 MiB) | Bounded WordPress-mode ChatGPT file-param private staging, operator-configured positive byte budget; **not** the ordinary JSON-response or SSH whole-file limit. Effective Bridge/provider/host limits may be stricter. |
 | `CHATGPT_WP_FILE_MAX_SECONDS` | `120` seconds | End-to-end source file download **plus** WordPress private lease append/verify deadline; source-clamped to 1–120 s. This is an operator private environment setting, not yet an Admin override. |
-| `CHATGPT_FILE_MAX_ACTIVE` | `4` requests | Global maximum concurrent signed-file transfers across eligible WordPress and SSH Targets; source-clamped to 1–16 and enforced through a DB-serialized lease. |
-| `CHATGPT_FILE_WP_MAX_ACTIVE` | `2` requests | WordPress FileParams mode maximum within the global active pool; source-clamped to 1–16. |
-| `CHATGPT_FILE_SSH_MAX_ACTIVE` | `2` requests | SSH FileParams mode maximum within the global active pool; source-clamped to 1–16 and independently gated by optional SFTP whole-file mode. |
-| `CHATGPT_FILE_MAX_RESERVED_BYTES` | `134217728` bytes (128 MiB) | Worst-case **combined local temp-spool reservation** for all active FileParams requests, source-clamped to 1 MiB–512 MiB. WordPress HTTP uses a single caller-owned spill stream (no intermediate response copy) and reserves **1×** its full per-file max; SSH uses this same source spool plus a second SFTP verification spool, reserving **2×**. Linux FD-level regressions check both physical spill counts. Admission must occur before fetching any signed URL. This is not a limit on ordinary file endpoints or remote storage. |
+| `CHATGPT_FILE_MAX_ACTIVE` | `4` requests | Global maximum concurrent signed-file transfers across eligible WordPress and SSH Targets; operator-configured (minimum fallback 1), enforced through a DB-serialized lease. |
+| `CHATGPT_FILE_WP_MAX_ACTIVE` | `2` requests | WordPress FileParams mode maximum within the global active pool; operator-configured (minimum fallback 1). |
+| `CHATGPT_FILE_SSH_MAX_ACTIVE` | `2` requests | SSH FileParams mode maximum within the global active pool; operator-configured (minimum fallback 1) and independently gated by optional SFTP whole-file mode. |
+| `CHATGPT_FILE_MAX_RESERVED_BYTES` | `134217728` bytes (128 MiB) | Worst-case **combined local temp-spool reservation** for all active FileParams requests, operator-configured (existing minimum fallback 1 MiB; exact integer accounting). Size against real worker and temporary storage capacity; no automatic disk allocation or fixed 512 MiB maximum. WordPress HTTP uses a single caller-owned spill stream (no intermediate response copy) and reserves **1×** its full per-file max; SSH uses this same source spool plus a second SFTP verification spool, reserving **2×**. Linux FD-level regressions check both physical spill counts. Admission must occur before fetching any signed URL. This is not a limit on ordinary file endpoints or remote storage. |
 | `BRIDGE_TIMING_ENABLED` | `false` | Opt-in, request-local WordPress operation timings in the existing scoped Activity/AI diagnostics; no new service, logging store or HTTP endpoint |
 | `BRIDGE_TIMING_MINIMUM_MS` | `1500` ms | Only successful requests at/above this total Gateway handler time are retained; when enabled, downstream connector failures retain timing. Pre-dispatch rejections (unknown Target, invalid input, missing permission or paused Target) do not retain timing, preserving access-probe isolation. Clamped to 0–1,800,000 ms. Use `0` only during bounded testing. |
 
@@ -190,13 +191,14 @@ Timing diagnostics are limited to fixed numeric phase durations and observed req
 
 Remote timeout/response settings are **budgets**, not guarantees of response speed or permission to bypass DNS pinning, SSRF checks, TLS verification, host-key verification or OAuth permissions.
 
-### Direct SSH whole-file and verification bounds
+### Direct SSH whole-file, Job capture and verification bounds
 
 | Key | Example / fresh-install behavior | Effect / operator note |
 | --- | --- | --- |
 | `SSH_FILE_TRANSFER_ENABLED` | `true` for **new installer/template**; `false` when absent | Authenticated SSH Direct whole-file browser/HTTPS exchange only. Existing private `.env` is preserved during updates. It enables the same SFTP backend that optional ChatGPT `target-file-input` SSH mode uses, but does not prove the ChatGPT host delivers a file. Real host, client, Target and resource admission remain required. |
-| `SSH_FILE_TRANSFER_MAX_BYTES` | `8388608` bytes (8 MiB) | Default per-object whole-file size budget; independent of separately Owner-configured SFTP per-call windows (16 KiB defaults) and PHP/proxy caps |
+| `SSH_FILE_TRANSFER_MAX_BYTES` | `8388608` bytes (8 MiB) | Default per-object whole-file size budget; bounded by exact SFTP offset representation (2^53−1 bytes), not a fixed 64 MiB allocation; independent of separately Owner-configured SFTP per-call windows (16 KiB defaults) and PHP/proxy caps |
 | `SSH_FILE_TRANSFER_MAX_SECONDS` | `30` seconds | Synchronous whole-file deadline, clamped to 1–3600 s; independent of SSH Job lifetime, supported HTTP/PHP/proxy/client windows and the short signed-source fetch |
+| `SSH_JOB_OUTPUT_CAPTURE_BYTES` | `1048576` bytes (1 MiB) per stream | Operator-managed positive byte budget for each newly admitted Job stdout/stderr. Persisted per Job, independent of output read windows, script input and regular files. Choose against remote filesystem capacity, concurrent Jobs and retention; maximum exact SFTP position is 2^53−1, not a promise of physical capacity. Invalid new-admission configuration is diagnosed without blocking existing Job recovery. |
 | `SSH_VERIFY_MAX_ATTEMPTS_PER_MINUTE` | `6` attempts/minute | SSH credential verification admission by Target; not a transfer throughput rate |
 | `SSH_VERIFY_DECAY_SECONDS` | `60` seconds | SSH credential verification admission decay period |
 | `SSH_VERIFY_LEASE_SECONDS` | `30` seconds | SSH verification admission lease |
@@ -332,18 +334,20 @@ database-backed Owner control, **not** an invented `.env` key. In particular,
 | Setting | Default | Owner range | Meaning |
 | --- | ---: | ---: | --- |
 | `ssh_command_timeout_seconds` | 15 s | 15–600 s | Selected native SSH exec-phase or staged synchronous script whole-operation timeout; actual supported host/HTTP/MCP path must be qualified |
+| `ssh_command_operations_per_minute` | 30 | 1–4,294,967,295 | Existing shared 60-second per-Target command admission; independent of SFTP, login verification and active Job budgets |
+| `ssh_file_operations_per_minute` | 30 | 1–4,294,967,295 | Existing shared 60-second per-Target SFTP admission across inline, whole-file and other operations using the SFTP runtime |
 | `ssh_command_max_kib` | 8 KiB | 8–512 KiB | Raw UTF-8 native command or staged synchronous script input bytes |
 | `ssh_command_stdout_kib` | 16 KiB | 16–512 KiB | Captured command stdout before discarding further output |
 | `ssh_command_stderr_kib` | 8 KiB | 8–512 KiB | Captured command stderr before discarding further output |
 | `ssh_job_max_script_kib` | 16 KiB | 16–512 KiB | Entire staged Job script bytes; internal verified SFTP chunks stay bounded |
-| `ssh_job_output_window_kib` | 16 KiB | 16–512 KiB | Per-call Job spool read; 1 MiB retained stream quota unchanged |
+| `ssh_job_output_window_kib` | 16 KiB | 16–512 KiB | Per-call Job spool read; total per-stream capture is independently set by the Job admission snapshot of `SSH_JOB_OUTPUT_CAPTURE_BYTES` |
 | `ssh_file_read_window_kib` | 16 KiB | 16–512 KiB | Per-call ordinary SFTP read |
 | `ssh_file_write_window_kib` | 16 KiB | 16–512 KiB | Per-call ordinary SFTP decoded write (Base64 expands over the wire) |
 | `ssh_file_list_name_kib` | 16 KiB | 16–512 KiB | Maximum aggregate UTF-8 names per SFTP directory page; each page retains at most 100 entries and has a signed continuation cursor |
 | `wp_ability_input_kib` | 1024 KiB (1 MiB) | 16–4096 KiB | Byte budget of the JSON-encoded input to one WordPress Ability; the complete JSON-RPC request must separately fit Bridge, Gateway, proxy and client limits |
 | `dcr_registration_capacity` | 1024 clients | 16–65536 clients | Maximum active/unretired OAuth DCR identities; 15 successful registrations/hour, public enablement and safe reclamation policy are unchanged |
 
-All newly added controls are nullable typed columns and preserve each unaffected prior effective default. The wider columns accept values that were not representable by prior `unsignedTinyInteger` schema. A rollback that would truncate or discard Owner settings **fails closed**; reset non-legacy settings and lower incompatible values through the authorized Admin first. The settings service applies any nonempty delta of registered setting keys under the current revision lock. Omitted settings remain unchanged; an explicit blank resets that override. No release-specific form layouts or field counts are required.
+Controls use the existing versioned operational-settings record and typed audit. The two SSH operation-rate values use its existing JSON override column; no schema migration is needed. The unsigned INT audit representation sets their upper bound; it is not a throughput promise. Existing windows and counters are retained on settings changes; each new admission uses the current effective budget. A rate rejection includes the observed remaining seconds when known, not a fixed new wait. Other controls may use nullable typed columns. All unaffected effective defaults are preserved. The wider columns accept values that were not representable by prior `unsignedTinyInteger` schema. A rollback that would truncate or discard Owner settings **fails closed**; reset non-legacy settings and lower incompatible values through the authorized Admin first. The settings service applies any nonempty delta of registered setting keys under the current revision lock. Omitted settings remain unchanged; an explicit blank resets that override. No release-specific form layouts or field counts are required.
 
 A 512 KiB decoded/raw Tool input is not a 512 KiB JSON HTTP request. For example, a 512 KiB binary SFTP write becomes **699,052 Base64 characters**, before JSON-RPC metadata. The default `MCP_MAX_BODY_BYTES` is 1 MiB **of the entire incoming request**; UTF-8 string escaping and other fields can exceed it despite a valid raw byte budget. The MCP SDK may also duplicate returned arrays as textual and structured content, so two simultaneously large captured command streams can exceed a client's result limit. For PHP clients, use canonical JSON encoding with `JSON_UNESCAPED_SLASHES` for Base64 (or reduce the window); default slash-escaping can nearly double its HTTP size. The source tests cover bounded representative bodies, not all possible client encodings. Measure/qualify the real host and client path; use smaller windows or the detached Job/whole-file route when appropriate.
 

@@ -166,6 +166,23 @@ final class ActivityRecorder
     }
 
     /**
+     * Required transactional evidence for a bounded working set of mutations.
+     * The caller owns the transaction and must not swallow an insert failure.
+     *
+     * @param  list<array{string,string,string,?Target,?string}>  $events
+     */
+    public function recordRequiredBatch(array $events): void
+    {
+        $rows = [];
+        foreach ($events as $event) {
+            $rows[] = $this->row(...$this->normalized(...$event));
+        }
+        if ($rows !== []) {
+            DB::table('activity_events')->insert($rows);
+        }
+    }
+
+    /**
      * @return array{string,string,string,?Target,?string}
      */
     private function normalized(
@@ -194,6 +211,23 @@ final class ActivityRecorder
         array $safeDetails = [],
         ?ActivityAttribution $attribution = null,
     ): void {
+        DB::table('activity_events')->insert($this->row($correlationId, $operation, $outcome,
+            $target, $errorCode, $safeDetails, $attribution));
+    }
+
+    /**
+     * @param  array<string,mixed>  $safeDetails
+     * @return array<string,mixed>
+     */
+    private function row(
+        string $correlationId,
+        string $operation,
+        string $outcome,
+        ?Target $target,
+        ?string $errorCode,
+        array $safeDetails = [],
+        ?ActivityAttribution $attribution = null,
+    ): array {
         [$actorType, $actorId, $clientHash] = $attribution === null
             ? $this->actor()
             : [$attribution->actorType, $attribution->actorId, $attribution->clientHash];
@@ -203,7 +237,7 @@ final class ActivityRecorder
             ? $attribution->clientProfileKey
             : ($context instanceof VerifiedExecutionContext ? $context->profileKey : $request?->attributes->get('oauth_client_profile_key'));
 
-        DB::table('activity_events')->insert([
+        return [
             'id' => (string) Str::ulid(),
             'correlation_id' => $correlationId,
             'actor_type' => $actorType,
@@ -221,7 +255,7 @@ final class ActivityRecorder
             'diagnostic_context' => $safeDetails === [] ? null
                 : json_encode($safeDetails, JSON_THROW_ON_ERROR),
             'created_at' => now(),
-        ]);
+        ];
     }
 
     /** @return array{string,?string,?string} */

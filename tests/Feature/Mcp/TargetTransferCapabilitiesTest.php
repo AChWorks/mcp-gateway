@@ -46,6 +46,9 @@ final class TargetTransferCapabilitiesTest extends TestCase
         self::assertSame('/mcp/file-transfer/ssh/secure-ssh/download', $mode['endpoints']['download']['path']);
         self::assertSame(5 * 1024 * 1024 + 13, $mode['max_object_bytes']);
         self::assertSame(23, $mode['max_operation_seconds']);
+        self::assertSame(3072, $mode['endpoints']['upload']['header_metadata_max_bytes']);
+        self::assertSame('application/vnd.mcp-gateway.ssh-file.v2', $mode['endpoints']['upload']['body_metadata']['content_type']);
+        self::assertSame(1048576, $mode['endpoints']['upload']['body_metadata']['max_metadata_bytes']);
         DB::table('operational_settings')->where('id', 1)->update(['ssh_transfer_max_seconds' => 3600]);
         app()->forgetInstance(OperationalSettings::class);
         $extended = app(TargetMcpToolHandlers::class)->targetContext($owner, $ssh->target_id)['target']['file_transfer']['whole_file_modes'][0];

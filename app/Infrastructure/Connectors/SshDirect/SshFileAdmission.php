@@ -2,15 +2,17 @@
 
 namespace App\Infrastructure\Connectors\SshDirect;
 
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshTargetConnectionException;
 use Closure;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
 
 /** Target-isolated finite SFTP admission, separate from login and command quotas. */
-final class SshFileAdmission
+final readonly class SshFileAdmission
 {
+    public function __construct(private OperationalSettings $settings) {}
+
     public function run(string $targetRecordId, Closure $operation, ?int $operationDeadlineNs = null): mixed
     {
         $key = 'ssh-file:'.hash('sha256', $targetRecordId);
@@ -36,10 +38,7 @@ final class SshFileAdmission
 
         try {
             try {
-                if (RateLimiter::tooManyAttempts($key.':rate', 30)) {
-                    throw new SshTargetConnectionException('rate_limited');
-                }
-                RateLimiter::hit($key.':rate', 60);
+                SshOperationRate::admit($key.':rate', $this->settings->sshFileOperationsPerMinute());
             } catch (SshTargetConnectionException $exception) {
                 throw $exception;
             } catch (Throwable) {

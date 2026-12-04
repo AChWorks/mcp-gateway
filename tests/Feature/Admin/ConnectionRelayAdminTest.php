@@ -7,6 +7,7 @@ use App\Application\Targets\ConnectionRelayAdministration;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetConnectionService;
 use App\Application\Targets\SshTargetRegistration;
+use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
@@ -21,6 +22,7 @@ use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Models\User;
+use App\Support\CorrelationId;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -339,6 +341,68 @@ SH
         ])->assertSessionHasNoErrors();
         self::assertTrue($relay->fresh()->enabled);
         self::assertSame(3, $relay->fresh()->lifecycle_revision);
+    }
+
+    public function test_relay_availability_fanout_uses_bounded_bulk_writes_and_preserves_each_audit(): void
+    {
+        $relay = $this->readyRelay();
+        $owner = $this->user('owner');
+        $this->actingAs($owner);
+        request()->setUserResolver(static fn (): User => $owner);
+        $reference = (string) Str::uuid();
+        request()->attributes->set(CorrelationId::ATTRIBUTE, $reference);
+        $ids = [];
+        $rows = [];
+        for ($index = 0; $index < 130; $index++) {
+            $id = (string) Str::ulid();
+            $ids[] = $id;
+            $rows[] = [
+                'id' => $id, 'target_id' => 'fanout-'.$index, 'display_name' => 'Fanout fixture',
+                'connector_type' => $index % 2 === 0 ? 'ssh_direct' : 'wp_ai_bridge',
+                'connection_state' => 'disconnected', 'relay_record_id' => $relay->id,
+                'transport_revision' => 1, 'last_tested_at' => now(),
+                'created_at' => now(), 'updated_at' => now(),
+            ];
+        }
+        foreach (array_chunk($rows, 50) as $chunk) {
+            DB::table('targets')->insert($chunk);
+        }
+        $unrelated = Target::query()->create(['target_id' => 'unrelated-fanout', 'display_name' => 'Unrelated', 'connector_type' => 'ssh_direct']);
+        $bindings = app(ConnectionRelayAdministration::class);
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $changed = $bindings->setEnabled($relay, 1, false);
+            $queries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertTrue($changed);
+        self::assertLessThanOrEqual(12, count($queries), 'Only bounded multi-row writes, no per-target refresh.');
+        self::assertSame(130, DB::table('targets')->whereIn('id', $ids)->where('transport_revision', 2)->whereNull('last_tested_at')->count());
+        self::assertSame(0, $unrelated->fresh()->transport_revision);
+        $events = DB::table('activity_events')->where('operation', 'target-relay-disabled')->get();
+        self::assertCount(130, $events);
+        self::assertEqualsCanonicalizing($ids, $events->pluck('target_record_id')->all());
+        foreach ($events as $event) {
+            self::assertSame($reference, $event->correlation_id);
+            self::assertSame('administrator', $event->actor_type);
+            self::assertSame((string) $owner->id, $event->actor_id);
+        }
+        // A failed enable in the last chunk must leave every earlier target,
+        // the provider revision and all required audit evidence unchanged.
+        sort($ids);
+        DB::table('targets')->where('id', end($ids))->update(['transport_revision' => 4294967295]);
+        try {
+            $bindings->setEnabled($relay, 2, true);
+            self::fail('Saturated epoch was re-enabled.');
+        } catch (TargetConnectorFailure) {
+        }
+        self::assertFalse($relay->fresh()->enabled);
+        self::assertSame(2, $relay->fresh()->lifecycle_revision);
+        self::assertSame(129, DB::table('targets')->whereIn('id', $ids)->where('transport_revision', 2)->count());
+        self::assertSame(0, DB::table('activity_events')->where('operation', 'target-relay-enabled')->count());
     }
 
     public function test_saturated_target_binding_blocks_reenable_without_changing_relay_state(): void

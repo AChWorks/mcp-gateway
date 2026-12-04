@@ -113,6 +113,12 @@ final readonly class TargetTransferCapabilities
                 'path' => $prefix.'/upload',
                 'content_type' => 'application/octet-stream',
                 'metadata' => 'canonical_base64url_json_x_gateway_metadata_header',
+                'header_metadata_max_bytes' => 3072,
+                'body_metadata' => [
+                    'content_type' => SshWholeFileWire::CONTENT_TYPE,
+                    'framing' => 'uint32_be_json_byte_length_then_utf8_json_then_raw_file',
+                    'max_metadata_bytes' => SshWholeFileWire::framedMetadataBudgetBytes(),
+                ],
             ];
         }
         if ($read) {
@@ -121,6 +127,7 @@ final readonly class TargetTransferCapabilities
                 'path' => $prefix.'/download',
                 'content_type' => 'application/json',
                 'response_content_type' => 'application/octet-stream',
+                'max_metadata_bytes' => SshWholeFileWire::metadataBudgetBytes(),
             ];
         }
         $description['whole_file_modes'][] = [

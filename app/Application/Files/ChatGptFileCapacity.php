@@ -20,13 +20,15 @@ final readonly class ChatGptFileCapacity
     public function limits(): array
     {
         return [
-            'max_active' => min(16, max(1, (int) config('bridge.file_input.capacity.max_active', 4))),
-            'max_reserved_bytes' => min(536870912, max(1048576,
-                (int) config('bridge.file_input.capacity.max_reserved_bytes', 134217728))),
-            'wordpress_max_active' => min(16, max(1,
-                (int) config('bridge.file_input.capacity.wordpress_max_active', 2))),
-            'ssh_max_active' => min(16, max(1,
-                (int) config('bridge.file_input.capacity.ssh_max_active', 2))),
+            // These are explicit operator resource budgets, not transport or
+            // database limits. Keep the established defaults/minimum fallback.
+            'max_active' => max(1, (int) config('bridge.file_input.capacity.max_active', 4)),
+            'max_reserved_bytes' => max(1048576,
+                (int) config('bridge.file_input.capacity.max_reserved_bytes', 134217728)),
+            'wordpress_max_active' => max(1,
+                (int) config('bridge.file_input.capacity.wordpress_max_active', 2)),
+            'ssh_max_active' => max(1,
+                (int) config('bridge.file_input.capacity.ssh_max_active', 2)),
         ];
     }
 
@@ -38,11 +40,18 @@ final readonly class ChatGptFileCapacity
     public function reserve(string $mode, int $maxBytes, int $maxSeconds): ChatGptFileCapacityLease
     {
         if (! in_array($mode, ['wordpress', 'ssh'], true)
-            || $maxBytes < 1 || $maxBytes > 67108864
+            || $maxBytes < 1
             || $maxSeconds < 1 || $maxSeconds > ($mode === 'ssh' ? 3600 : 120)) {
             throw new OutboundRequestException('file_capacity_unavailable', 'File admission parameters are invalid.');
         }
-        $reserveBytes = $maxBytes * ($mode === 'ssh' ? 2 : 1);
+        // The caller owns its per-object transfer policy. Admission owns the
+        // aggregate spool footprint, including the independent verification
+        // spool in SSH mode. Never allow integer multiplication to overflow.
+        $spools = $mode === 'ssh' ? 2 : 1;
+        if ($maxBytes > intdiv(PHP_INT_MAX, $spools)) {
+            throw new OutboundRequestException('file_capacity_exceeded', 'Temporary file admission capacity is exhausted.');
+        }
+        $reserveBytes = $maxBytes * $spools;
         $limits = $this->limits();
         if ($reserveBytes > $limits['max_reserved_bytes']) {
             throw new OutboundRequestException('file_capacity_exceeded', 'Temporary file admission capacity is exhausted.');
@@ -59,20 +68,20 @@ final readonly class ChatGptFileCapacity
                 // grace period, never during the contractual normal operation.
                 DB::table('chatgpt_file_admission_leases')->where('expires_at', '<=', now())->delete();
 
+                // One aggregate row rather than hydrating every outstanding
+                // lease inside the admission lock. The SQL SUM is exact on
+                // MariaDB; validate its integer representation before use.
                 $active = DB::table('chatgpt_file_admission_leases')
-                    ->get(['mode', 'reserved_bytes']);
-                $used = 0;
-                $modeActive = 0;
-                foreach ($active as $row) {
-                    $used += (int) $row->reserved_bytes;
-                    if ($row->mode === $mode) {
-                        $modeActive++;
-                    }
+                    ->selectRaw('COUNT(*) AS active_count, COALESCE(SUM(reserved_bytes), 0) AS used_bytes, COALESCE(SUM(CASE WHEN mode = ? THEN 1 ELSE 0 END), 0) AS mode_count', [$mode])
+                    ->first();
+                $used = filter_var($active?->used_bytes, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                if ($active === null || $used === false) {
+                    throw new OutboundRequestException('file_capacity_unavailable', 'Temporary file admission accounting is unavailable.');
                 }
                 $modeLimit = $mode === 'ssh' ? $limits['ssh_max_active'] : $limits['wordpress_max_active'];
-                if ($active->count() >= $limits['max_active']
-                    || $modeActive >= $modeLimit
-                    || $used + $reserveBytes > $limits['max_reserved_bytes']) {
+                if ((int) $active->active_count >= $limits['max_active']
+                    || (int) $active->mode_count >= $modeLimit
+                    || $used > $limits['max_reserved_bytes'] - $reserveBytes) {
                     throw new OutboundRequestException('file_capacity_exceeded', 'Temporary file admission capacity is exhausted.');
                 }
 

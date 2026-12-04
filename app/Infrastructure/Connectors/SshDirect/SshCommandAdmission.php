@@ -2,15 +2,17 @@
 
 namespace App\Infrastructure\Connectors\SshDirect;
 
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshTargetConnectionException;
 use Closure;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\RateLimiter;
 use Throwable;
 
 /** Separate command admission budget; login verification's limited rate is not a command quota. */
-final class SshCommandAdmission
+final readonly class SshCommandAdmission
 {
+    public function __construct(private OperationalSettings $settings) {}
+
     public function run(string $targetRecordId, Closure $operation, int $execTimeoutSeconds = 30): mixed
     {
         $base = 'ssh-command:'.hash('sha256', $targetRecordId);
@@ -34,10 +36,7 @@ final class SshCommandAdmission
 
         try {
             try {
-                if (RateLimiter::tooManyAttempts($base.':rate', 30)) {
-                    throw new SshTargetConnectionException('rate_limited');
-                }
-                RateLimiter::hit($base.':rate', 60);
+                SshOperationRate::admit($base.':rate', $this->settings->sshCommandOperationsPerMinute());
             } catch (SshTargetConnectionException $exception) {
                 throw $exception;
             } catch (Throwable) {

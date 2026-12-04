@@ -12,8 +12,10 @@ use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetVault;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
+use App\Infrastructure\Http\DnsResolver;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -388,6 +390,47 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//button[@data-target-preflight][not(@disabled)])'));
     }
 
+    public function test_rest_manual_oauth_provider_help_matches_the_registered_grant(): void
+    {
+        $owner = $this->owner();
+        $this->actingAs($owner);
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return $host === 'api.example.test' ? ['1.1.1.1'] : [];
+            }
+        });
+        $personalHelp = 'Manual authorization-code setup requires PKCE S256 support.';
+        $serviceHelp = 'Enter the documented issuer and token endpoint. Use the registered client ID and the client authentication method configured at the provider.';
+
+        foreach (['user_oauth', 'client_credentials'] as $mode) {
+            $target = app(GenericRestTargetAdapter::class)->register([
+                'target_id' => 'rest-ui-'.str_replace('_', '-', $mode),
+                'display_name' => 'REST OAuth UI fixture',
+                'rest_base_url' => 'https://api.example.test/v1',
+                'rest_auth_mode' => $mode,
+                'rest_spec_source' => 'none',
+            ], $owner);
+            $response = $this->get('/admin/targets/'.$target->target_id.'/rest-oauth-provider')
+                ->assertOk()
+                ->assertSee('Manual provider configuration')
+                ->assertSee('id="rest-oauth-token_endpoint"', false);
+
+            if ($mode === 'user_oauth') {
+                $response->assertSee($personalHelp)
+                    ->assertSee('issuer-bound callback URL')
+                    ->assertSee('id="rest-oauth-authorization_endpoint"', false)
+                    ->assertDontSee($serviceHelp);
+            } else {
+                $response->assertSee($serviceHelp)
+                    ->assertDontSee($personalHelp)
+                    ->assertDontSee('issuer-bound callback URL')
+                    ->assertDontSee('id="rest-oauth-authorization_endpoint"', false);
+            }
+        }
+    }
+
     public function test_endpoint_preflight_is_in_shared_enrollment_actions_for_both_connectors(): void
     {
         $this->actingAs($this->owner());
@@ -545,6 +588,31 @@ final class AdminUiPresentationTest extends TestCase
             ));
             self::assertStringContainsString('independent of the account role', $html);
             self::assertStringContainsString('It never adds a Target or action permission.', $html);
+        }
+    }
+
+    public function test_ssh_job_capture_help_shows_the_current_deployment_budget_without_adding_a_control(): void
+    {
+        $this->actingAs($this->owner());
+        foreach ([
+            1048576 => '1,048,576',
+            3145729 => '3,145,729',
+            9007199254740991 => '9,007,199,254,740,991',
+        ] as $bytes => $formatted) {
+            config(['ssh.job_output_capture_bytes' => (string) $bytes]);
+            $this->get('/admin/operations')->assertOk()
+                ->assertSee('New Job capture: '.$formatted.' bytes per stream (SSH_JOB_OUTPUT_CAPTURE_BYTES).')
+                ->assertSee('Existing Jobs keep their capture budget; read windows are independent.')
+                ->assertDontSee('spools stay at 1 MiB')
+                ->assertDontSee('name="values[ssh_job_output_capture_bytes]"', false);
+        }
+        foreach ([0, '9007199254740992', 'PRIVATE_INVALID_FIXTURE', true, 1.5, null] as $invalid) {
+            config(['ssh.job_output_capture_bytes' => $invalid]);
+            $this->get('/admin/operations')->assertOk()
+                ->assertSee('Invalid SSH_JOB_OUTPUT_CAPTURE_BYTES prevents new Jobs.')
+                ->assertSee('Existing Jobs keep their capture budget; read windows are independent.')
+                ->assertDontSee('New Job capture:')
+                ->assertDontSee('PRIVATE_INVALID_FIXTURE');
         }
     }
 

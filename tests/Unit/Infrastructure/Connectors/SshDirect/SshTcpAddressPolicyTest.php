@@ -97,14 +97,18 @@ final class SshTcpAddressPolicyTest extends TestCase
         }
     }
 
-    public function test_empty_or_unbounded_dns_response_fails_closed(): void
+    public function test_complete_public_dns_answer_set_has_no_arbitrary_address_count_limit(): void
     {
         $endpoint = SshRegisteredEndpoint::fromInput('prod.example.test', 22, 'deploy');
 
         $this->expectUnsafe($this->policy(['prod.example.test.' => []]), $endpoint);
-        $this->expectUnsafe($this->policy([
-            'prod.example.test.' => array_fill(0, 17, '8.8.8.8'),
-        ]), $endpoint);
+        $public = array_map(static fn (int $i): string => '1.1.1.'.$i, range(1, 64));
+        $policy = $this->policy(['prod.example.test.' => [...$public, ...$public]]);
+        self::assertSame($public, $policy->approvedDialAddresses($endpoint));
+        // Even a private/invalid answer at the END of a large public set must
+        // deny the entire result, not be hidden by truncation or selection.
+        $this->expectUnsafe($this->policy(['prod.example.test.' => [...$public, '127.0.0.1']]), $endpoint);
+        $this->expectUnsafe($this->policy(['prod.example.test.' => [...$public, 'invalid']]), $endpoint);
     }
 
     public function test_shared_diagnostics_reason_preserves_ssh_public_address_policy(): void
@@ -113,7 +117,6 @@ final class SshTcpAddressPolicyTest extends TestCase
         foreach ([
             [['8.8.8.8', '127.0.0.1'], 'dns_non_public', '127.0.0.1'],
             [[], 'dns_no_address', null],
-            [array_fill(0, 17, '8.8.8.8'), 'dns_too_many_addresses', null],
             [['NOT_AN_IP'], 'dns_invalid_address', null],
         ] as [$addresses, $reason, $blocked]) {
             try {

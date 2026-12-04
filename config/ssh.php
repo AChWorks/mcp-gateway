@@ -9,6 +9,9 @@ return [
         'max_bytes' => (int) env('SSH_FILE_TRANSFER_MAX_BYTES', 8388608),
         'max_seconds' => (int) env('SSH_FILE_TRANSFER_MAX_SECONDS', 30),
     ],
+    // Separate total capture policy for each newly admitted Job stream.
+    // Read windows remain governed by the existing operational settings.
+    'job_output_capture_bytes' => env('SSH_JOB_OUTPUT_CAPTURE_BYTES', 1048576),
     'verification' => [
         // Per Target. Values are clamped in SshConnectionAdmission so zero or
         // extreme environment values cannot disable or unbound protection.

@@ -26,6 +26,21 @@ final class VerifiedTransferSpoolTest extends TestCase
         fclose($source);
     }
 
+    public function test_maximum_integer_budget_does_not_overflow_when_detecting_short_input(): void
+    {
+        $source = fopen('php://temp', 'w+b');
+        fwrite($source, 'short');
+        rewind($source);
+        try {
+            VerifiedTransferSpool::capture($source, PHP_INT_MAX, hash('sha256', 'short'), PHP_INT_MAX, hrtime(true) + 1000000000);
+            self::fail('Short input must never be accepted.');
+        } catch (SshTargetConnectionException $exception) {
+            self::assertSame('input_changed', $exception->reason);
+        } finally {
+            fclose($source);
+        }
+    }
+
     public function test_empty_file_is_distinct_from_missing_data(): void
     {
         $source = fopen('php://temp', 'w+b');

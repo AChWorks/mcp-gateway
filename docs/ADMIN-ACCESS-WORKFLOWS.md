@@ -12,7 +12,7 @@ A member list starts with assigned items. **Add Targets**, **Add users** or **As
 
 ## Select explicit items
 
-Use native row checkboxes. **Select this page** covers eligible rows on that page, never all matching or future items. One operation accepts at most 100 explicit identities; this bounds a transaction, not the size of a fleet.
+Use native row checkboxes. **Select this page** covers eligible rows on that page, never all matching or future items. An explicit selection can span pages without a fixed total-count ceiling. Selected-only pages use stable identity order and include unavailable selected identities. The server works in bounded SQL chunks, with all changes and required Activity records committed in one transaction.
 
 The server keeps a temporary selection per acting account, subject, operation and intent. Search, paging, **View selected** and **Review selected changes** submit the current page's checkboxes before continuing and retain choices on other pages. Native navigation without JavaScript follows the same path. The small progressive initializer updates the visible count and page-selection convenience only; it does not authorize or apply a change.
 
@@ -20,7 +20,7 @@ Changing a direct-Target action starts a new selection from the current page. Dr
 
 ## Review and apply once
 
-The review names the exact selected items, current and requested states, changed/unchanged counts, and relevant SSH or publishing consequences. The encrypted review expires after ten minutes and is bound to the actor, context, intent, immutable identities and reviewed state.
+The review names the exact selected items in 50-row pages, current and requested states, changed/unchanged counts for the entire selection, and relevant SSH or publishing consequences. Paging retains the same server-owned review; Apply confirms the entire reviewed selection, not only the visible page. The encrypted review expires after ten minutes and is bound to the actor, context, intent, immutable identities and reviewed state.
 
 Enter the current password once to apply the reviewed batch. Relevant SSH changes also require explicit acknowledgement. All selected changes apply together or none do. Missing, stale, blocked or unavailable selections are not silently omitted.
 

@@ -180,6 +180,7 @@ final readonly class SshJobMcpToolHandlers
                 ? 'SSH Job or Target unavailable for this client.'
                 : 'SSH Job operation could not be completed safely.',
             'next_step' => OperationDiagnostics::nextStep($code),
+            ...OperationDiagnostics::rateLimitRetry($code, $observed),
             ...($reference !== null ? ['diagnostic_reference' => $reference] : []),
         ]];
     }

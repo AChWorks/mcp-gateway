@@ -48,7 +48,9 @@ trait StreamsSshFiles
                     $this->ensureStreamDeadline($deadline);
                     $before = $this->stableRegularFile($sftp, $path);
                     $this->requireVersion($before, $expectedSize, $expectedMtime);
-                    if ($before['size'] > $maxBytes) {
+                    // The pinned SFTP SDK encodes offsets via floating-point division.
+                    // A configured budget cannot extend its exact offset representation.
+                    if ($before['size'] > min($maxBytes, self::MAX_EXACT_OFFSET)) {
                         throw new SshTargetConnectionException('file_too_large');
                     }
 
@@ -62,7 +64,7 @@ trait StreamsSshFiles
                                 throw new SshTargetConnectionException('transfer_timed_out');
                             }
                             $length = strlen($bytes);
-                            if ($received + $length > $before['size'] || $received + $length > $maxBytes) {
+                            if ($length > $before['size'] - $received || $length > $maxBytes - $received) {
                                 throw new SshTargetConnectionException('source_changed');
                             }
                             $offset = 0;
@@ -144,7 +146,7 @@ trait StreamsSshFiles
             throw new SshTargetConnectionException('invalid_input');
         }
         if ($path === '/' || str_ends_with($path, '/') || $expectedBytes < 0
-            || $expectedBytes > $maxBytes || $privateStagingDir === '/'
+            || $expectedBytes > min($maxBytes, self::MAX_EXACT_OFFSET) || $privateStagingDir === '/'
             || str_ends_with($privateStagingDir, '/') || $path === $privateStagingDir) {
             throw new SshTargetConnectionException('invalid_input');
         }

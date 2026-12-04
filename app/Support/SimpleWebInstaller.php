@@ -161,6 +161,34 @@ final class SimpleWebInstaller
     public static function install(string $basePath, array $input): void
     {
         $basePath = rtrim($basePath, DIRECTORY_SEPARATOR);
+        // Match the updater's private, non-unlinked execution lock. A first
+        // installation owns the root from its initial check through marker
+        // and DB commit; atomic rename alone does not serialize two installs.
+        $directory = dirname(self::installedMarkerPath($basePath));
+        if (! is_dir($directory) && ! @mkdir($directory, 0700, true) && ! is_dir($directory)) {
+            throw new RuntimeException('Could not create a required private directory.');
+        }
+        $path = $directory.'/install-execution.lock';
+        $lock = @fopen($path, 'c');
+        if ($lock === false) {
+            throw new RuntimeException('Could not create a required private installation lock.');
+        }
+        @chmod($path, 0600);
+        if (! @flock($lock, LOCK_EX | LOCK_NB)) {
+            fclose($lock);
+            throw new RuntimeException('An installation is already in progress.');
+        }
+        try {
+            self::installLocked($basePath, $input);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    /** @param array<string, mixed> $input */
+    private static function installLocked(string $basePath, array $input): void
+    {
         if (self::isInstalled($basePath)) {
             throw new RuntimeException('MCP Gateway is already installed.');
         }
@@ -243,11 +271,11 @@ final class SimpleWebInstaller
             'APP_DEBUG' => 'false',
             'APP_URL' => rtrim(trim((string) $input['app_url']), '/'),
             'DB_CONNECTION' => $databaseDriver,
-            'DB_HOST' => trim((string) $input['db_host']),
+            'DB_HOST' => self::literalEnvironmentString(trim((string) $input['db_host'])),
             'DB_PORT' => (string) (int) $input['db_port'],
-            'DB_DATABASE' => trim((string) $input['db_database']),
-            'DB_USERNAME' => trim((string) $input['db_username']),
-            'DB_PASSWORD' => (string) $input['db_password'],
+            'DB_DATABASE' => self::literalEnvironmentString(trim((string) $input['db_database'])),
+            'DB_USERNAME' => self::literalEnvironmentString(trim((string) $input['db_username'])),
+            'DB_PASSWORD' => self::literalEnvironmentString((string) $input['db_password']),
             'SESSION_DRIVER' => 'file',
             'SESSION_ENCRYPT' => 'true',
             'SESSION_SECURE_COOKIE' => 'true',
@@ -304,13 +332,14 @@ final class SimpleWebInstaller
             ]);
             $statement = $pdo->prepare('SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = :schema');
             $statement->execute(['schema' => trim((string) $input['db_database'])]);
-            if ((int) $statement->fetchColumn() !== 0) {
-                throw new RuntimeException('The selected database is not empty. Use a dedicated empty database for MCP Gateway.');
-            }
-        } catch (RuntimeException $exception) {
-            throw $exception;
+            $count = $statement->fetchColumn();
         } catch (Throwable $exception) {
+            // PDOException extends RuntimeException. Never let a driver's
+            // raw connection/query message escape through the public installer.
             throw new RuntimeException('Could not connect to MariaDB/MySQL with the supplied database details.', previous: $exception);
+        }
+        if ($count === false || (int) $count !== 0) {
+            throw new RuntimeException('The selected database is not empty. Use a dedicated empty database for MCP Gateway.');
         }
     }
 
@@ -320,7 +349,9 @@ final class SimpleWebInstaller
         $pattern = '/^'.preg_quote($key, '/').'=.*$/m';
 
         if (preg_match($pattern, $contents) === 1) {
-            $updated = preg_replace($pattern, $line, $contents, 1);
+            // The replacement is data, never a regex replacement expression
+            // (for example a password containing dollar digits/backslashes).
+            $updated = preg_replace_callback($pattern, static fn (): string => $line, $contents, 1);
 
             return is_string($updated) ? $updated : $contents;
         }
@@ -328,10 +359,28 @@ final class SimpleWebInstaller
         return rtrim($contents)."\n".$line."\n";
     }
 
+    /**
+     * Preserve strings that Laravel's env() otherwise converts into typed
+     * literals or unwraps as an already-quoted value. The outer literal
+     * quotes are removed by Env, not by the dotenv parser.
+     */
+    private static function literalEnvironmentString(string $value): string
+    {
+        if (in_array(strtolower($value), ['true', '(true)', 'false', '(false)', 'empty', '(empty)', 'null', '(null)'], true)
+            || preg_match('/\A([\'"])(.*)\1\z/', $value) === 1) {
+            return '"'.$value.'"';
+        }
+
+        return $value;
+    }
+
     private static function quoteEnvValue(string $value): string
     {
-        if ($value === '' || preg_match('/[\s#="\\\\]/', $value) === 1) {
-            return '"'.str_replace(['\\', '"', "\n", "\r"], ['\\\\', '\\"', '\\n', '\\r'], $value).'"';
+        if ($value === '' || preg_match('/[\s#=\'"$\\\\]/', $value) === 1) {
+            // phpdotenv double-quoted values support literal dollars,
+            // backslashes and quoted whitespace through these escapes.
+            return '"'.strtr($value, ['\\' => '\\\\', '"' => '\\"', '$' => '\\$', "\n" => '\\n',
+                "\r" => '\\r', "\t" => '\\t', "\v" => '\\v', "\f" => '\\f']).'"';
         }
 
         return $value;
@@ -395,27 +444,36 @@ final class SimpleWebInstaller
         return $version === false ? 'unknown' : trim($version);
     }
 
-    private static function safeFailureMessage(Throwable $exception): string
+    public static function safeFailureMessage(Throwable $exception): string
     {
-        if ($exception instanceof RuntimeException) {
-            $message = $exception->getMessage();
-            foreach ([
-                'Database migrations failed.',
-                'Could not generate the Gateway OAuth signing keypair.',
-                'Could not generate the Bridge client signing keypair.',
-                'Gateway environment validation failed.',
-                'The selected database already contains',
-                'Signing key files already exist.',
-                'Could not create a required',
-                'Could not write a required',
-                'Could not install a required',
-            ] as $safePrefix) {
-                if (str_starts_with($message, $safePrefix)) {
-                    return $message;
-                }
-            }
+        // Public installation errors must be application-authored messages,
+        // not arbitrary driver or filesystem exception details.
+        $fallback = 'Installation failed safely. Check PHP/database permissions and the server error log, then retry with a fresh package and empty database.';
+        $message = $exception->getMessage();
+
+        if ($exception instanceof RuntimeException && in_array($message, [
+            'MCP Gateway is already installed.',
+            'An .env file already exists. The web installer only runs on a fresh package.',
+            'Could not read .env.example.',
+            'Unsupported database driver.',
+            'Could not connect to MariaDB/MySQL with the supplied database details.',
+            'The selected database is not empty. Use a dedicated empty database for MCP Gateway.',
+            'Database migrations failed.',
+            'Could not generate the Gateway OAuth signing keypair.',
+            'Could not generate the Bridge client signing keypair.',
+            'Gateway environment validation failed.',
+            'The selected database already contains an MCP Gateway administrator. Use a new empty database.',
+            'Signing key files already exist. The installer only supports a fresh package.',
+            'Could not create a required private directory.',
+            'Could not create a required private installation lock.',
+            'An installation is already in progress.',
+            'Could not create a temporary installation file.',
+            'Could not write a required installation file.',
+            'Could not install a required file atomically.',
+        ], true)) {
+            return $message;
         }
 
-        return 'Installation failed safely. Check PHP/database permissions and the server error log, then retry with a fresh package and empty database.';
+        return $fallback;
     }
 }

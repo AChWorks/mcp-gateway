@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Application\Files\ChatGptFileCapacity;
+use App\Infrastructure\Http\OutboundRequestException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Group;
@@ -41,6 +42,39 @@ final class ChatGptFileCapacityConcurrencyTest extends TestCase
         // Both workers fit the concurrency limit of TWO, but two reservations
         // of 700000 bytes cannot fit the shared 1 MiB budget.
         $this->race('wordpress', 700000, 2);
+    }
+
+    public function test_large_explicit_capacity_uses_exact_mariadb_integer_aggregates(): void
+    {
+        config([
+            'bridge.file_input.capacity.max_active' => 32,
+            'bridge.file_input.capacity.wordpress_max_active' => 32,
+            'bridge.file_input.capacity.ssh_max_active' => 32,
+            'bridge.file_input.capacity.max_reserved_bytes' => PHP_INT_MAX,
+        ]);
+        $capacity = app(ChatGptFileCapacity::class);
+        $leases = [];
+        try {
+            for ($i = 0; $i < 20; $i++) {
+                $leases[] = $capacity->reserve('wordpress', 33554432, 30);
+            }
+            $used = 20 * 33554432;
+            self::assertSame($used, (int) DB::table('chatgpt_file_admission_leases')->sum('reserved_bytes'));
+            $leases[] = $capacity->reserve('wordpress', PHP_INT_MAX - $used, 30);
+            self::assertSame(PHP_INT_MAX, (int) DB::table('chatgpt_file_admission_leases')->sum('reserved_bytes'));
+            try {
+                $capacity->reserve('ssh', 1, 30);
+                self::fail('Exact aggregate cannot admit beyond the operator budget.');
+            } catch (OutboundRequestException $exception) {
+                self::assertSame('file_capacity_exceeded', $exception->reason);
+            }
+            self::assertSame(21, DB::table('chatgpt_file_admission_leases')->count());
+        } finally {
+            foreach ($leases as $lease) {
+                $lease->release();
+            }
+        }
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
     }
 
     private function race(string $mode, int $bytes, int $maxActive): void

@@ -92,7 +92,7 @@ final class AccessBatchAdminTest extends TestCase
         self::assertSame(0, $group->targets()->count());
     }
 
-    public function test_native_select_page_is_bounded_and_an_over_limit_draft_does_not_replace_the_saved_selection(): void
+    public function test_native_select_page_accumulates_more_than_one_hundred_and_review_pages_keep_the_same_snapshot(): void
     {
         $this->actingAs($this->owner());
         $group = TargetGroup::query()->create(['name' => 'Bounded selection']);
@@ -115,10 +115,25 @@ final class AccessBatchAdminTest extends TestCase
         $this->post($this->selection('group-targets', $group->id), [
             'page_ids' => $thirdIds, 'selectable_ids' => $thirdIds,
             'membership' => 'available', 'intent' => 'add', 'page' => 3, 'action' => 'select-page',
-        ])->assertSessionHasErrors('selection');
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
         $selected = $this->page('group-targets', $group->id, ['membership' => 'selected', 'intent' => 'add']);
-        self::assertSame(100, $selected['selected_count']);
+        self::assertSame(105, $selected['selected_count']);
+        self::assertCount(50, $selected['items']);
+        self::assertTrue($selected['has_more']);
+        $selectedLast = $this->page('group-targets', $group->id, ['membership' => 'selected', 'intent' => 'add', 'page' => 3]);
+        self::assertCount(5, $selectedLast['items']);
+        $saved = $this->review('group-targets', $group->id, $thirdIds, ['page' => 3]);
+        self::assertCount(105, $saved['preview']['ids']);
+        $firstReview = $this->get($this->reviewUrl($saved))->assertOk();
+        self::assertCount(50, $firstReview->viewData('preview')['items']);
+        $lastReview = $this->get($this->reviewUrl($saved).'?page=3')->assertOk();
+        self::assertCount(5, $lastReview->viewData('preview')['items']);
+        self::assertSame($saved['preview']['token'], session('admin_access_batch_review')['preview']['token']);
         self::assertSame(0, $group->targets()->count());
+        $this->post($this->applyUrl('group-targets', $group->id), [
+            'review_id' => $saved['id'], 'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
+        self::assertSame(105, $group->targets()->count());
     }
 
     public function test_password_errors_keep_the_exact_review_and_changed_state_requires_an_explicit_new_review(): void

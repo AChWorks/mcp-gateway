@@ -112,10 +112,10 @@ final readonly class AccessBatchWorkflow
     private function discoverGroups(AccessBatchContext $context, string $subjectId, array $ids): array
     {
         return $context === AccessBatchContext::UserTargets
-            ? DB::table('target_group_users as members')
+            ? AccessBatchRows::read($ids, static fn (array $chunk) => DB::table('target_group_users as members')
                 ->join('target_group_targets as targets', 'targets.target_group_id', '=', 'members.target_group_id')
-                ->where('members.user_id', $subjectId)->whereIn('targets.target_record_id', $ids)
-                ->distinct()->orderBy('members.target_group_id')->pluck('members.target_group_id')->all()
+                ->where('members.user_id', $subjectId)->whereIn('targets.target_record_id', $chunk)
+                ->distinct()->pluck('members.target_group_id'))->unique()->sort(SORT_STRING)->values()->all()
             : [];
     }
 
@@ -131,7 +131,7 @@ final readonly class AccessBatchWorkflow
             default => $discoveredGroups,
         };
         sort($groupIds, SORT_STRING);
-        $groups = TargetGroup::query()->whereIn('id', $groupIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+        $groups = AccessBatchGuard::lockGroups($groupIds);
         if ($groups->count() !== count($groupIds)) {
             throw new DomainException('batch_selection_unavailable');
         }
@@ -145,8 +145,7 @@ final readonly class AccessBatchWorkflow
         if ($users->count() !== count($userIds)) {
             throw new DomainException('batch_selection_unavailable');
         }
-        $targets = Target::query()->whereIn('id', $context->itemsAreTargets() ? $ids : [])
-            ->orderBy('id')->lockForUpdate()->get(['id', 'target_id', 'display_name', 'connector_type', 'created_by_user_id'])->keyBy('id');
+        $targets = AccessBatchGuard::lockTargets($context->itemsAreTargets() ? $ids : []);
         if ($context->itemsAreTargets() && $targets->count() !== count($ids)) {
             throw new DomainException('batch_selection_unavailable');
         }
@@ -162,13 +161,13 @@ final readonly class AccessBatchWorkflow
         if (! $subject instanceof TargetGroup && ! $subject instanceof User) {
             throw new DomainException('batch_selection_unavailable');
         }
-        $globalDenials = DB::table('user_permission_denials')->whereIn('user_id', $userIds)
-            ->orderBy('permission')->get()->groupBy('user_id');
-        $groupDenials = DB::table('target_group_permission_denials')->whereIn('target_group_id', $groupIds)
-            ->orderBy('permission')->get()->groupBy('target_group_id');
-        $impact = $this->groups->sshImpactGroupIds($groupIds);
-        $grantGroups = DB::table('wordpress_publish_group_grants')->whereIn('target_group_id', $groupIds)
-            ->distinct()->pluck('target_group_id')->all();
+        $globalDenials = AccessBatchRows::read($userIds, static fn (array $chunk) => DB::table('user_permission_denials')->whereIn('user_id', $chunk)
+            ->orderBy('permission')->get())->groupBy('user_id');
+        $groupDenials = AccessBatchRows::read($groupIds, static fn (array $chunk) => DB::table('target_group_permission_denials')->whereIn('target_group_id', $chunk)
+            ->orderBy('permission')->get())->groupBy('target_group_id');
+        $impact = array_fill_keys($this->groups->sshImpactGroupIds($groupIds), true);
+        $grantGroups = array_fill_keys(AccessBatchRows::read($groupIds, static fn (array $chunk) => DB::table('wordpress_publish_group_grants')->whereIn('target_group_id', $chunk)
+            ->distinct()->pluck('target_group_id'))->all(), true);
         $profiles = [];
         foreach ($users as $user) {
             $profiles[(string) $user->getKey()] = [
@@ -184,8 +183,8 @@ final readonly class AccessBatchWorkflow
             $groupProfiles[(string) $group->getKey()] = [
                 'id' => (string) $group->getKey(), 'name' => (string) $group->name,
                 'denials' => $groupDenials->get($group->getKey(), collect())->pluck('permission')->all(),
-                'ssh_impact' => in_array((string) $group->getKey(), $impact, true),
-                'publishing' => in_array((string) $group->getKey(), $grantGroups, true),
+                'ssh_impact' => isset($impact[(string) $group->getKey()]),
+                'publishing' => isset($grantGroups[(string) $group->getKey()]),
             ];
         }
         $targetProfiles = [];
@@ -199,10 +198,10 @@ final readonly class AccessBatchWorkflow
         $edges = [];
         $grants = [];
         if ($context === AccessBatchContext::UserTargets) {
-            $rules = DB::table('user_target_access')->where('user_id', $subjectId)
-                ->whereIn('target_record_id', $ids)->pluck('allowed', 'target_record_id');
-            $denials = DB::table('user_target_permission_denials')->where('user_id', $subjectId)
-                ->whereIn('target_record_id', $ids)->orderBy('permission')->get()->groupBy('target_record_id');
+            $rules = AccessBatchRows::read($ids, static fn (array $chunk) => DB::table('user_target_access')->where('user_id', $subjectId)
+                ->whereIn('target_record_id', $chunk)->get(['allowed', 'target_record_id']))->pluck('allowed', 'target_record_id');
+            $denials = AccessBatchRows::read($ids, static fn (array $chunk) => DB::table('user_target_permission_denials')->where('user_id', $subjectId)
+                ->whereIn('target_record_id', $chunk)->orderBy('permission')->get())->groupBy('target_record_id');
             foreach ($ids as $id) {
                 $allowed = $rules->get($id);
                 $edges[$id] = [
@@ -217,18 +216,18 @@ final readonly class AccessBatchWorkflow
                 AccessBatchContext::GroupUsers => 'user_id',
                 default => 'target_group_id',
             };
-            $existing = DB::table($table)->where(
+            $existing = array_fill_keys(AccessBatchRows::read($ids, static fn (array $chunk) => DB::table($table)->where(
                 $context->subjectIsGroup() ? 'target_group_id' : 'user_id', $subjectId,
-            )->whereIn($key, $ids)->pluck($key)->map(static fn ($id): string => (string) $id)->all();
+            )->whereIn($key, $chunk)->pluck($key))->all(), true);
             foreach ($ids as $id) {
-                $edges[$id] = in_array($id, $existing, true);
+                $edges[$id] = isset($existing[$id]);
             }
             if ($context !== AccessBatchContext::GroupTargets) {
-                $granted = DB::table('wordpress_publish_group_grants')->where(
+                $granted = array_fill_keys(AccessBatchRows::read($ids, static fn (array $chunk) => DB::table('wordpress_publish_group_grants')->where(
                     $context->subjectIsGroup() ? 'target_group_id' : 'user_id', $subjectId,
-                )->whereIn($key, $ids)->pluck($key)->map(static fn ($id): string => (string) $id)->all();
+                )->whereIn($key, $chunk)->pluck($key))->all(), true);
                 foreach ($ids as $id) {
-                    $grants[$id] = in_array($id, $granted, true);
+                    $grants[$id] = isset($granted[$id]);
                 }
             }
         }
@@ -334,9 +333,6 @@ final readonly class AccessBatchWorkflow
     /** @return array{intent:string,ids:array<mixed>,snapshot:string,expires:int} */
     private function payload(User $actor, AccessBatchContext $context, string $subjectId, string $token): array
     {
-        if (strlen($token) > 32768) {
-            throw new DomainException('batch_review_invalid');
-        }
         try {
             $payload = json_decode(Crypt::decryptString($token), true, 32, JSON_THROW_ON_ERROR);
         } catch (DecryptException|JsonException) {

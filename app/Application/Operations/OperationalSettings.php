@@ -2,6 +2,7 @@
 
 namespace App\Application\Operations;
 
+use App\Application\Targets\SshFileRuntime;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
@@ -13,19 +14,19 @@ use RuntimeException;
 final class OperationalSettings
 {
     // Single Owner-only allowlist, NOT a generic config/.env editor.
-    // Ranges are provisional pending #153/#154 measurements. The 8 MiB
-    // HTTP body guard, fixed OAuth recovery window and PHP host limits
-    // remain separate immutable boundaries.
+    // Persisted KiB settings and their audit history use unsigned INT.
+    // Per-message HTTP capacity, fixed OAuth recovery and host limits
+    // remain independent of the requested operational settings.
     private const SETTING_RANGES = [
-        'wp_response_kib' => ['minimum' => 16, 'maximum' => 1024],
-        'wp_readonly_response_kib' => ['minimum' => 16, 'maximum' => 2048],
+        'wp_response_kib' => ['minimum' => 16, 'maximum' => 4294967295],
+        'wp_readonly_response_kib' => ['minimum' => 16, 'maximum' => 4294967295],
         // WordPress Bridge's one-shot 60-second refresh-token recovery window
         // makes longer synchronous HTTP attempts unsafe to expose as a knob.
         // This is NOT a logical operation or streaming/job timeout.
         'wp_connect_timeout_seconds' => ['minimum' => 1, 'maximum' => 15],
         'wp_request_timeout_seconds' => ['minimum' => 2, 'maximum' => 30],
         // Distinct aggregate SFTP object and whole-transfer budgets (not MCP frames).
-        'ssh_transfer_max_kib' => ['minimum' => 256, 'maximum' => 65536],
+        'ssh_transfer_max_kib' => ['minimum' => 256, 'maximum' => 4294967295],
         'ssh_transfer_max_seconds' => ['minimum' => 5, 'maximum' => 3600],
         // Sync SSH commands remain bounded by PHP/proxy/transport limits.
         // Larger or slower scripts use the retained Direct SSH Job path.
@@ -55,11 +56,16 @@ final class OperationalSettings
         'batch_user_active' => ['minimum' => 1, 'maximum' => 65535],
         'batch_worker_max_children' => ['minimum' => 1, 'maximum' => 65535],
         'batch_worker_max_seconds' => ['minimum' => 1, 'maximum' => 86400],
+        // Existing independent per-Target 60-second operation budgets.
+        // The only upper representation bound is the unsigned INT audit value.
+        'ssh_command_operations_per_minute' => ['minimum' => 1, 'maximum' => 4294967295],
+        'ssh_file_operations_per_minute' => ['minimum' => 1, 'maximum' => 4294967295],
     ];
 
-    // These two settings are stored in the existing JSON column. Other
-    // settings are typed database columns; both are active persisted data.
-    private const JSON_KEYS = ['wp_response_kib', 'wp_readonly_response_kib'];
+    // These settings use the existing versioned JSON column and the same
+    // typed validation/audit. Other settings use typed database columns.
+    private const JSON_KEYS = ['wp_response_kib', 'wp_readonly_response_kib',
+        'ssh_command_operations_per_minute', 'ssh_file_operations_per_minute'];
 
     /** @var array<string, int>|null */
     private ?array $cachedOverrides = null;
@@ -108,6 +114,7 @@ final class OperationalSettings
             'wp_connect_timeout_seconds' => max(1, (int) config('bridge.http.connect_timeout_seconds', 2)),
             'wp_request_timeout_seconds' => max(1, (int) config('bridge.http.request_timeout_seconds', 5)),
             'ssh_transfer_max_seconds' => min(3600, max(1, (int) config('ssh.file_transfer.max_seconds', 30))),
+            'ssh_command_operations_per_minute', 'ssh_file_operations_per_minute' => 30,
             'ssh_command_timeout_seconds' => 15,
             'ssh_command_max_kib' => 8,
             'ssh_job_max_active_per_user' => 2,
@@ -135,7 +142,7 @@ final class OperationalSettings
         return match ($key) {
             'wp_response_kib' => (int) config('bridge.http.max_response_bytes', 65536),
             'wp_readonly_response_kib' => (int) config('bridge.http.readonly_tool_max_response_bytes', 262144),
-            'ssh_transfer_max_kib' => min(67108864, max(1, (int) config('ssh.file_transfer.max_bytes', 8388608))),
+            'ssh_transfer_max_kib' => min(SshFileRuntime::MAX_EXACT_OFFSET, max(1, (int) config('ssh.file_transfer.max_bytes', 8388608))),
             default => throw new RuntimeException('Operational setting has no byte default: '.$key),
         };
     }
@@ -159,7 +166,7 @@ final class OperationalSettings
         }
 
         // Preserve the exact legacy config/.env byte fallback, including
-        // non-KiB-aligned values and the existing hard decoded body bound.
+        // non-KiB-aligned values and the independent decoded body budget.
         return $this->defaultBytes($key);
     }
 
@@ -183,7 +190,7 @@ final class OperationalSettings
     public function chatgptWordpressFileLimits(): array
     {
         return [
-            'max_bytes' => min(67108864, max(1, (int) config('bridge.file_input.max_bytes', 8388608))),
+            'max_bytes' => max(1, (int) config('bridge.file_input.max_bytes', 8388608)),
             'max_seconds' => min(120, max(1, (int) config('bridge.file_input.max_seconds', 120))),
         ];
     }
@@ -200,6 +207,18 @@ final class OperationalSettings
                 ? $overrides['ssh_transfer_max_kib'] * 1024 : $configuredMax,
             'max_seconds' => $overrides['ssh_transfer_max_seconds'] ?? $configuredSeconds,
         ];
+    }
+
+    public function sshCommandOperationsPerMinute(): int
+    {
+        return $this->overrides()['ssh_command_operations_per_minute']
+            ?? (int) $this->defaultValue('ssh_command_operations_per_minute');
+    }
+
+    public function sshFileOperationsPerMinute(): int
+    {
+        return $this->overrides()['ssh_file_operations_per_minute']
+            ?? (int) $this->defaultValue('ssh_file_operations_per_minute');
     }
 
     /** @return array{max_bytes:int,max_seconds:int} */
@@ -222,6 +241,18 @@ final class OperationalSettings
             'stdout_bytes' => ($overrides['ssh_command_stdout_kib'] ?? (int) $this->defaultValue('ssh_command_stdout_kib')) * 1024,
             'stderr_bytes' => ($overrides['ssh_command_stderr_kib'] ?? (int) $this->defaultValue('ssh_command_stderr_kib')) * 1024,
         ];
+    }
+
+    /** Deployment-only capture budget for new Jobs; null means invalid configuration. */
+    public function sshJobCaptureLimitBytes(): ?int
+    {
+        $configured = config('ssh.job_output_capture_bytes');
+        $bytes = is_int($configured) || is_string($configured)
+            ? filter_var($configured, FILTER_VALIDATE_INT, [
+                'options' => ['min_range' => 1, 'max_range' => SshFileRuntime::MAX_EXACT_OFFSET],
+            ]) : false;
+
+        return $bytes === false ? null : $bytes;
     }
 
     public function sshJobOutputWindowBytes(): int

@@ -69,7 +69,7 @@ final readonly class TargetBatchWorker
                     });
                 }
                 $candidates = $query->orderBy('last_dispatch_turn')->orderBy('created_at')
-                    ->orderBy('id')->limit(64)->get();
+                    ->orderBy('id')->limit(64)->get(['id', 'last_dispatch_turn', 'created_at']);
                 foreach ($candidates as $candidate) {
                     $afterTurn = (int) $candidate->last_dispatch_turn;
                     $afterCreatedAt = $candidate->created_at;
@@ -96,7 +96,12 @@ final readonly class TargetBatchWorker
                             ]);
                             throw new BatchWorkerFailure($reference, $cause);
                         }
-                        $batch = DB::table('target_batches')->where('id', $candidate->id)->lockForUpdate()->first();
+                        $batch = DB::table('target_batches')->where('id', $candidate->id)->lockForUpdate()->first([
+                            'id', 'actor_user_id', 'source_channel', 'client_id', 'client_identity_hash',
+                            'client_profile_key', 'capability_key',
+                            'execution_mode', 'parallelism', 'stop_on_failure', 'cancel_requested_at',
+                            'finished_at', 'last_dispatch_turn',
+                        ]);
                         if ($batch === null || $batch->finished_at !== null) {
                             return null;
                         }
@@ -163,7 +168,9 @@ final readonly class TargetBatchWorker
                                     ->whereIn('active.status', ['dispatching', 'cancel_requested']);
                             });
                         }
-                        $item = $itemQuery->orderBy('queued.position')->lockForUpdate()->first();
+                        $item = $itemQuery->orderBy('queued.position')->lockForUpdate()->first([
+                            'queued.id', 'queued.target_record_id', 'queued.target_id_snapshot', 'queued.target_binding_hash',
+                        ]);
                         if ($item !== null && $batch->execution_mode === 'rolling'
                             && DB::table('target_batch_items')->where('target_record_id', $item->target_record_id)
                                 ->whereIn('status', ['dispatching', 'cancel_requested'])->exists()) {
@@ -176,7 +183,17 @@ final readonly class TargetBatchWorker
 
                             return null;
                         }
-                        $timeout = $this->remoteTimeoutSeconds($batch->capability_key, $batch->arguments_ciphertext);
+                        // The parent is already locked. Busy, canceled and
+                        // otherwise ineligible parents never need their large
+                        // sealed input. Fetch it only for an actual claim,
+                        // using the same current locked-row semantics.
+                        $arguments = DB::table('target_batches')->where('id', $batch->id)
+                            ->lockForUpdate()->value('arguments_ciphertext');
+                        if (! is_string($arguments)) {
+                            throw new \RuntimeException('The selected Batch has no sealed arguments.');
+                        }
+                        $batch->arguments_ciphertext = $arguments;
+                        $timeout = $this->remoteTimeoutSeconds($batch->capability_key, $arguments);
                         $attemptId = (string) Str::uuid();
                         DB::table('target_batch_items')->where('id', $item->id)->where('status', 'queued')
                             ->update([
@@ -284,8 +301,11 @@ final readonly class TargetBatchWorker
         // Commit native result/evidence before any best-effort Activity.
         try {
             $journal = DB::transaction(function () use ($batch, $item, $attempt, $outcome, $reference): array {
-                $current = DB::table('target_batches')->where('id', $batch->id)->lockForUpdate()->first();
-                $child = DB::table('target_batch_items')->where('id', $item->id)->lockForUpdate()->first();
+                $current = DB::table('target_batches')->where('id', $batch->id)->lockForUpdate()->first(['id']);
+                $child = DB::table('target_batch_items')->where('id', $item->id)
+                    ->select(['id', 'dispatch_attempt_id', 'status', 'effect_admitted', 'diagnostic_reference'])
+                    ->selectRaw('CASE WHEN late_observation_ciphertext IS NULL THEN 0 ELSE 1 END AS late_observation_retained')
+                    ->lockForUpdate()->first();
                 $same = $current !== null && $child !== null
                     && hash_equals((string) $child->dispatch_attempt_id, $attempt);
                 $accepted = $same && in_array($child->status, ['dispatching', 'cancel_requested'], true);
@@ -330,7 +350,7 @@ final readonly class TargetBatchWorker
                         'finished_at' => now(), 'updated_at' => now(),
                     ]);
                     $this->journal->aggregate($batch->id);
-                } elseif ($same && $child->late_observation_ciphertext === null) {
+                } elseif ($same && ! (bool) $child->late_observation_retained) {
                     DB::table('target_batch_items')->where('id', $child->id)->update([
                         'late_observation_ciphertext' => Crypt::encryptString(json_encode([
                             'attempt_id' => $attempt, 'observed_at' => now()->toISOString(),
@@ -340,7 +360,8 @@ final readonly class TargetBatchWorker
                         'updated_at' => now(),
                     ]);
                 }
-                $authoritative = DB::table('target_batch_items')->where('id', $item->id)->first();
+                $authoritative = DB::table('target_batch_items')->where('id', $item->id)
+                    ->first(['status', 'error_code', 'diagnostic_reference']);
 
                 return [
                     'accepted' => $accepted, 'never_admitted' => $neverAdmitted,

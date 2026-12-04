@@ -162,7 +162,7 @@ final readonly class TargetGroupManager
 
         return DB::transaction(function () use ($actor, $context, $subjectId, $ids, $assigned, $sshReviewed, $correlationId): int {
             $groupIds = $context->subjectIsGroup() ? [$subjectId] : $ids;
-            $groups = TargetGroup::query()->whereIn('id', $groupIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $groups = AccessBatchGuard::lockGroups($groupIds);
             if ($groups->count() !== count($groupIds)) {
                 throw new DomainException('batch_selection_unavailable');
             }
@@ -183,8 +183,7 @@ final readonly class TargetGroupManager
                     throw new DomainException('owner_unrestricted');
                 }
             }
-            $targets = Target::query()->whereIn('id', $context === AccessBatchContext::GroupTargets ? $ids : [])
-                ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $targets = AccessBatchGuard::lockTargets($context === AccessBatchContext::GroupTargets ? $ids : []);
             if ($context === AccessBatchContext::GroupTargets && $targets->count() !== count($ids)) {
                 throw new DomainException('batch_selection_unavailable');
             }
@@ -194,11 +193,10 @@ final readonly class TargetGroupManager
                 AccessBatchContext::GroupUsers => 'user_id',
                 default => 'target_group_id',
             };
-            $query = DB::table($table)->where(
+            $existing = array_fill_keys(AccessBatchRows::read($ids, static fn (array $chunk) => DB::table($table)->where(
                 $context->subjectIsGroup() ? 'target_group_id' : 'user_id', $subjectId,
-            )->whereIn($key, $ids);
-            $existing = $query->pluck($key)->map(static fn ($id): string => (string) $id)->all();
-            $changed = array_values(array_filter($ids, static fn (string $id): bool => in_array($id, $existing, true) !== $assigned));
+            )->whereIn($key, $chunk)->pluck($key))->all(), true);
+            $changed = array_values(array_filter($ids, static fn (string $id): bool => isset($existing[$id]) !== $assigned));
             if ($changed === []) {
                 return 0;
             }
@@ -218,26 +216,34 @@ final readonly class TargetGroupManager
                         'created_at' => now(), 'updated_at' => now(),
                     ];
                 }
-                DB::table($table)->insert($rows);
+                foreach (array_chunk($rows, AccessBatchRows::CHUNK_SIZE) as $chunk) {
+                    DB::table($table)->insert($chunk);
+                }
             } else {
-                DB::table($table)->where(
-                    $context->subjectIsGroup() ? 'target_group_id' : 'user_id', $subjectId,
-                )->whereIn($key, $changed)->delete();
-                if ($context !== AccessBatchContext::GroupTargets) {
-                    // Both directions of the UI use the existing revocation rule.
-                    DB::table('wordpress_publish_group_grants')->where(
+                foreach (array_chunk($changed, AccessBatchRows::CHUNK_SIZE) as $chunk) {
+                    DB::table($table)->where(
                         $context->subjectIsGroup() ? 'target_group_id' : 'user_id', $subjectId,
-                    )->whereIn($key, $changed)->delete();
+                    )->whereIn($key, $chunk)->delete();
+                    if ($context !== AccessBatchContext::GroupTargets) {
+                        // Both directions of the UI use the existing revocation rule.
+                        DB::table('wordpress_publish_group_grants')->where(
+                            $context->subjectIsGroup() ? 'target_group_id' : 'user_id', $subjectId,
+                        )->whereIn($key, $chunk)->delete();
+                    }
                 }
             }
-            foreach ($changed as $id) {
-                if ($context === AccessBatchContext::GroupTargets) {
-                    $this->activity->recordRequired($correlationId, 'target-group-target-update:'.$subjectId, 'success', $targets->get($id));
-                } else {
-                    $groupId = $context->subjectIsGroup() ? $subjectId : $id;
-                    $userId = $context->subjectIsGroup() ? $id : $subjectId;
-                    $this->activity->recordRequired($correlationId, 'target-group-user-update:'.$groupId.':'.$userId, 'success');
+            foreach (array_chunk($changed, 64) as $chunk) {
+                $events = [];
+                foreach ($chunk as $id) {
+                    if ($context === AccessBatchContext::GroupTargets) {
+                        $events[] = [$correlationId, 'target-group-target-update:'.$subjectId, 'success', $targets->get($id), null];
+                    } else {
+                        $groupId = $context->subjectIsGroup() ? $subjectId : $id;
+                        $userId = $context->subjectIsGroup() ? $id : $subjectId;
+                        $events[] = [$correlationId, 'target-group-user-update:'.$groupId.':'.$userId, 'success', null, null];
+                    }
                 }
+                $this->activity->recordRequiredBatch($events);
             }
 
             return count($changed);
@@ -252,12 +258,12 @@ final readonly class TargetGroupManager
         if ($ids === []) {
             return [];
         }
-        $targets = DB::table('target_group_targets as memberships')
+        $targets = AccessBatchRows::read($ids, static fn (array $chunk) => DB::table('target_group_targets as memberships')
             ->join('targets', 'targets.id', '=', 'memberships.target_record_id')
-            ->whereIn('memberships.target_group_id', $ids)->where('targets.connector_type', 'ssh_direct')
-            ->distinct()->pluck('memberships.target_group_id')->all();
-        $denials = DB::table('target_group_permission_denials')->whereIn('target_group_id', $ids)
-            ->where('permission', 'like', 'ssh.%')->distinct()->pluck('target_group_id')->all();
+            ->whereIn('memberships.target_group_id', $chunk)->where('targets.connector_type', 'ssh_direct')
+            ->distinct()->pluck('memberships.target_group_id'))->all();
+        $denials = AccessBatchRows::read($ids, static fn (array $chunk) => DB::table('target_group_permission_denials')->whereIn('target_group_id', $chunk)
+            ->where('permission', 'like', 'ssh.%')->distinct()->pluck('target_group_id'))->all();
 
         return array_values(array_unique([...$targets, ...$denials]));
     }

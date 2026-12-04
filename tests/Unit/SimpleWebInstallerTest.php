@@ -3,6 +3,8 @@
 namespace Tests\Unit;
 
 use App\Support\SimpleWebInstaller;
+use Dotenv\Dotenv;
+use Illuminate\Support\Env;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 
@@ -84,6 +86,99 @@ final class SimpleWebInstallerTest extends TestCase
         self::assertStringContainsString("MCP_BOOTSTRAP_FIXTURE_ENABLED=false\n", $environment);
         self::assertStringContainsString("MCP_BOOTSTRAP_FIXTURE_TOKEN=\"\"\n", $environment);
         self::assertStringContainsString("SSH_FILE_TRANSFER_ENABLED=true\n", $environment);
+    }
+
+    #[Test]
+    public function it_round_trips_literal_database_passwords_through_dotenv_and_laravel(): void
+    {
+        $template = "APP_KEY=\nDB_PASSWORD=\nAPP_DEBUG=true\n";
+        $key = 'GATEWAY_INSTALLER_TEST_'.bin2hex(random_bytes(8));
+        $repository = Env::getRepository();
+        try {
+            foreach ([
+                'Synthetic$1x', 'Synthetic${APP_KEY}', 'Synthetic\\1', 'Synthetic\\$1',
+                'Synthetic"quote', "Synthetic'quote", 'space # quote ${APP_KEY}',
+                " whitespace\t\r\nwith newlines ", 'literal\\n', '"quoted"', "'quoted'",
+                'true', '(false)', 'NULL', 'empty', "literal-\u{0641}\u{0627}\u{0631}\u{0633}\u{06cc}",
+            ] as $password) {
+                $contents = SimpleWebInstaller::buildEnvironment($template,
+                    $this->validInput(['db_password' => $password]), 'base64:synthetic-only');
+                $values = Dotenv::parse($contents);
+                self::assertSame('false', $values['APP_DEBUG']);
+                self::assertSame('base64:synthetic-only', $values['APP_KEY']);
+                self::assertTrue($repository->set($key, $values['DB_PASSWORD']));
+                self::assertSame($password, Env::get($key));
+                self::assertTrue($repository->clear($key));
+            }
+        } finally {
+            $repository->clear($key);
+        }
+    }
+
+    #[Test]
+    public function it_preserves_literal_database_connection_identifiers(): void
+    {
+        $template = "DB_HOST=\nDB_DATABASE=\nDB_USERNAME=\n";
+        $input = $this->validInput(['db_host' => 'true', 'db_database' => 'NULL', 'db_username' => 'empty']);
+        self::assertSame([], SimpleWebInstaller::validateInput($input, 'gateway.example.com'));
+        $values = Dotenv::parse(SimpleWebInstaller::buildEnvironment($template, $input, 'base64:synthetic-only'));
+        $key = 'GATEWAY_INSTALLER_TEST_'.bin2hex(random_bytes(8));
+        $repository = Env::getRepository();
+        try {
+            foreach (['DB_HOST' => 'true', 'DB_DATABASE' => 'NULL', 'DB_USERNAME' => 'empty'] as $field => $expected) {
+                self::assertTrue($repository->set($key, $values[$field]));
+                self::assertSame($expected, Env::get($key));
+                self::assertTrue($repository->clear($key));
+            }
+        } finally {
+            $repository->clear($key);
+        }
+    }
+
+    #[Test]
+    public function it_only_exposes_exact_application_authored_installation_failures(): void
+    {
+        $safe = 'Could not connect to MariaDB/MySQL with the supplied database details.';
+        self::assertSame($safe, SimpleWebInstaller::safeFailureMessage(new \RuntimeException($safe)));
+        foreach ([
+            new \PDOException('Synthetic private connection details'),
+            new \RuntimeException('Could not create a required private directory. Synthetic private details'),
+            new \Error('Synthetic unexpected runtime details'),
+        ] as $failure) {
+            $message = SimpleWebInstaller::safeFailureMessage($failure);
+            self::assertStringStartsWith('Installation failed safely.', $message);
+            self::assertStringNotContainsString('Synthetic', $message);
+        }
+    }
+
+    #[Test]
+    public function it_does_not_initialize_a_root_already_owned_by_an_installation_worker(): void
+    {
+        $basePath = sys_get_temp_dir().'/mcp-installer-lock-'.bin2hex(random_bytes(6));
+        $private = dirname(SimpleWebInstaller::installedMarkerPath($basePath));
+        mkdir($private, 0700, true);
+        $path = $private.'/install-execution.lock';
+        $lock = fopen($path, 'c');
+        self::assertIsResource($lock);
+        self::assertTrue(flock($lock, LOCK_EX | LOCK_NB));
+        try {
+            try {
+                SimpleWebInstaller::install($basePath, $this->validInput());
+                self::fail('A second installation entered the occupied root.');
+            } catch (\RuntimeException $exception) {
+                self::assertSame('An installation is already in progress.', $exception->getMessage());
+                self::assertFileDoesNotExist($basePath.'/.env');
+                self::assertFalse(SimpleWebInstaller::isInstalled($basePath));
+            }
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+            unlink($path);
+            rmdir($private);
+            rmdir(dirname($private));
+            rmdir(dirname(dirname($private)));
+            rmdir($basePath);
+        }
     }
 
     #[Test]

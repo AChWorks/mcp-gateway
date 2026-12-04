@@ -6,6 +6,7 @@ use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshFileMcpToolHandlers;
 use App\Application\Mcp\SshJobMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
+use App\Application\Targets\SshFileRuntime;
 use Illuminate\Http\Request;
 use Mcp\Schema\ToolAnnotations;
 use Mcp\Server\Builder;
@@ -62,7 +63,7 @@ final readonly class SshMcpToolRegistrar
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
                         'script' => ['type' => 'string', 'minLength' => 1, 'maxLength' => $commandLimits['max_bytes']],
-                        'interpreter' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024, 'description' => 'Absolute path to the executable interpreter on the Target, for example /bin/sh or /usr/bin/python3. No implicit interpreter selection or command-line flags.'],
+                        'interpreter' => ['type' => 'string', 'minLength' => 1, 'description' => 'Absolute path to the executable interpreter on the Target, for example /bin/sh or /usr/bin/python3. No implicit interpreter selection or command-line flags.'],
                         'timeout_seconds' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $commandLimits['max_seconds'], 'default' => 10],
                     ],
                     'required' => ['target_id', 'script', 'interpreter'],
@@ -143,7 +144,7 @@ final readonly class SshMcpToolRegistrar
                     $job_id, $stream, $offset, $length,
                 ),
                 name: 'ssh-job-output',
-                description: 'Read Owner-configured bounded windows of retained Job stdout/stderr per call as base64; use offset for more. Output unavailable is not EOF. On connection_busy, retry reads sequentially.',
+                description: 'Read Owner-configured bounded windows of retained Job stdout/stderr per call as base64; use offset for more. The retained capture budget belongs to each Job (capture_limit_bytes_per_stream), not the read window. Output unavailable is not EOF. On connection_busy, retry reads sequentially.',
                 annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: true),
                 inputSchema: [
                     'type' => 'object',
@@ -151,7 +152,7 @@ final readonly class SshMcpToolRegistrar
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
                         'job_id' => ['type' => 'string', 'minLength' => 26, 'maxLength' => 26],
                         'stream' => ['type' => 'string', 'enum' => ['stdout', 'stderr'], 'default' => 'stdout'],
-                        'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 1048576, 'default' => 0],
+                        'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => SshFileRuntime::MAX_EXACT_OFFSET, 'default' => 0],
                         'length' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $jobOutputWindow, 'default' => min(16384, $jobOutputWindow)],
                     ],
                     'required' => ['target_id', 'job_id'],
@@ -186,7 +187,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                     ],
                     'required' => ['target_id', 'path'],
                     'additionalProperties' => false,
@@ -203,7 +204,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                         'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 100],
                         'cursor' => ['type' => 'string', 'minLength' => 66, 'maxLength' => 80],
                     ],
@@ -225,8 +226,8 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
-                        'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 1099511627776, 'default' => 0],
+                        'path' => ['type' => 'string', 'minLength' => 1],
+                        'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => SshFileRuntime::MAX_EXACT_OFFSET, 'default' => 0],
                         'length' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $fileLimits['read_bytes'], 'default' => min(16384, $fileLimits['read_bytes'])],
                         'expected_size' => ['type' => 'integer', 'minimum' => 0],
                         'expected_mtime' => ['type' => 'integer', 'minimum' => 0],
@@ -250,7 +251,7 @@ final readonly class SshMcpToolRegistrar
                     'type' => 'object',
                     'properties' => [
                         'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
-                        'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                        'path' => ['type' => 'string', 'minLength' => 1],
                         'content_base64' => ['type' => 'string', 'maxLength' => 4 * intdiv($fileLimits['write_bytes'] + 2, 3)],
                         'overwrite' => ['type' => 'boolean', 'default' => false],
                         'expected_size' => ['type' => 'integer', 'minimum' => 0],

@@ -32,7 +32,7 @@ final readonly class OperationDiagnosticsMcpToolHandlers
             || ($diagnostic_reference !== null && ! Str::isUuid($diagnostic_reference))
             || ($target_id !== null && (strlen($target_id) > 64
                 || preg_match('/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D', $target_id) !== 1))
-            || $page < 1 || $page > 50) {
+            || $page < 1) {
             return $this->unavailable();
         }
 

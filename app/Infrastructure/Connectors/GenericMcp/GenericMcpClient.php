@@ -108,7 +108,7 @@ final readonly class GenericMcpClient
                     function (SshNativeProcess $process, ?string $forward, array $secrets) use ($target, $config, $authorization, $scope, $guard, $cleanup, $budget, $operation, $credential, $verification, $service): mixed {
                         if ($forward === null) {
                             $line = new OutboundMcpLineChannel($process->write(...), $process->read(...),
-                                min($budget->responseBytes, SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES), $budget->deadlineNs ?? throw new \LogicException('Missing MCP deadline.'));
+                                min($budget->responseBytes, SafeHttpClient::bufferedResponseCeilingBytes()), $budget->deadlineNs ?? throw new \LogicException('Missing MCP deadline.'));
                             $connection = new OutboundMcpConnection('', null, CorrelationId::current(), httpBudget: $budget,
                                 line: $line, extraSecrets: $secrets);
 

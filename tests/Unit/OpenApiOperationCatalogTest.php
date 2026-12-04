@@ -353,6 +353,50 @@ JSON;
         self::assertSame(['duplicate_parameter'], $catalog->page($spec, withProjection: true)['definition_projections'][0]['issues']);
     }
 
+    public function test_catalog_rebases_only_selected_inline_definitions_and_preserves_path_reference_conflicts(): void
+    {
+        $reader = new OpenApiOperationCatalog;
+        $parameter = ['name' => 'q', 'in' => 'query', 'schema' => ['$ref' => 'types.json#/Text']];
+        $operation = ['operationId' => 'read', 'parameters' => [$parameter]];
+        $root = ['openapi' => '3.1.0', 'paths' => [
+            '/first' => ['get' => $operation],
+            '/external' => ['$ref' => 'paths/second.json', 'get' => $operation],
+            '/last' => ['get' => ['operationId' => 'last', 'parameters' => [['$ref' => 'never-needed.json']]]],
+        ]];
+        $loaded = [];
+        $graph = new OpenApiDocumentReferences('https://spec.example.test/api.json', $root,
+            function (string $uri) use (&$loaded, $operation): mixed {
+                $loaded[] = $uri;
+
+                return match ($uri) {
+                    'https://spec.example.test/paths/second.json' => [
+                        // Normalization must precede comparison of inline
+                        // siblings and externally sourced Path Items.
+                        'get' => array_replace($operation, ['parameters' => [
+                            ['name' => 'q', 'in' => 'query', 'schema' => ['$ref' => '../types.json#/Text']],
+                        ]]),
+                    ],
+                    'https://spec.example.test/types.json' => ['Text' => ['type' => 'string']],
+                    default => null,
+                };
+            });
+        self::assertSame($root, $graph->root(), 'Reading the catalog root must not copy every nested schema.');
+        $page = $reader->page($graph->root(), limit: 1, withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertSame(3, $page['total']);
+        self::assertSame(1, $page['next_offset']);
+        self::assertTrue($page['catalog_projection']['complete']);
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        self::assertSame(['$ref' => 'https://spec.example.test/types.json#/Text'], $page['operations'][0]['parameters'][0]['schema']);
+        self::assertSame(['type' => 'string'], $page['resolved_references']['https://spec.example.test/types.json#/Text']);
+        self::assertEqualsCanonicalizing([
+            'https://spec.example.test/types.json', 'https://spec.example.test/paths/second.json',
+        ], $loaded);
+        $last = $reader->page($graph->root(), exactPath: '/last', withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertSame(1, $last['total']);
+        self::assertFalse($last['definition_projections'][0]['complete']);
+        self::assertContains('https://spec.example.test/never-needed.json', $loaded);
+    }
+
     public function test_external_schema_rebasing_respects_instance_names_and_partial_dialects(): void
     {
         $reader = new OpenApiOperationCatalog;

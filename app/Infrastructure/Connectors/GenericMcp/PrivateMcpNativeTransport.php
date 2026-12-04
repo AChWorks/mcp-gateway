@@ -179,7 +179,7 @@ final readonly class PrivateMcpNativeTransport
                 'HOME' => $directory, 'PATH' => '/usr/bin:/bin', 'LANG' => 'C',
                 'SSH_ASKPASS' => $directory.'/askpass', 'SSH_ASKPASS_REQUIRE' => 'force', 'DISPLAY' => 'gateway',
             ], $askpass, $unlock, $guard, $deadline,
-                min($budget->responseBytes, SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES), $directory, $endpoint->username.'@'.$ip);
+                min($budget->responseBytes, SafeHttpClient::bufferedResponseCeilingBytes()), $directory, $endpoint->username.'@'.$ip);
             $askpass = null;
             unset($unlock);
             if ($forward !== null) {

@@ -1192,6 +1192,46 @@ final class ChatGptOAuthFlowTest extends TestCase
         ])->assertOk()
             ->assertJsonPath('result.structuredContent.error.code', 'diagnostic_unavailable');
 
+        // Page traversal must reach retained evidence beyond page 50 even
+        // before scheduled pruning, without widening client/actor visibility.
+        config(['activity.max_rows' => 5]);
+        $bulk = [];
+        for ($i = 0; $i < 500; $i++) {
+            $bulk[] = [
+                'id' => (string) Str::ulid(), 'correlation_id' => (string) Str::uuid(),
+                'actor_type' => 'oauth_user', 'actor_id' => (string) $user->getKey(),
+                'client_id_hash' => hash('sha256', self::CLIENT_ID), 'client_profile_key' => 'chatgpt',
+                'target_id' => $diagnosticTarget->target_id, 'target_record_id' => $diagnosticTarget->getKey(),
+                'operation' => 'wordpress-ability-execute', 'outcome' => 'failure',
+                'error_code' => 'downstream_rejected', 'created_at' => now()->subSeconds($i + 60),
+            ];
+        }
+        foreach (array_chunk($bulk, 50) as $chunk) {
+            DB::table('activity_events')->insert($chunk);
+        }
+        $this->withHeaders($diagnosticHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 16, 'method' => 'tools/call',
+            'params' => [
+                'name' => 'operation-diagnostics-read',
+                'arguments' => ['target_id' => $diagnosticTarget->target_id, 'page' => 51],
+                '_meta' => $modernMeta,
+            ],
+        ])->assertOk()
+            ->assertJsonPath('result.structuredContent.ok', true)
+            ->assertJsonPath('result.structuredContent.page', 51)
+            ->assertJsonPath('result.structuredContent.has_more', false)
+            ->assertJsonCount(1, 'result.structuredContent.events')
+            ->assertJsonPath('result.structuredContent.events.0.diagnostic_reference', $bulk[499]['correlation_id']);
+        $this->withHeaders($diagnosticHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 17, 'method' => 'tools/call',
+            'params' => [
+                'name' => 'operation-diagnostics-read',
+                'arguments' => ['target_id' => $diagnosticTarget->target_id, 'page' => 52],
+                '_meta' => $modernMeta,
+            ],
+        ])->assertOk()->assertJsonPath('result.structuredContent.error.code', 'diagnostic_unavailable');
+        config(['activity.max_rows' => 5000]);
+
         // An OAuth-authenticated AI can invoke the same scoped diagnostics
         // lookup as Admin, not merely discover its Tool definition.
         $this->withHeaders([

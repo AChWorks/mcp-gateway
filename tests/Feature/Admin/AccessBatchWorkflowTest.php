@@ -285,12 +285,9 @@ final class AccessBatchWorkflowTest extends TestCase
         $this->assertDatabaseMissing('target_group_targets', ['target_record_id' => $replacement->id]);
     }
 
-    public function test_selection_bound_and_identity_validation_precede_queries_and_denied_actor_cannot_use_direct_manager(): void
+    public function test_identity_validation_precedes_queries_and_denied_actor_cannot_use_direct_manager(): void
     {
         $group = $this->group();
-        $this->fails('batch_invalid_selection', fn () => $this->workflow->review(
-            $this->owner, 'group-targets', $group->id, 'add', array_fill(0, 101, strtolower((string) Str::ulid())),
-        ));
         $this->fails('batch_invalid_selection', fn () => $this->workflow->review($this->owner, 'group-targets', $group->id, 'add', []));
         $this->fails('batch_invalid_selection', fn () => $this->workflow->review($this->owner, 'group-users', $group->id, 'add', ['01']));
         $viewer = $this->user(GatewayRole::Viewer);
@@ -305,10 +302,30 @@ final class AccessBatchWorkflowTest extends TestCase
         }
     }
 
+    public function test_large_exact_review_crosses_sql_and_token_working_sets_and_applies_atomically(): void
+    {
+        $group = $this->group();
+        $ids = $this->fleet(750);
+        $review = $this->workflow->review($this->owner, 'group-targets', $group->id, 'add', $ids);
+        self::assertGreaterThan(32768, strlen($review['token']));
+        self::assertSame(750, $review['changed_count']);
+        $result = $this->workflow->apply($this->owner, 'group-targets', $group->id, $review['token']);
+        self::assertSame(750, $result['changed_count']);
+        self::assertEqualsCanonicalizing($ids, $group->targets()->pluck('targets.id')->all());
+        self::assertSame(750, DB::table('activity_events')->where('correlation_id', $result['correlation_id'])->count());
+
+        $user = $this->user();
+        $direct = $this->workflow->review($this->owner, 'user-targets', (string) $user->id, 'allow', $ids);
+        $applied = $this->workflow->apply($this->owner, 'user-targets', (string) $user->id, $direct['token']);
+        self::assertSame(750, $applied['changed_count']);
+        self::assertSame(750, DB::table('user_target_access')->where('user_id', $user->id)->where('allowed', true)->count());
+        self::assertSame(750, DB::table('activity_events')->where('correlation_id', $applied['correlation_id'])->count());
+    }
+
     public function test_required_audit_failure_rolls_back_every_relationship(): void
     {
         $group = $this->group();
-        $targets = $this->fleet(3);
+        $targets = $this->fleet(601);
         $review = $this->workflow->review($this->owner, 'group-targets', $group->id, 'add', $targets);
         $auditWrites = 0;
         DB::listen(static function (QueryExecuted $query) use (&$auditWrites): void {
@@ -444,6 +461,48 @@ final class AccessBatchWorkflowTest extends TestCase
         } catch (AuthorizationException) {
             self::assertSame(0, DB::table('target_group_targets')->count());
         }
+    }
+
+    public function test_selected_pages_do_not_scan_the_whole_basket_and_filters_keep_unavailable_identities(): void
+    {
+        $group = $this->group();
+        $ids = $this->fleet(1000);
+        sort($ids, SORT_STRING);
+        $missing = $ids[25];
+        DB::table('targets')->where('id', $missing)->delete();
+        $queries = 0;
+        $counting = false;
+        DB::listen(static function (QueryExecuted $query) use (&$queries, &$counting): void {
+            if ($counting && str_starts_with(strtolower($query->sql), 'select')) {
+                $queries++;
+            }
+        });
+        $counts = [];
+        foreach ([100, 1000] as $size) {
+            $queries = 0;
+            $counting = true;
+            $page = $this->workflow->page($this->owner, 'group-targets', $group->id,
+                ['membership' => 'selected'], array_slice($ids, 0, $size));
+            $counting = false;
+            $counts[] = $queries;
+            self::assertCount(49, $page['items']);
+            self::assertSame([$missing], $page['unavailable_ids']);
+            self::assertTrue($page['has_more']);
+        }
+        self::assertSame($counts[0], $counts[1]);
+        self::assertLessThan(8, $counts[0]);
+
+        $filtered = $this->workflow->page($this->owner, 'group-targets', $group->id,
+            ['membership' => 'selected', 'search' => 'Fleet 00999'], $ids);
+        self::assertCount(1, $filtered['items']);
+        self::assertSame('fleet-00999', $filtered['items'][0]['detail']);
+        self::assertSame([$missing], $filtered['unavailable_ids']);
+        self::assertFalse($filtered['has_more']);
+        $second = $this->workflow->page($this->owner, 'group-targets', $group->id,
+            ['membership' => 'selected', 'search' => 'Fleet', 'page' => 2], $ids);
+        self::assertCount(50, $second['items']);
+        self::assertSame([], $second['unavailable_ids']);
+        self::assertEqualsCanonicalizing(array_slice($ids, 50, 50), array_column($second['items'], 'id'));
     }
 
     public function test_page_and_hundred_identity_review_queries_are_independent_of_fleet_size(): void

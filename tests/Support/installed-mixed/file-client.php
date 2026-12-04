@@ -42,6 +42,46 @@ $client->connect(new HttpTransport(
     httpClient: $http,
 ));
 try {
+    if (($argv[1] ?? '') === 'rate-policy') {
+        // The installed Owner lowered only SFTP to one operation/window
+        // while retaining the actual counter from the preceding file tests.
+        $args = ['target_id' => $target, 'path' => $stage];
+        $stat = $client->callTool('ssh-file-stat', $args)->structuredContent;
+        if (($stat['ok'] ?? false) === true) {
+            // If the previous window naturally expired, consume its one slot.
+            $stat = $client->callTool('ssh-file-stat', $args)->structuredContent;
+        }
+        $seconds = $stat['error']['retry_after_seconds'] ?? null;
+        if (($stat['error']['code'] ?? null) === 'rate_limited' && is_int($seconds) && $seconds <= 2) {
+            sleep($seconds + 1);
+            $accepted = $client->callTool('ssh-file-stat', $args)->structuredContent;
+            $check(($accepted['ok'] ?? false) === true, 'Expired fixture rate window did not renew.');
+            $stat = $client->callTool('ssh-file-stat', $args)->structuredContent;
+            $seconds = $stat['error']['retry_after_seconds'] ?? null;
+        }
+        $check(($stat['error']['code'] ?? null) === 'rate_limited' && is_int($seconds)
+            && $seconds >= 0 && $seconds <= 60, 'Configured SFTP MCP limit/countdown not observed.');
+        $denied = $http->post($base.rawurlencode($target).'/download', [
+            'headers' => ['Authorization' => 'Bearer '.$ownerToken],
+            'json' => ['path' => $stage.'/rate-policy-nonexistent-'.bin2hex(random_bytes(6))],
+        ]);
+        $error = json_decode((string) $denied->getBody(), true)['error'] ?? [];
+        $check($denied->getStatusCode() === 429 && ($error['code'] ?? null) === 'rate_limited'
+            && is_int($error['retry_after_seconds'] ?? null)
+            && (string) $error['retry_after_seconds'] === $denied->getHeaderLine('Retry-After')
+            && $error['retry_after_seconds'] <= $seconds && $error['retry_after_seconds'] >= 0,
+            'Shared HTTP SFTP rate policy did not return the actual remaining window.');
+        $command = $client->callTool('ssh-command-run', [
+            'target_id' => $target, 'command' => 'true',
+        ])->structuredContent;
+        $check(($command['ok'] ?? false) === true && ($command['result']['exit_code'] ?? null) === 0,
+            'Independent authorized command budget did not remain usable.');
+        echo json_encode(['outcome' => 'PASS', 'mcp_retry_after_seconds' => $seconds,
+            'http_retry_after_seconds' => $error['retry_after_seconds'],
+            'command_independent' => true], JSON_THROW_ON_ERROR)."\n";
+
+        return;
+    }
     $names = array_map(static fn ($tool) => $tool->name, $client->listTools()->tools);
     $check(in_array('ssh-file-stat', $names, true) && in_array('targets-list', $names, true),
         'official MCP SDK did not negotiate Gateway capabilities');
@@ -69,7 +109,11 @@ try {
     $check(($wpContext['target']['file_transfer']['whole_file_modes'] ?? null) === [],
         'WordPress Target incorrectly inherited SSH whole-file sidecar');
     $url = 'https://11.22.33.45'.substr($uploadPath, 0, -strlen('/upload'));
-    $send = static function (string $token, string $path, string $bytes, array $extra = []) use ($http, $url, $stage): ResponseInterface {
+    $bodyMetadata = $mode['endpoints']['upload']['body_metadata'] ?? [];
+    $check(($bodyMetadata['framing'] ?? null) === 'uint32_be_json_byte_length_then_utf8_json_then_raw_file'
+        && ($bodyMetadata['content_type'] ?? null) === 'application/vnd.mcp-gateway.ssh-file.v2',
+        'body metadata option missing from live discovery');
+    $send = static function (string $token, string $path, string $bytes, array $extra = [], bool $framed = false) use ($http, $url, $stage, $bodyMetadata): ResponseInterface {
         $metadata = [
             'path' => $path, 'private_staging_dir' => $stage,
             'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes), 'overwrite' => false,
@@ -78,13 +122,19 @@ try {
         $json = json_encode($metadata, JSON_THROW_ON_ERROR);
         $encoded = rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
         $source = fopen('php://temp/maxmemory:65536', 'w+b');
+        if ($framed) {
+            fwrite($source, pack('N', strlen($json)).$json);
+        }
         fwrite($source, $bytes);
+        $length = ftell($source);
         rewind($source);
         try {
             return $http->post($url.'/upload', [
                 'headers' => [
-                    'Authorization' => 'Bearer '.$token, 'Content-Type' => 'application/octet-stream',
-                    'X-Gateway-Metadata' => $encoded, 'Content-Length' => (string) strlen($bytes),
+                    'Authorization' => 'Bearer '.$token,
+                    'Content-Type' => $framed ? $bodyMetadata['content_type'] : 'application/octet-stream',
+                    ...($framed ? [] : ['X-Gateway-Metadata' => $encoded]),
+                    'Content-Length' => (string) $length,
                 ],
                 'body' => $source,
             ]);
@@ -156,13 +206,34 @@ try {
     foreach ($fixtures as $type => $bytes) {
         $check(is_string($bytes), 'fixture must be binary string: '.$type);
         $path = '/home/'.$sshUser.'/whole-file-'.bin2hex(random_bytes(8)).'-'.$type;
+        $deepRoot = null;
+        $extra = [];
+        $framed = $type === 'utf8';
         $begin = hrtime(true);
-        $upload = $send($ownerToken, $path, $bytes);
-        $body = json_decode((string) $upload->getBody(), true);
-        $check($upload->getStatusCode() === 201 && ($body['ok'] ?? false) === true,
-            'binary HTTP upload failed for '.$type.' (status='.$upload->getStatusCode().' code='.($body['error']['code'] ?? 'none').')');
-        $check(($body['sha256'] ?? null) === hash('sha256', $bytes), 'remote SHA mismatch for '.$type);
         try {
+            if ($framed) {
+                $deepRoot = $path;
+                $deep = $deepRoot.'/'.implode('/', array_fill(0, 15, str_repeat('x', 210)));
+                $path = $deep.'/file.bin';
+                $extra = ['private_staging_dir' => $deep.'/private'];
+                $check(strlen($path) > 3072 && strlen($path) < 4096, 'deep path fixture is not beyond legacy metadata budget');
+                $made = ($client->callTool('ssh-command-run', [
+                    'target_id' => $target, 'command' => 'd='.escapeshellarg($extra['private_staging_dir']).'; umask 077; mkdir -p -m 0700 -- "$d"'
+                        .' && test "$(stat -c %a -- "$d")" = 700 && test "$(stat -c %u -- "$d")" = "$(id -u)"',
+                ]))->structuredContent;
+                $check(($made['ok'] ?? false) && ($made['result']['exit_code'] ?? null) === 0,
+                    'deep private fixture creation/owner/mode witness failed');
+                $staged = ($client->callTool('ssh-file-stat', [
+                    'target_id' => $target, 'path' => $extra['private_staging_dir'],
+                ]))->structuredContent;
+                $check(($staged['ok'] ?? false) && ($staged['result']['file']['mode'] ?? null) === '0700',
+                    'deep fixture SFTP stat did not confirm private mode: '.($staged['error']['code'] ?? 'mode mismatch'));
+            }
+            $upload = $send($ownerToken, $path, $bytes, $extra, $framed);
+            $body = json_decode((string) $upload->getBody(), true);
+            $check($upload->getStatusCode() === 201 && ($body['ok'] ?? false) === true,
+                'binary HTTP upload failed for '.$type.' (status='.$upload->getStatusCode().' code='.($body['error']['code'] ?? 'none').')');
+            $check(($body['sha256'] ?? null) === hash('sha256', $bytes), 'remote SHA mismatch for '.$type);
             if (in_array($type, ['empty', 'two_fifty_six_kib', 'binary', 'pdf'], true)) {
                 $stat = ($client->callTool('ssh-file-stat', [
                     'target_id' => $target, 'path' => $path,
@@ -187,7 +258,7 @@ try {
                 'client-side whole file SHA/length mismatch for '.$type);
         } finally {
             $clean = ($client->callTool('ssh-command-run', [
-                'target_id' => $target, 'command' => 'rm -f -- '.escapeshellarg($path),
+                'target_id' => $target, 'command' => ($deepRoot === null ? 'rm -f -- ' : 'rm -rf -- ').escapeshellarg($deepRoot ?? $path),
             ]))->structuredContent;
             $check($clean['ok'] ?? false, 'cleanup failed');
         }
@@ -195,10 +266,57 @@ try {
             'size' => strlen($bytes), 'sha256' => hash('sha256', $bytes),
             'roundtrip_ms' => round((hrtime(true) - $begin) / 1e6, 2),
             'client_receiving_mode' => 'HTTP binary bytes captured in client-owned private stream',
+            'metadata_mode' => $framed ? 'body_framed' : 'legacy_header',
+            'remote_path_bytes' => strlen($path),
         ];
     }
 
     $notFoundPath = '/home/'.$sshUser.'/missing-'.bin2hex(random_bytes(6));
+    // Qualify the advertised v2 parser on actual authenticated HTTPS, not
+    // only the in-process controller or the legacy metadata header.
+    $frame = static fn (string $json, string $bytes): string => pack('N', strlen($json)).$json.$bytes;
+    $meta = ['path' => $notFoundPath, 'private_staging_dir' => $stage, 'size' => 4,
+        'sha256' => hash('sha256', 'test'), 'overwrite' => false];
+    $json = json_encode($meta, JSON_THROW_ON_ERROR);
+    $valid = $frame($json, 'test');
+    $cases = [
+        'invalid_bearer' => ['invalid-bearer', $valid, [], 401, null],
+        'disabled_profile' => [$state['disabled_profile_token'], $valid, [], 401, null],
+        'hidden_target' => [$state['operator_token'], $valid, [], 404, 'target_not_found'],
+        'hidden_target_invalid_frame' => [$state['operator_token'], pack('N', 0), [], 404, 'target_not_found'],
+        'conflicting_metadata' => [$ownerToken, $valid, ['X-Gateway-Metadata' => 'e30'], 422, 'invalid_input'],
+        'unsupported_encoding' => [$ownerToken, $valid, ['Content-Encoding' => 'gzip'], 422, 'invalid_input'],
+        'short_prefix' => [$ownerToken, "\x00\x00", [], 422, 'input_changed'],
+        'zero_metadata' => [$ownerToken, pack('N', 0), [], 422, 'invalid_input'],
+        'metadata_exceeds_body' => [$ownerToken, pack('N', strlen($json) + 1).$json, [], 422, 'input_changed'],
+        'invalid_json' => [$ownerToken, $frame('{', 'test'), [], 422, 'invalid_input'],
+        'unknown_field' => [$ownerToken, $frame(json_encode($meta + ['unknown' => true], JSON_THROW_ON_ERROR), 'test'), [], 422, 'invalid_input'],
+        'length_mismatch' => [$ownerToken, $frame($json, 'short'), [], 422, 'input_changed'],
+        'hash_mismatch' => [$ownerToken, $frame($json, 'fail'), [], 422, 'input_changed'],
+    ];
+    $bound = $bodyMetadata['max_metadata_bytes'] ?? null;
+    $check(is_int($bound) && $bound > strlen($json) && $bound < 4294967295,
+        'Unexpected installed framed metadata budget');
+    $cases['metadata_exceeds_budget'] = [$ownerToken, pack('N', $bound + 1), [], 422, 'invalid_input'];
+    $framedDenials = [];
+    foreach ($cases as $label => [$bearer, $bytes, $headers, $status, $code]) {
+        $denied = $http->post($url.'/upload', [
+            'headers' => $headers + ['Authorization' => 'Bearer '.$bearer,
+                'Content-Type' => $bodyMetadata['content_type'], 'Content-Length' => (string) strlen($bytes)],
+            'body' => $bytes,
+        ]);
+        $error = json_decode((string) $denied->getBody(), true)['error']['code'] ?? null;
+        $check($denied->getStatusCode() === $status && ($code === null || $error === $code),
+            'Unexpected framed denial: '.$label.' (HTTP '.$denied->getStatusCode().', '.($error ?? 'no code').')');
+        $framedDenials[$label] = $status;
+    }
+    // Independently verify absence on the actual remote filesystem, using
+    // a command rather than consuming the SFTP rate budget under test.
+    $absent = $client->callTool('ssh-command-run', [
+        'target_id' => $target, 'command' => 'test ! -e '.escapeshellarg($notFoundPath),
+    ])->structuredContent;
+    $check(($absent['ok'] ?? false) && ($absent['result']['exit_code'] ?? null) === 0,
+        'A rejected framed request created the destination');
     $bad = $send('invalid-bearer', $notFoundPath, 'test');
     $check($bad->getStatusCode() === 401, 'invalid bearer upload not rejected');
     $bad = $send($state['disabled_profile_token'], $notFoundPath, 'test');
@@ -230,6 +348,8 @@ try {
         'model_consumed' => false,
         'chatgpt_host_file_handoff' => 'NOT_TESTED',
         'fixtures' => $tests,
+        'framed_denials' => $framedDenials,
+        'framed_denied_destination_absent' => true,
         'security_denials' => 'PASS invalid bearer, disabled client, scoped operator, denied destination, bad hash, missing source, wrong length, invalid version, actual oversize, duplicate write, stale source hash',
         'aggregate_ms' => round((hrtime(true) - $startOverall) / 1e6, 2),
         'client_peak_memory_bytes' => memory_get_peak_usage(true),

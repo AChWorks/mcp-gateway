@@ -9,7 +9,9 @@ final class TargetBatchJournal
 {
     public function aggregate(string $id): void
     {
-        $batch = DB::table('target_batches')->where('id', $id)->first();
+        $batch = DB::table('target_batches')->where('id', $id)->first([
+            'cancel_requested_at', 'last_dispatch_turn', 'status', 'target_count', 'finished_at',
+        ]);
         if ($batch === null) {
             return;
         }

@@ -38,6 +38,8 @@
             @endforeach
         </dl>
         <p class="field-help">{{ __('The exact discovered endpoints are retained server-side; query values are hidden.') }}</p>
+    @elseif($mode === 'client_credentials')
+        <p class="field-help">{{ __('Enter the documented issuer and token endpoint. Use the registered client ID and the client authentication method configured at the provider.') }}</p>
     @else
         <p class="field-help">{{ __('Enter the documented provider endpoints. Manual authorization-code setup requires PKCE S256 support. To determine the issuer-bound callback URL, discover the issuer or save its provider configuration, then register that callback at the provider.') }}</p>
     @endif

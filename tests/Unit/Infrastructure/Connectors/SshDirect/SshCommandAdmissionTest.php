@@ -13,7 +13,7 @@ final class SshCommandAdmissionTest extends TestCase
 {
     public function test_command_budget_is_finite_and_scoped_per_target(): void
     {
-        $admission = new SshCommandAdmission;
+        $admission = app(SshCommandAdmission::class);
         $target = 'rate-'.Str::random(16);
         for ($i = 0; $i < 30; $i++) {
             self::assertSame('ok', $admission->run($target, static fn (): string => 'ok'));
@@ -31,7 +31,7 @@ final class SshCommandAdmissionTest extends TestCase
 
     public function test_selected_command_timeout_extends_same_target_lease_beyond_old_90_seconds(): void
     {
-        $admission = new SshCommandAdmission;
+        $admission = app(SshCommandAdmission::class);
         foreach ([15 => 90, 35 => 125, 95 => 185, 360 => 450, 600 => 690] as $commandSeconds => $expectedLease) {
             $target = 'lease-dynamic-'.Str::random(12);
             $key = 'ssh-command:'.hash('sha256', $target).':lease';
@@ -55,7 +55,7 @@ final class SshCommandAdmissionTest extends TestCase
 
     public function test_per_target_reentry_fails_closed_and_failure_releases_admission(): void
     {
-        $admission = new SshCommandAdmission;
+        $admission = app(SshCommandAdmission::class);
         $target = 'lease-'.Str::random(16);
         $admission->run($target, static function () use ($target, $admission): void {
             try {

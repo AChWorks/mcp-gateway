@@ -132,7 +132,7 @@ download, SSH connection or remote write. An observed hostname alone is
 verify its provider provenance and pinned TLS/DNS/public-IP behavior, obtain
 an independent review, and separately authorize any security-policy change.
 
-The existing ordinary 8 MiB JSON HTTP response ceiling is **not increased**:
+The ordinary buffered HTTP response budget defaults to 8 MiB and is separately configurable with `GATEWAY_HTTP_BUFFERED_MAX_BYTES`:
 file bytes are captured in a separate bounded private spill-to-disk stream
 (64 KiB memory threshold) with an independent whole-object budget, exact
 byte count and SHA-256. Any incomplete, encoded, expired or over-budget
@@ -181,12 +181,12 @@ The caller explicitly selects `target_id` and exactly one mode:
 
 **Per-mode, finite budgets:** WordPress signed-file admission defaults to
 8 MiB and 120 seconds, set in the private environment as
-`CHATGPT_WP_FILE_MAX_BYTES` (source maximum 64 MiB) and
+`CHATGPT_WP_FILE_MAX_BYTES` (operator-configured positive budget) and
 `CHATGPT_WP_FILE_MAX_SECONDS` (source maximum 120 seconds).
 Its deadline covers signed download **and** provider private staging; the
 provider may impose a stricter quota or expiry. The separate SSH mode reuses
 the existing Owner Admin-configurable `ssh_transfer_max_kib` and
-`ssh_transfer_max_seconds`, with source maximum 64 MiB and 3600 seconds. The signed-file HTTPS fetch retains an independent maximum of 120 seconds; the SSH-mode capacity reservation spans the full chosen overall deadline plus cleanup grace. This does not extend WordPress signed-file deadlines.
+`ssh_transfer_max_seconds`, with the exact SDK SFTP offset representation as the intrinsic byte boundary and 3600 seconds as the existing synchronous deadline boundary. The signed-file HTTPS fetch retains an independent maximum of 120 seconds; the SSH-mode capacity reservation spans the full chosen overall deadline plus cleanup grace. This does not extend WordPress signed-file deadlines.
 SSH's overall file-input deadline covers signed download and SFTP write,
 not two independent full time budgets. **Every signed file download
 must first acquire a short-lived, database-serialized global temporary-storage
@@ -194,8 +194,11 @@ and concurrent-transfer reservation.** The shared defaults are four concurrent
 admissions, at most two WordPress and two SSH, with 128 MiB of aggregate
 worst-case reserved local spool space. `CHATGPT_FILE_MAX_ACTIVE`,
 `CHATGPT_FILE_WP_MAX_ACTIVE` and `CHATGPT_FILE_SSH_MAX_ACTIVE` are
-private operator-configured integers clamped to 1–16. Shared
-`CHATGPT_FILE_MAX_RESERVED_BYTES` is clamped to 1–512 MiB.
+private operator-configured integers (existing minimum fallback 1). Shared
+`CHATGPT_FILE_MAX_RESERVED_BYTES` is an explicit positive byte budget (existing
+minimum fallback 1 MiB). Size these budgets against real temporary storage
+and worker capacity; the admission ledger does not impose an additional
+16-transfer or 512 MiB ceiling. Per-source size and deadlines remain distinct.
 For WordPress, reserve the entire per-file byte maximum for **one** local
 `php://temp/maxmemory:65536` stream. This is a physical-spool invariant:
 `SafeHttpClient::streamChatgptFile` attaches its bounded write filter

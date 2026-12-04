@@ -16,7 +16,7 @@ final class SshFileAdmissionTest extends TestCase
 {
     public function test_rate_and_target_isolation(): void
     {
-        $service = new SshFileAdmission;
+        $service = app(SshFileAdmission::class);
         $id = Str::random(24);
         for ($i = 0; $i < 30; $i++) {
             self::assertSame('ok', $service->run($id, static fn (): string => 'ok'));
@@ -32,7 +32,7 @@ final class SshFileAdmissionTest extends TestCase
 
     public function test_extended_transfer_lease_covers_original_deadline_without_changing_short_operations(): void
     {
-        $service = new SshFileAdmission;
+        $service = app(SshFileAdmission::class);
         foreach ([55 => 90, 56 => 146, 3600 => 3690] as $seconds => $expected) {
             $id = Str::random(24);
             $key = 'ssh-file:'.hash('sha256', $id).':lease';
@@ -90,7 +90,7 @@ final class SshFileAdmissionTest extends TestCase
 
     public function test_reentry_and_lease_release_after_failure(): void
     {
-        $service = new SshFileAdmission;
+        $service = app(SshFileAdmission::class);
         $id = Str::random(24);
         $service->run($id, static function () use ($service, $id): void {
             try {

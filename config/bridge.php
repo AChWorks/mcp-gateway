@@ -34,8 +34,10 @@ return [
         // Shared fixed-destination REST/OpenAPI adapter budgets. No per-endpoint hardcoding.
         'api_document_max_bytes' => (int) env('GATEWAY_API_DOCUMENT_MAX_BYTES', 2097152),
         'api_response_max_bytes' => (int) env('GATEWAY_API_RESPONSE_MAX_BYTES', 1048576),
+        // Buffered HTTP/JSON and private MCP responses share this independent
+        // deployment capacity; streaming file sinks have their own budgets.
+        'buffered_max_response_bytes' => (int) env('GATEWAY_HTTP_BUFFERED_MAX_BYTES', 8388608),
         // Readonly tools can legitimately return larger structured results than OAuth/metadata.
-        // SafeHttpClient always clamps both limits to its absolute decoded-body ceiling.
         'readonly_tool_max_response_bytes' => (int) env('BRIDGE_REMOTE_READONLY_TOOL_MAX_RESPONSE_BYTES', 262144),
     ],
     // Optional request-local timings on Activity; off until explicitly enabled.

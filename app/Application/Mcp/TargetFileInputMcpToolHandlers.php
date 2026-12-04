@@ -5,9 +5,11 @@ namespace App\Application\Mcp;
 use App\Application\Access\AccessControl;
 use App\Application\Files\ChatGptFileIngress;
 use App\Application\Files\SshWholeFileTransfer;
+use App\Application\Targets\SshNativePath;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Models\User;
+use App\Support\OperationDiagnostics;
 use Throwable;
 
 /**
@@ -122,7 +124,7 @@ final readonly class TargetFileInputMcpToolHandlers
                 'retry_safe' => false,
             ];
         } catch (SshTargetConnectionException $exception) {
-            return self::failure($exception->reason, true);
+            return self::failure($exception->reason, true, diagnostics: $exception->diagnostics);
         } catch (Throwable) {
             return self::failure('file_unavailable', true);
         } finally {
@@ -145,9 +147,7 @@ final readonly class TargetFileInputMcpToolHandlers
         }
         foreach (['path', 'private_staging_dir'] as $key) {
             $value = $destination[$key];
-            if (! is_string($value) || strlen($value) < 2 || strlen($value) > 1024
-                || ! str_starts_with($value, '/') || ! mb_check_encoding($value, 'UTF-8')
-                || preg_match('/[\x00-\x1f\x7f]/', $value) === 1) {
+            if (! is_string($value) || $value === '/' || ! SshNativePath::valid($value)) {
                 return false;
             }
         }
@@ -165,11 +165,14 @@ final readonly class TargetFileInputMcpToolHandlers
         return true;
     }
 
-    /** @return array<string,mixed> */
+    /** @param array<string,mixed> $diagnostics
+     * @return array<string,mixed>
+     */
     private static function failure(
         string $code,
         bool $possibleRemoteEffect = false,
         ?string $inputValidationClass = null,
+        array $diagnostics = [],
     ): array {
         return ['ok' => false, 'error' => [
             'code' => $code,
@@ -177,6 +180,7 @@ final readonly class TargetFileInputMcpToolHandlers
                 ? 'The SSH write result is uncertain; inspect the exact destination before any manual retry.'
                 : 'The selected Target could not accept the private file safely.',
             'retry_safe' => false,
+            ...OperationDiagnostics::rateLimitRetry($code, $diagnostics),
             ...($possibleRemoteEffect ? ['possible_remote_effect' => true] : []),
             ...($inputValidationClass !== null ? ['input_validation_class' => $inputValidationClass] : []),
         ]];

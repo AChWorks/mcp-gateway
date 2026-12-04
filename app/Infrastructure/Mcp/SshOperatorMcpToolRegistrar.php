@@ -4,6 +4,7 @@ namespace App\Infrastructure\Mcp;
 
 use App\Application\Mcp\SshOperatorMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
+use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshOperatorProbes;
 use Illuminate\Http\Request;
 use Mcp\Schema\ToolAnnotations;
@@ -26,7 +27,7 @@ final readonly class SshOperatorMcpToolRegistrar
         $commandRead = new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: true);
         $commandWrite = new ToolAnnotations(readOnlyHint: false, destructiveHint: true, openWorldHint: true);
         $target = ['type' => 'string', 'minLength' => 1, 'maxLength' => 64];
-        $path = ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024];
+        $path = ['type' => 'string', 'minLength' => 1];
         $timeout = ['type' => 'integer', 'minimum' => 1, 'maximum' => $seconds, 'default' => min(10, $seconds)];
 
         $builder
@@ -73,7 +74,7 @@ final readonly class SshOperatorMcpToolRegistrar
                         'host' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 253],
                         'port' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 65535],
                         'scheme' => ['type' => 'string', 'enum' => ['http', 'https'], 'default' => 'https'],
-                        'path' => $path,
+                        'path' => [...$path, 'maxLength' => 1024],
                         'dns_name' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 253],
                         'timeout_seconds' => $timeout,
                     ],
@@ -107,7 +108,7 @@ final readonly class SshOperatorMcpToolRegistrar
                         'level' => ['type' => 'string', 'enum' => ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug']],
                         'cursor' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 2048],
                         'lines' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $maxJournalLines, 'default' => min(50, $maxJournalLines)],
-                        'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => 1099511627776, 'default' => 0],
+                        'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => SshFileRuntime::MAX_EXACT_OFFSET, 'default' => 0],
                         'length' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $file['read_bytes']],
                         'expected_size' => ['type' => 'integer', 'minimum' => 0],
                         'expected_mtime' => ['type' => 'integer', 'minimum' => 0],

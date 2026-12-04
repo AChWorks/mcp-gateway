@@ -18,7 +18,7 @@ final readonly class RestDocumentBundle
 
     public static function capacity(): int
     {
-        return min(SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES, max(1024, (int) config('bridge.http.api_document_max_bytes', 2097152)));
+        return min(SafeHttpClient::bufferedResponseCeilingBytes(), max(1024, (int) config('bridge.http.api_document_max_bytes', 2097152)));
     }
 
     /** @return array{entry:string,document:string,files:array<string,string>} */

@@ -188,6 +188,19 @@ async function matrix(browser) {
                         'Same-viewport Admin pages must share one outer canvas: ' + JSON.stringify({ width, path, sharedFrame, frame }));
                     } else sharedFrame = frame;
                     if (path === '/admin/oauth-clients') await assertLifecycleCards(run.page);
+                    if (path === '/admin/operations') {
+                        const jobs = run.page.locator('#settings-ssh-jobs');
+                        const help = jobs.locator('.operations-group-intro');
+                        assert.equal(await help.count(), 1);
+                        assert.match(await help.innerText(), /New Job capture: [0-9,]+ bytes per stream \(SSH_JOB_OUTPUT_CAPTURE_BYTES\)\. Existing Jobs keep their capture budget; read windows are independent\./);
+                        assert.equal(await jobs.locator('input').count(), 7, 'Capture budget must remain read-only.');
+                        const fits = await help.evaluate(el => {
+                            const grid = el.nextElementSibling;
+                            return el.scrollWidth <= el.clientWidth + 1 &&
+                                grid.getBoundingClientRect().top >= el.getBoundingClientRect().bottom;
+                        });
+                        assert.ok(fits, 'SSH Job capture help must wrap above the existing fields.');
+                    }
                     if (path === '/admin/targets/ui-ssh-connected/edit') {
                         const geometry = await run.page.evaluate(() => {
                             const grid = document.querySelector('section[aria-label="Target identity"] .target-field-grid');
@@ -413,6 +426,12 @@ async function nativeFormsAndScope(browser) {
                 posts.push(request.resourceType());
             }
         });
+        const commandRate = page.locator('#settings-ssh-commands input[name="values[ssh_command_operations_per_minute]"]');
+        const fileRate = page.locator('#settings-ssh-inline input[name="values[ssh_file_operations_per_minute]"]');
+        assert.equal(await commandRate.getAttribute('placeholder'), '30');
+        assert.equal(await fileRate.getAttribute('placeholder'), '30');
+        await commandRate.fill('90');
+        await fileRate.fill('120');
         await page.locator('input[name="values[wp_response_kib]"]').fill('80');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');
         await page.locator('[data-admin-owner-approval-input]').check();
@@ -421,8 +440,10 @@ async function nativeFormsAndScope(browser) {
         await page.getByRole('heading', { name: 'Operational settings', exact: true }).waitFor();
         assert.deepEqual(posts, ['document'], 'Settings submission was intercepted or replayed.');
         assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '80');
+        assert.equal(await commandRate.inputValue(), '90');
+        assert.equal(await fileRate.inputValue(), '120');
 
-        await page.locator('input[name="values[wp_response_kib]"]').fill('999999999');
+        await page.locator('input[name="values[wp_response_kib]"]').fill('4294967296');
         await page.locator('input[name="current_password"]').fill('isolated-browser-password');
         await page.locator('[data-admin-owner-approval-input]').check();
         await page.locator('form[action$="/admin/operations"]').evaluate(form => form.noValidate = true);
@@ -435,7 +456,7 @@ async function nativeFormsAndScope(browser) {
             'A framework-generated validation redirect must receive its own result token.');
         await page.waitForLoadState('networkidle');
         await page.locator('input[name="values[wp_response_kib]"][aria-invalid="true"]').waitFor();
-        assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '999999999');
+        assert.equal(await page.locator('input[name="values[wp_response_kib]"]').inputValue(), '4294967296');
         assert.equal(await page.locator('input[name="current_password"]').inputValue(), '', 'The password was restored after invalid input.');
         assert.deepEqual(posts, ['document', 'document']);
 

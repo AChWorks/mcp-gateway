@@ -7,7 +7,9 @@ use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshCommandRuntime;
 use App\Application\Targets\SshFilePatchService;
 use App\Application\Targets\SshFileRuntime;
+use App\Application\Targets\SshNativePath;
 use App\Application\Targets\SshOperatorProbes;
+use App\Application\Targets\SshPrivateArtifactWitness;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\TargetOperationGate;
 use App\Domain\Access\GatewayPermission;
@@ -187,12 +189,11 @@ final readonly class SshOperatorMcpToolHandlers
                 }
                 $probe = null;
                 if ($check === 'file_sha256') {
-                    if ($path === null || $path === '' || ! str_starts_with($path, '/') || strlen($path) > 1024
-                        || preg_match('/[\x00-\x1f\x7f]/', $path) === 1
+                    if ($path === null || ! SshNativePath::valid($path)
                         || preg_match('/^[a-f0-9]{64}$/D', $expected) !== 1) {
                         throw new InvalidArgumentException('SHA256 check requires an exact path and expected digest.');
                     }
-                    $script = 'if ! command -v sha256sum >/dev/null 2>&1; then printf "__GW_UNSUPPORTED__\\n"; exit 127; fi; sha256sum -- '.escapeshellarg($path);
+                    $script = 'if ! command -v sha256sum >/dev/null 2>&1; then printf "__GW_UNSUPPORTED__\\n"; exit 127; fi; sha256sum -- '.SshPrivateArtifactWitness::quote($path);
                 } elseif ($check === 'service_state') {
                     if ($service === null || ! SshOperatorProbes::serviceNameValid($service)
                         || ! in_array($expected, ['active', 'inactive', 'failed', 'activating', 'deactivating'], true)) {
@@ -367,6 +368,7 @@ final readonly class SshOperatorMcpToolHandlers
                     default => 'SSH operator operation failed at '.$code.'.',
                 },
                 'next_step' => OperationDiagnostics::nextStep($code),
+                ...OperationDiagnostics::rateLimitRetry($code, $diagnostics),
                 ...(($diagnostics['publication_attempted'] ?? null) === false
                     ? ['publication_attempted' => false] : []),
                 ...(is_bool($diagnostics['temporary_cleanup_confirmed'] ?? null)

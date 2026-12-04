@@ -2,8 +2,10 @@
 
 namespace Tests\Unit\Infrastructure\Connectors\SshDirect;
 
+use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Infrastructure\Connectors\SshDirect\SshSubsystemOnlySftp;
+use phpseclib4\Common\Functions\Strings;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -26,6 +28,15 @@ final class SshSftpFrameBudgetTest extends TestCase
     private function response(object $connection, ReflectionClass $reflection, int $id, int $type = 103): void
     {
         $reflection->getMethod('verifySftpFrames')->invoke($connection, pack('NCN', 5, $type, $id));
+    }
+
+    public function test_pinned_sdk_encodes_exact_large_sftp_positions(): void
+    {
+        $maximum = SshFileRuntime::MAX_EXACT_OFFSET;
+        foreach ([1099511627777, $maximum - 32768, $maximum] as $offset) {
+            // Match the pinned SDK's actual READ packet offset encoder.
+            self::assertSame(pack('J', $offset), Strings::packSSH2('N2', $offset / 4294967296, $offset));
+        }
     }
 
     public function test_fragmented_and_out_of_order_valid_replies_are_accepted(): void

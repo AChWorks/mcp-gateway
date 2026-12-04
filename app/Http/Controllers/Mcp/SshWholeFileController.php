@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Mcp;
 
 use App\Application\Files\SshWholeFileTransfer;
+use App\Application\Files\SshWholeFileWire;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Domain\Access\GatewayPermission;
 use App\Models\User;
@@ -31,18 +32,38 @@ final class SshWholeFileController extends Controller
         }
         try {
             $user = $this->user($request);
-            $metadata = $this->uploadMetadata($request);
+            $framed = $request->headers->get('Content-Type') === SshWholeFileWire::CONTENT_TYPE;
+            $metadata = $framed ? null : $this->uploadMetadata($request);
             // Authorize the exact Target + operation BEFORE reading raw bytes.
             $target = $this->files->target($user, $targetId, GatewayPermission::SshFileWrite);
             $limits = $this->files->limits();
+            $deadline = hrtime(true) + $limits['max_seconds'] * 1_000_000_000;
+            $source = null;
+            if ($framed) {
+                if ($request->headers->has('X-Gateway-Metadata')
+                    || ! in_array($request->headers->get('Content-Encoding', 'identity'), ['identity'], true)) {
+                    throw new SshTargetConnectionException('invalid_input');
+                }
+                $declaredLength = $request->headers->get('Content-Length');
+                $length = filter_var($declaredLength, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                if (! is_string($declaredLength) || ! ctype_digit($declaredLength) || $length === false) {
+                    throw new SshTargetConnectionException('input_changed');
+                }
+                $source = $request->getContent(true);
+                if (! is_resource($source)) {
+                    throw new SshTargetConnectionException('input_unavailable');
+                }
+                $frame = SshWholeFileWire::framedMetadata($source, $length, $deadline);
+                $metadata = $this->validateUploadMetadata($frame['json'], (string) $frame['file_bytes']);
+            }
             if ($metadata['size'] > $limits['max_bytes']) {
                 throw new SshTargetConnectionException('file_too_large');
             }
-            $source = $request->getContent(true);
+            $source ??= $request->getContent(true);
             if (! is_resource($source)) {
                 throw new SshTargetConnectionException('input_unavailable');
             }
-            $result = $this->files->upload($user, $target, $metadata['path'], $source, $metadata);
+            $result = $this->files->upload($user, $target, $metadata['path'], $source, $metadata, $framed ? $deadline : null);
             if (($result['status'] ?? '') === 'outcome_unknown') {
                 // Never claim an interrupted post-dispatch write was rolled
                 // back. The caller must inspect the Target before retrying.
@@ -69,7 +90,7 @@ final class SshWholeFileController extends Controller
                 'retry_safe' => false,
             ], 201, $this->headers());
         } catch (SshTargetConnectionException $exception) {
-            return $this->failure($exception->reason);
+            return $this->failure($exception->reason, $exception->diagnostics);
         } catch (Throwable) {
             return $this->fail('file_unavailable', 502);
         }
@@ -129,7 +150,7 @@ final class SshWholeFileController extends Controller
                 }
             }, 200, $headers);
         } catch (SshTargetConnectionException $exception) {
-            return $this->failure($exception->reason);
+            return $this->failure($exception->reason, $exception->diagnostics);
         } catch (Throwable) {
             return $this->fail('file_unavailable', 502);
         }
@@ -168,6 +189,13 @@ final class SshWholeFileController extends Controller
             || rtrim(strtr(base64_encode($decoded), '+/', '-_'), '=') !== $header) {
             throw new SshTargetConnectionException('invalid_input');
         }
+
+        return $this->validateUploadMetadata($decoded, $request->headers->get('Content-Length'));
+    }
+
+    /** @return array<string,mixed> */
+    private function validateUploadMetadata(string $decoded, ?string $contentLength): array
+    {
         $values = $this->json($decoded);
         $this->keys($values, ['path', 'private_staging_dir', 'size', 'sha256', 'overwrite'],
             ['expected_size', 'expected_mtime']);
@@ -179,7 +207,6 @@ final class SshWholeFileController extends Controller
             throw new SshTargetConnectionException('invalid_input');
         }
         $this->version($values);
-        $contentLength = $request->headers->get('Content-Length');
         if (! is_string($contentLength) || ! ctype_digit($contentLength)
             || (string) $values['size'] !== $contentLength) {
             throw new SshTargetConnectionException('input_changed');
@@ -196,11 +223,12 @@ final class SshWholeFileController extends Controller
             throw new SshTargetConnectionException('invalid_input');
         }
         $length = $request->headers->get('Content-Length');
-        if (! is_string($length) || ! ctype_digit($length) || (int) $length > 3072) {
+        $budget = SshWholeFileWire::metadataBudgetBytes();
+        if (! is_string($length) || ! ctype_digit($length) || (int) $length > $budget) {
             throw new SshTargetConnectionException('invalid_input');
         }
         $body = $request->getContent();
-        if (strlen($body) > 3072 || strlen($body) !== (int) $length) {
+        if (strlen($body) > $budget || strlen($body) !== (int) $length) {
             throw new SshTargetConnectionException('invalid_input');
         }
         $values = $this->json($body);
@@ -256,7 +284,8 @@ final class SshWholeFileController extends Controller
         }
     }
 
-    private function failure(string $code): Response
+    /** @param array<string,mixed> $diagnostics */
+    private function failure(string $code, array $diagnostics = []): Response
     {
         if ($code === 'file_too_large') {
             // Returned only AFTER successful authorization for an exact Target.
@@ -283,15 +312,17 @@ final class SshWholeFileController extends Controller
             'admission_unavailable' => 503,
             'transfer_timed_out' => 504,
             default => 502,
-        });
+        }, $diagnostics);
     }
 
-    private function fail(string $code, int $status): JsonResponse
+    /** @param array<string,mixed> $diagnostics */
+    private function fail(string $code, int $status, array $diagnostics = []): JsonResponse
     {
+        $retry = OperationDiagnostics::rateLimitRetry($code, $diagnostics);
         // Non-routine error codes go to the shared diagnostic log. The
         // public binary response never exposes internal request references.
         if (! in_array($code, ['invalid_input', 'target_not_found', 'unsupported_mode'], true)) {
-            OperationDiagnostics::failure('ssh-file-http', $code, null, ['http_status' => $status]);
+            OperationDiagnostics::failure('ssh-file-http', $code, null, ['http_status' => $status, ...$retry]);
         }
 
         return response()->json([
@@ -300,8 +331,10 @@ final class SshWholeFileController extends Controller
                 'code' => $code,
                 'message' => 'File exchange could not be completed safely.',
                 'next_step' => OperationDiagnostics::nextStep($code),
+                ...$retry,
             ],
-        ], $status, [...$this->headers(), ...($status === 429 ? ['Retry-After' => '60'] : [])]);
+        ], $status, [...$this->headers(), ...(isset($retry['retry_after_seconds'])
+            ? ['Retry-After' => (string) $retry['retry_after_seconds']] : [])]);
     }
 
     /** @return array<string,string> */

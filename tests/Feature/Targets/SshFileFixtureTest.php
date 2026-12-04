@@ -3,12 +3,14 @@
 namespace Tests\Feature\Targets;
 
 use App\Application\Access\AccessControl;
+use App\Application\Files\SshWholeFileWire;
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshFileMcpToolHandlers;
 use App\Application\Mcp\TargetFileInputMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshCommandRuntime;
 use App\Application\Targets\SshFileRuntime;
+use App\Application\Targets\SshPrivateArtifactWitness;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetConnectionService;
 use App\Application\Targets\SshTargetReconfiguration;
@@ -59,6 +61,108 @@ final class SshFileFixtureTest extends TestCase
                 return ['127.0.0.1'];
             }
         });
+    }
+
+    public function test_sftp_reads_exact_sparse_file_position_above_former_one_tib_ceiling(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('password');
+        $path = $this->home().'/sftp-sparse-'.bin2hex(random_bytes(6)).'.bin';
+        $offset = 1099511627777;
+        $commands = app(SshCommandRuntime::class);
+        $tools = app(SshFileMcpToolHandlers::class);
+        try {
+            // Write a few bytes into an actual sparse file: the logical
+            // offset is large but the allocated fixture is only one block.
+            $create = $commands->run($owner, $target, 'umask 077; printf XYZ | dd bs=1 seek='.$offset
+                .' of='.escapeshellarg($path).' conv=notrunc status=none');
+            self::assertSame(0, $create['exit_code'], json_encode($create));
+            $file = $tools->stat($owner, $target->target_id, $path);
+            self::assertTrue($file['ok'], json_encode($file));
+            self::assertSame($offset + 3, $file['result']['file']['size']);
+            $read = $tools->read($owner, $target->target_id, $path, $offset, 3,
+                $offset + 3, $file['result']['file']['mtime']);
+            self::assertTrue($read['ok'], json_encode($read));
+            self::assertSame('XYZ', base64_decode($read['result']['data'], true));
+            self::assertSame($offset, $read['result']['offset']);
+            self::assertTrue($read['result']['end_of_file']);
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -f -- '.escapeshellarg($path));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
+    public function test_native_sftp_reads_a_real_deep_multibyte_path_without_an_application_length_ceiling(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('password');
+        $root = $this->home().'/deep-'.bin2hex(random_bytes(6));
+        $directory = $root.'/'.implode('/', array_fill(0, 8, str_repeat('x', 160)));
+        $path = $directory.'/'.str_repeat("\u{00e9}", 40).'.bin';
+        $quote = SshPrivateArtifactWitness::quote(...);
+        $commands = app(SshCommandRuntime::class);
+        $tools = app(SshFileMcpToolHandlers::class);
+        self::assertGreaterThan(1024, strlen($path));
+        try {
+            $created = $commands->run($owner, $target, 'umask 077; mkdir -p -- '.$quote($directory).' && printf XYZ > '.$quote($path));
+            self::assertSame(0, $created['exit_code'], json_encode($created));
+            $stat = $tools->stat($owner, $target->target_id, $path);
+            self::assertTrue($stat['ok'], json_encode($stat));
+            $read = $tools->read($owner, $target->target_id, $path, 0, 3,
+                $stat['result']['file']['size'], $stat['result']['file']['mtime']);
+            self::assertTrue($read['ok'], json_encode($read));
+            self::assertSame('XYZ', base64_decode($read['result']['data'], true));
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -rf -- '.$quote($root));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
+    public function test_authenticated_framed_whole_file_upload_and_download_with_deep_native_paths(): void
+    {
+        $owner = $this->owner();
+        $owner->forceFill(['ai_access_enabled' => true])->save();
+        $target = $this->target('private_key', encrypted: false);
+        config()->set('ssh.file_transfer.enabled', true);
+        $root = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/framed-'.bin2hex(random_bytes(6));
+        $directory = $root.'/'.implode('/', array_fill(0, 15, str_repeat('x', 210)));
+        $stage = $directory.'/private';
+        $path = $directory.'/file.bin';
+        $quote = SshPrivateArtifactWitness::quote(...);
+        $commands = app(SshCommandRuntime::class);
+        $payload = "raw\0\xff";
+        $sha = hash('sha256', $payload);
+        try {
+            $made = $commands->run($owner, $target, 'umask 077; mkdir -p -m 0700 -- '.$quote($stage)
+                .' && test "$(stat -c %a -- '.$quote($stage).')" = 700');
+            self::assertSame(0, $made['exit_code'], json_encode($made));
+            $stat = app(SshFileMcpToolHandlers::class)->stat($owner, $target->target_id, $stage);
+            self::assertTrue($stat['ok'], json_encode($stat));
+            $metadata = json_encode(['path' => $path, 'private_staging_dir' => $stage, 'size' => strlen($payload),
+                'sha256' => $sha, 'overwrite' => false], JSON_THROW_ON_ERROR);
+            self::assertGreaterThan(3072, strlen($path));
+            self::assertGreaterThan(3072, strlen($metadata));
+            $wire = pack('N', strlen($metadata)).$metadata.$payload;
+            $prefix = '/mcp/file-transfer/ssh/'.$target->target_id;
+            $headers = [
+                'HTTP_AUTHORIZATION' => 'Bearer '.$this->fileMcpBearer($owner),
+                'HTTP_HOST' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            ];
+            $response = $this->call('POST', $prefix.'/upload', [], [], [], [
+                ...$headers, 'CONTENT_TYPE' => SshWholeFileWire::CONTENT_TYPE,
+                'CONTENT_LENGTH' => (string) strlen($wire),
+            ], $wire);
+            $response->assertStatus(201)->assertJsonPath('sha256', $sha);
+            $body = json_encode(['path' => $path, 'expected_sha256' => $sha], JSON_THROW_ON_ERROR);
+            $download = $this->call('POST', $prefix.'/download', [], [], [], [
+                ...$headers, 'CONTENT_TYPE' => 'application/json', 'CONTENT_LENGTH' => (string) strlen($body),
+            ], $body);
+            $download->assertOk()->assertHeader('X-Gateway-File-SHA256', $sha);
+            self::assertSame($payload, $download->streamedContent());
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -rf -- '.$quote($root));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
     }
 
     public function test_password_sftp_create_stat_list_ranged_binary_read_and_atomic_replace(): void

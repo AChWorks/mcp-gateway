@@ -10,7 +10,7 @@
         [
             'id' => 'wordpress-responses',
             'title' => __('WordPress responses'),
-            'description' => __('Set decoded response budgets for WordPress Bridge calls. These are per-message limits, not whole-file transfer quotas.'),
+            'description' => __('Set requested response budgets for WordPress Bridge calls. Each buffered response is also subject to the deployment budget of :bytes bytes (GATEWAY_HTTP_BUFFERED_MAX_BYTES). The smaller budget wins; whole-file transfers are independent.', ['bytes' => $bufferedResponseCeilingBytes]),
             'keys' => ['wp_response_kib', 'wp_readonly_response_kib'],
         ],
         [
@@ -40,13 +40,15 @@
         [
             'id' => 'ssh-commands',
             'title' => __('SSH commands'),
-            'description' => __('Bound each synchronous SSH command separately from whole-file transfer. Use retained SSH Jobs for longer operations. Timeout includes the remote exec phase, not setup; transport, PHP and proxy limits may be lower.'),
-            'keys' => ['ssh_command_timeout_seconds', 'ssh_command_max_kib', 'ssh_command_stdout_kib', 'ssh_command_stderr_kib'],
+            'description' => __('Bound each synchronous SSH command separately from whole-file transfer. Use retained SSH Jobs for longer operations. Timeout includes the remote exec phase, not setup; transport, PHP and proxy limits may be lower. The per-Target command budget counts admitted operations in a 60-second window.'),
+            'keys' => ['ssh_command_timeout_seconds', 'ssh_command_max_kib', 'ssh_command_stdout_kib', 'ssh_command_stderr_kib', 'ssh_command_operations_per_minute'],
         ],
         [
             'id' => 'ssh-jobs',
             'title' => __('Detached SSH Jobs'),
-            'description' => __('Owner-configurable script input (16-512 KiB), bounded output-read windows, concurrent admission, runtime, retention and recovery. Existing retained stdout/stderr spools stay at 1 MiB per stream.'),
+            'description' => $sshJobCaptureLimitBytes === null
+                ? __('Invalid SSH_JOB_OUTPUT_CAPTURE_BYTES prevents new Jobs. Existing Jobs keep their capture budget; read windows are independent.')
+                : __('New Job capture: :bytes bytes per stream (SSH_JOB_OUTPUT_CAPTURE_BYTES). Existing Jobs keep their capture budget; read windows are independent.', ['bytes' => number_format($sshJobCaptureLimitBytes)]),
             'keys' => [
                 'ssh_job_max_active_per_user', 'ssh_job_max_runtime_seconds',
                 'ssh_job_retention_hours', 'ssh_job_preparing_grace_seconds',
@@ -65,8 +67,8 @@
         [
             'id' => 'ssh-inline',
             'title' => __('SSH SFTP inline windows'),
-            'description' => __('Per-call file read/write decoded-byte limits and directory-name aggregate. These do not change SSH whole-file transfer budgets or internal streaming block sizes.'),
-            'keys' => ['ssh_file_read_window_kib', 'ssh_file_write_window_kib', 'ssh_file_list_name_kib'],
+            'description' => __('Per-call file read/write decoded-byte limits and directory-name aggregate. These do not change SSH whole-file transfer budgets or internal streaming block sizes. The per-Target operation count applies to both inline and whole-file SFTP.'),
+            'keys' => ['ssh_file_read_window_kib', 'ssh_file_write_window_kib', 'ssh_file_list_name_kib', 'ssh_file_operations_per_minute'],
         ],
     ];
     $descriptions = [
@@ -78,6 +80,8 @@
         'wp_request_timeout_seconds' => __('Total request deadline'),
         'ssh_transfer_max_kib' => __('Maximum whole-file size'),
         'ssh_transfer_max_seconds' => __('Maximum synchronous transfer time'),
+        'ssh_command_operations_per_minute' => __('SSH command operations per Target per minute'),
+        'ssh_file_operations_per_minute' => __('SFTP operations per Target per minute'),
         'ssh_command_timeout_seconds' => __('Maximum SSH command execution time'),
         'ssh_command_max_kib' => __('Maximum SSH command input size'),
         'ssh_command_stdout_kib' => __('Maximum captured SSH command stdout (KiB)'),
@@ -151,7 +155,7 @@
     <details class="operations-guidance">
         <summary>{{ __('How these limits interact') }}</summary>
         <ul>
-            <li>{{ __('WordPress responses count the decoded JSON-RPC envelope, including metadata. Confirmed read-only calls can use their separate higher limit; the independent 8 MiB hard response guard remains in force.') }}</li>
+            <li>{{ __('WordPress responses count the decoded JSON-RPC envelope, including metadata. Confirmed read-only calls can use their separate higher limit; the independent deployment-wide buffered response budget still applies.') }}</li>
             <li>{{ __('The overall WordPress timeout must be at least the connection timeout. The existing OAuth refresh/recovery window cannot be extended by these settings.') }}</li>
             <li>{{ __('SSH whole-file limits are independent of Owner-selected inline SFTP read/write windows, 64 KiB temporary streaming blocks, and WordPress transfer limits. The binary sidecar must be independently enabled and authorized.') }}</li>
             <li>{{ __('SSH Job concurrency counts only live admission leases, not retained historical records. Remote systemd runtime and metadata retention are independent. A stale or ambiguous Job is never automatically replayed; remote uncertainty remains visible after its admission lease ends.') }}</li>
@@ -180,17 +184,21 @@
                                 'batch_max_parallelism', 'batch_global_active',
                                 'batch_user_active', 'batch_worker_max_children',
                             ];
-                            $unit = str_ends_with($key, '_hours') ? __('hours')
+                            $isRate = str_ends_with($key, '_operations_per_minute');
+                            $unit = $isRate ? __('operations/min') : (str_ends_with($key, '_hours') ? __('hours')
                                 : ($key === 'ssh_job_max_active_per_user' ? __('jobs')
                                     : ($key === 'dcr_registration_capacity' ? __('clients')
                                         : (in_array($key, $batchCountKeys, true) ? __('children')
-                                            : ($isTime ? __('seconds') : __('KiB')))));
+                                            : ($isTime ? __('seconds') : __('KiB'))))));
                             $fieldId = 'setting_'.$key;
                             $effective = $state['overrides'][$key] ?? $defaults[$key];
+                            if (in_array($key, ['wp_response_kib', 'wp_readonly_response_kib'], true)) {
+                                $effective = min(max(1, $effective), $bufferedResponseCeilingBytes / 1024);
+                            }
                             if ($key === 'wp_request_timeout_seconds') {
                                 $effective = max($effective, $state['overrides']['wp_connect_timeout_seconds'] ?? $defaults['wp_connect_timeout_seconds']);
                             }
-                            $isIntegerUnit = $isTime || str_ends_with($key, '_hours') || str_ends_with($key, '_per_user')
+                            $isIntegerUnit = $isRate || $isTime || str_ends_with($key, '_hours') || str_ends_with($key, '_per_user')
                                 || $key === 'dcr_registration_capacity' || in_array($key, $batchCountKeys, true);
                             $formattedEffective = $isIntegerUnit ? $effective : number_format($effective, 2);
                             $formattedDefault = $isIntegerUnit ? $defaults[$key] : number_format($defaults[$key], 2);

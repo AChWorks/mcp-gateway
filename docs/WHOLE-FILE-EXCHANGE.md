@@ -65,7 +65,7 @@ remote size/SHA-256 before producing an attachment, supplies verification
 headers and disables content sniffing. Browser or network interruption
 requires separately verifying the remote state; never auto-repeat uncertain
 writes. PHP `upload_max_filesize`, `post_max_size`, proxy and request-timeout
-settings can be stricter than the 64 MiB Gateway maximum.
+settings can be stricter than the configured Gateway object budget.
 
 Native ChatGPT chat attachments still **do not automatically become MCP
 tool input**, and these browser forms do not return ChatGPT-model-readable
@@ -177,6 +177,8 @@ Target grants are reevaluated on **every** new binary request.
 
 ### Upload
 
+The original header metadata representation remains supported (3072 JSON bytes, 4096 base64url bytes). For longer native paths, clients can discover the additive `endpoints.upload.body_metadata` option via `target-context`. With `Content-Type: application/vnd.mcp-gateway.ssh-file.v2`, send a four-byte unsigned big-endian JSON byte length, that exact UTF-8 metadata JSON, then the raw file bytes. Content-Length counts the complete frame; the metadata size field still counts the file alone. Do not send X-Gateway-Metadata or a content encoding with this representation. The metadata budget is the existing configured MCP JSON-body budget (at least the original 3072 bytes), additionally bounded by the uint32 length representation for uploads. Authorization precedes reading framed metadata; file verification, atomic write semantics and time budgets remain unchanged. No second upload or resume token is created.
+
 `Content-Type: application/octet-stream` and an exact decimal
 `Content-Length` are required. Send one short
 `X-Gateway-Metadata` header: unpadded, canonical base64url of a JSON object
@@ -210,7 +212,7 @@ Bearer` header over TLS.
 ### Download
 
 Send `Content-Type: application/json`, accurate `Content-Length` and a
-small JSON body:
+JSON metadata body, within the advertised download metadata budget (the configured MCP JSON-body budget, at least the original 3072 bytes):
 
 ```json
 {"path":"/home/deploy/example.zip","expected_sha256":"<64 lowercase hex SHA-256 digits>"}
@@ -239,11 +241,11 @@ confirmed `OperationalSettings` service, not a duplicate config/ACL system:
 
 | Axis | Source/env fallback | Owner override | Immutable profile boundary |
 | --- | --- | --- | --- |
-| Complete SSH object, both directions | `SSH_FILE_TRANSFER_MAX_BYTES=8388608` (8 MiB) | `ssh_transfer_max_kib` (256–65536 KiB) | 64 MiB max for *this synchronous SSH profile only* |
+| Complete SSH object, both directions | `SSH_FILE_TRANSFER_MAX_BYTES=8388608` (8 MiB) | `ssh_transfer_max_kib` (256–4294967295 KiB; unsigned database/audit representation) | Exact pinned-SDK SFTP offset representation (2^53−1 bytes); actual disk/host/transport capacity remains independent |
 | SFTP+PHP synchronous operation | `SSH_FILE_TRANSFER_MAX_SECONDS=30` | `ssh_transfer_max_seconds` (5–3600 seconds) | 3600 seconds maximum in the SFTP stream primitive; 30-second default unchanged |
 | Transient in-memory spool | <=64 KiB before disk spill, 64 KiB SFTP write block | No new independent setting | Private `php://temp`, unlinked on close |
-| Per-Target SFTP admission | 30 file operations / 60 sec | Existing enforced policy | Serialized per-Target lease (90 sec for normal operations; deadline + margin for long streams); no bypass |
-| OAuth/MCP framing | Existing separately validated limits | Separate WP settings | Separately Owner-configured 16–512 KiB MCP inline SFTP windows; unchanged WP decoded HTTP guard |
+| Per-Target SFTP admission | 30 file operations / 60 sec | Owner `ssh_file_operations_per_minute`, positive uint32 audit value | Serialized per-Target lease (90 sec for normal operations; deadline + margin for long streams); no bypass |
+| OAuth/MCP framing | Existing separately validated limits | Separate WP settings | Separately Owner-configured 16–512 KiB MCP inline SFTP windows; separate configurable buffered HTTP budget, unchanged default |
 
 The configured maximum is **not** allocated on ordinary requests. One
 upload/download operation stages at most one configured object in the Gateway
@@ -253,8 +255,7 @@ throttles and independent PHP-FPM/webserver worker, request-body, temp-disk
 and client send/receive timeouts. Those **host/proxy settings must be audited
 per deployment**; this source does not by itself prove an arbitrary client
 or proxy will hold a streaming HTTP connection open for the selected deadline (up to 3600 seconds) or that
-host-level stalled socket reads/writes can be interrupted by PHP. In
-particular this is not a multi-GiB transfer or durable resume service.
+host-level stalled socket reads/writes can be interrupted by PHP. Multi-GiB end-to-end capacity requires real deployment evidence; this is not a durable resume service.
 Other Target types and future transfer modes can have different measured
 profiles; these SSH bounds are **not a universal Gateway file-size limit**.
 
@@ -275,7 +276,7 @@ finite deadline must discard the partial local download.
 | Expected remote SHA/version changes; file already exists; unsafe private staging | HTTP 409; inspect Target and re-evaluate before another mutation |
 | SFTP/remote mutation became uncertain after dispatch | HTTP 409 `outcome_unknown`, `possible_remote_effect=true`, `retry_safe=false` and `temporary_cleanup_confirmed` when known; **never auto-retry** |
 | SFTP or HTTP request exhausted finite budget | Timeout/bounded error; inspect remote effects after a write before retry |
-| Existing per-Target SFTP admission reached | HTTP 429 `rate_limited`, `Retry-After: 60`; back off instead of retrying immediately |
+| Existing per-Target SFTP admission reached | HTTP 429 `rate_limited`; observed `Retry-After` and `error.retry_after_seconds` reflect the existing window; no automatic replay |
 | Concurrent same-Target SFTP operation or unavailable admission backend | HTTP 409 `connection_busy` or HTTP 503 `admission_unavailable`; inspect/retry within a finite budget |
 | Download interrupted *after* HTTP 200 begins | Client detects incomplete body/digest; discards local spool; no server-side persistent resumable handle |
 

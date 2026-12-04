@@ -217,6 +217,45 @@ final class DcrRegistrationAbuseTest extends TestCase
         $this->postJson('/oauth/register', $this->registrationMetadata())->assertNotFound();
     }
 
+    public function test_active_dcr_reads_exact_current_profile_in_one_metadata_query_without_secret_hash(): void
+    {
+        $registration = app(DcrClientRegistration::class)->register($this->registrationMetadata());
+        $id = (string) $registration['client_id'];
+        $registry = app(ClientProfileRegistry::class);
+        $key = DB::table('oauth_dcr_clients')->where('client_id', $id)->value('profile_key');
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+        try {
+            $profile = $registry->active($id);
+            $queries = DB::getQueryLog();
+        } finally {
+            DB::disableQueryLog();
+            DB::flushQueryLog();
+        }
+        self::assertNotNull($profile);
+        self::assertSame($key, $profile['key']);
+        self::assertSame($id, $profile['client_id']);
+        self::assertSame([self::CALLBACK], $profile['redirect_uris']);
+        self::assertCount(1, $queries);
+        self::assertStringNotContainsString('secret_hash', $queries[0]['query']);
+        self::assertStringNotContainsString('select *', strtolower($queries[0]['query']));
+        self::assertTrue($registry->authorizes($id, $key, $profile['generation']));
+        DB::table('oauth_client_profiles')->where('profile_key', $key)->update([
+            'generation' => $profile['generation'] + 1,
+        ]);
+        self::assertFalse($registry->authorizes($id, $key, $profile['generation']));
+        self::assertTrue($registry->authorizes($id, $key, $profile['generation'] + 1));
+        DB::table('oauth_client_profiles')->where('profile_key', $key)->update(['disabled_at' => now()]);
+        self::assertNull($registry->active($id));
+        DB::table('oauth_client_profiles')->where('profile_key', $key)->update(['disabled_at' => null]);
+        DB::table('oauth_dcr_clients')->where('client_id', $id)->update(['redirect_uris' => '[]']);
+        self::assertNull($registry->active($id));
+        DB::table('oauth_dcr_clients')->where('client_id', $id)->update([
+            'redirect_uris' => json_encode([self::CALLBACK], JSON_THROW_ON_ERROR), 'retired_at' => now(),
+        ]);
+        self::assertNull($registry->active($id));
+    }
+
     /** @return array{profile:string,id:string} */
     private function client(int $index): array
     {

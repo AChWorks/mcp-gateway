@@ -319,14 +319,14 @@ final readonly class UserAccessManager
             if ($this->role($user) === GatewayRole::Owner) {
                 throw new DomainException('owner_unrestricted');
             }
-            $targets = Target::query()->whereIn('id', $targetIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            $targets = AccessBatchGuard::lockTargets($targetIds);
             if ($targets->count() !== count($targetIds)) {
                 throw new DomainException('batch_selection_unavailable');
             }
-            $rules = DB::table('user_target_access')->where('user_id', $user->getKey())
-                ->whereIn('target_record_id', $targetIds)->pluck('allowed', 'target_record_id');
-            $denials = DB::table('user_target_permission_denials')->where('user_id', $user->getKey())
-                ->whereIn('target_record_id', $targetIds)->orderBy('permission')->get()->groupBy('target_record_id');
+            $rules = AccessBatchRows::read($targetIds, static fn (array $chunk) => DB::table('user_target_access')->where('user_id', $user->getKey())
+                ->whereIn('target_record_id', $chunk)->get(['allowed', 'target_record_id']))->pluck('allowed', 'target_record_id');
+            $denials = AccessBatchRows::read($targetIds, static fn (array $chunk) => DB::table('user_target_permission_denials')->where('user_id', $user->getKey())
+                ->whereIn('target_record_id', $chunk)->orderBy('permission')->get())->groupBy('target_record_id');
             $changed = [];
             foreach ($targetIds as $id) {
                 $allowed = $rules->get($id);
@@ -351,18 +351,26 @@ final readonly class UserAccessManager
             AccessBatchGuard::ssh($actor, $targets->only($changed)->contains(
                 static fn (Target $target): bool => $target->connector_type === 'ssh_direct'), $sshReviewed);
             if ($rule === 'inherit') {
-                DB::table('user_target_access')->where('user_id', $user->getKey())->whereIn('target_record_id', $changed)->delete();
+                foreach (array_chunk($changed, AccessBatchRows::CHUNK_SIZE) as $chunk) {
+                    DB::table('user_target_access')->where('user_id', $user->getKey())->whereIn('target_record_id', $chunk)->delete();
+                }
             } else {
                 $rows = array_map(static fn (string $id): array => [
                     'user_id' => $user->getKey(), 'target_record_id' => $id,
                     'allowed' => $rule === 'allow', 'created_at' => now(), 'updated_at' => now(),
                 ], $changed);
-                DB::table('user_target_access')->upsert($rows, ['user_id', 'target_record_id'], ['allowed', 'updated_at']);
+                foreach (array_chunk($rows, AccessBatchRows::CHUNK_SIZE) as $chunk) {
+                    DB::table('user_target_access')->upsert($chunk, ['user_id', 'target_record_id'], ['allowed', 'updated_at']);
+                }
             }
-            foreach ($changed as $id) {
-                $this->activity->recordRequired($correlationId, sprintf(
-                    'user-target-access-update:%d:%s', $user->id, $targets->get($id)?->target_id,
-                ), 'success');
+            foreach (array_chunk($changed, 64) as $chunk) {
+                $events = [];
+                foreach ($chunk as $id) {
+                    $events[] = [$correlationId, sprintf(
+                        'user-target-access-update:%d:%s', $user->id, $targets->get($id)?->target_id,
+                    ), 'success', null, null];
+                }
+                $this->activity->recordRequiredBatch($events);
             }
 
             return count($changed);

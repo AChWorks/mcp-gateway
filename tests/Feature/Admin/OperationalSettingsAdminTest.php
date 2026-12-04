@@ -3,6 +3,7 @@
 namespace Tests\Feature\Admin;
 
 use App\Application\Operations\OperationalSettings;
+use App\Application\Targets\SshFileRuntime;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -332,7 +333,71 @@ final class OperationalSettingsAdminTest extends TestCase
         $settings = new OperationalSettings;
         self::assertSame(PHP_INT_MAX, $settings->responseLimitBytes(false));
         self::assertSame(PHP_INT_MAX - 1, $settings->responseLimitBytes(true));
-        self::assertSame(67108864, $settings->sshTransferLimits()['max_bytes']);
+        self::assertSame(SshFileRuntime::MAX_EXACT_OFFSET, $settings->sshTransferLimits()['max_bytes']);
+    }
+
+    public function test_operator_capacity_above_former_file_and_response_clamps_is_preserved(): void
+    {
+        config()->set('bridge.file_input.max_bytes', 100663296);
+        config()->set('ssh.file_transfer.max_bytes', 100663297);
+        config()->set('bridge.http.buffered_max_response_bytes', 10 * 1048576);
+        $settings = new OperationalSettings;
+        self::assertSame(100663296, $settings->chatgptWordpressFileLimits()['max_bytes']);
+        self::assertSame(100663297, $settings->sshTransferLimits()['max_bytes']);
+
+        $this->actingAs($this->account('owner'))->put('/admin/operations', [
+            'version' => '0',
+            'values' => ['ssh_transfer_max_kib' => '98304', 'wp_response_kib' => '9216', 'wp_readonly_response_kib' => '11264'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
+        $settings = new OperationalSettings;
+        self::assertSame(100663296, $settings->sshTransferLimits()['max_bytes']);
+        self::assertSame(9216 * 1024, $settings->responseLimitBytes(false));
+        self::assertSame(11264 * 1024, $settings->responseLimitBytes(true));
+        $this->get('/admin/operations')->assertOk()->assertSee('10485760')->assertSee('10,240.00');
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_transfer_max_kib', 'new_value' => 98304]);
+    }
+
+    public function test_owner_can_set_independent_ssh_rate_budgets_with_existing_version_audit_and_reset(): void
+    {
+        $owner = $this->account('owner');
+        $this->actingAs($owner);
+        $settings = new OperationalSettings;
+        self::assertSame(30, $settings->sshCommandOperationsPerMinute());
+        self::assertSame(30, $settings->sshFileOperationsPerMinute());
+        $this->get('/admin/operations')->assertOk()
+            ->assertSee('SSH command operations per Target per minute')
+            ->assertSee('SFTP operations per Target per minute')
+            ->assertSee('operations/min');
+
+        $this->put('/admin/operations', [
+            'version' => '0',
+            'values' => ['ssh_command_operations_per_minute' => '4294967295', 'ssh_file_operations_per_minute' => '50000'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
+        $fresh = new OperationalSettings;
+        self::assertSame(4294967295, $fresh->sshCommandOperationsPerMinute());
+        self::assertSame(50000, $fresh->sshFileOperationsPerMinute());
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_command_operations_per_minute',
+            'previous_value' => null, 'new_value' => 4294967295, 'actor_user_id' => $owner->id]);
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_file_operations_per_minute',
+            'previous_value' => null, 'new_value' => 50000, 'actor_user_id' => $owner->id]);
+        $this->put('/admin/operations', [
+            'version' => '1', 'values' => ['ssh_command_operations_per_minute' => '4294967296', 'ssh_file_operations_per_minute' => '0'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertSessionHasErrors(['values.ssh_command_operations_per_minute', 'values.ssh_file_operations_per_minute']);
+        $this->put('/admin/operations', [
+            'version' => '0', 'values' => ['ssh_file_operations_per_minute' => '100'],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertSessionHasErrors('version');
+        $this->put('/admin/operations', [
+            'version' => '1', 'values' => ['ssh_command_operations_per_minute' => null],
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect()->assertSessionHasNoErrors();
+        self::assertSame(30, (new OperationalSettings)->sshCommandOperationsPerMinute());
+        self::assertSame(50000, (new OperationalSettings)->sshFileOperationsPerMinute());
+        self::assertDatabaseHas('operational_setting_changes', ['setting_key' => 'ssh_command_operations_per_minute',
+            'previous_value' => 4294967295, 'new_value' => null]);
     }
 
     public function test_setting_delta_uses_current_key_catalog_without_version_specific_prefixes(): void
@@ -361,12 +426,12 @@ final class OperationalSettingsAdminTest extends TestCase
         $owner = $this->account('owner');
         $this->actingAs($owner)->put('/admin/operations', [
             'version' => '0',
-            'values' => ['wp_response_kib' => '1025', 'wp_readonly_response_kib' => '512'],
+            'values' => ['wp_response_kib' => '4294967296', 'wp_readonly_response_kib' => '512'],
             'current_password' => 'CorrectHorse!234',
         ])->assertSessionHasErrors('values.wp_response_kib');
         $this->put('/admin/operations', [
             'version' => '0',
-            'values' => ['wp_response_kib' => '128', 'wp_readonly_response_kib' => '9999999'],
+            'values' => ['wp_response_kib' => '128', 'wp_readonly_response_kib' => '4294967296'],
             'current_password' => 'CorrectHorse!234',
         ])->assertSessionHasErrors('values.wp_readonly_response_kib');
         $this->put('/admin/operations', [
@@ -679,7 +744,7 @@ final class OperationalSettingsAdminTest extends TestCase
                 'wp_readonly_response_kib' => '',
                 'wp_connect_timeout_seconds' => '',
                 'wp_request_timeout_seconds' => '',
-                'ssh_transfer_max_kib' => '65537',
+                'ssh_transfer_max_kib' => '4294967296',
                 'ssh_transfer_max_seconds' => '0',
             ],
             'current_password' => 'CorrectHorse!234',

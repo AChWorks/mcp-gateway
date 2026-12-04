@@ -15,8 +15,10 @@ use App\Application\Targets\SshTargetRegistration;
 use App\Application\Targets\WordpressTargetOperations;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Application\Targets\WpAiBridgeTargetRegistration;
+use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetCredential;
+use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
@@ -25,6 +27,7 @@ use App\Infrastructure\OAuth\League\Entities\ScopeEntity;
 use App\Infrastructure\OAuth\League\Repositories\AccessTokenRepository;
 use App\Infrastructure\OAuth\OAuthAuthorizationStore;
 use App\Models\User;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Facades\DB;
@@ -203,6 +206,7 @@ if ($mode === 'init') {
     $save($state);
     echo "Real WordPress authorization-code + signed client assertion succeeded (redacted).\n";
 } elseif ($mode === 'wp-parity') {
+    installedMixedFixtureRoot($stateFile);
     $state = $read();
     $owner = User::query()->findOrFail($state['owner_id']);
     $target = Target::query()->where('target_id', $state['wp_target'])->firstOrFail();
@@ -220,6 +224,47 @@ if ($mode === 'init') {
         $settings->save($owner, ['wp_response_kib' => $profile === 'fixture' ? 96 : null], $settings->state()['version']);
         $result = ['response_bytes' => $settings->responseLimitBytes(false),
             'readonly_bytes' => $settings->responseLimitBytes(true)];
+    } elseif (in_array($profile, ['publish-budget', 'publish-budget-restore'], true)) {
+        // Deliberately distinguish generic Ability input from the fixed
+        // create-only operation and the provider's returned JSON envelope.
+        $small = $profile === 'publish-budget';
+        $settings->save($owner, [
+            'wp_ability_input_kib' => $small ? 16 : 1024,
+            'wp_response_kib' => $small ? 512 : 96,
+        ], $settings->state()['version']);
+        $result = [
+            'generic_input_bytes' => $settings->wpAbilityInputBytes(),
+            'response_bytes' => $settings->responseLimitBytes(false),
+        ];
+    } elseif (in_array($profile, ['publish-grant', 'publish-grant-restore'], true)) {
+        // Temporary grant on the existing disposable scoped operator. Only
+        // its selected WordPress Target belongs to this fixture-owned group.
+        $userId = $state['operator_id'];
+        $name = 'Installed parity narrow publication';
+        $result = DB::transaction(static function () use ($profile, $userId, $target, $name): array {
+            $group = TargetGroup::query()->where('name', $name)->first();
+            if ($profile === 'publish-grant-restore') {
+                $group?->delete(); // All group-owned rows cascade; direct scope unchanged.
+
+                return ['grant' => false];
+            }
+            if ($group !== null) {
+                throw new RuntimeException('Unexpected preexisting publication fixture group.');
+            }
+            $group = TargetGroup::query()->create(['name' => $name]);
+            $groupId = $group->getKey();
+            $timestamps = ['created_at' => now(), 'updated_at' => now()];
+            DB::table('target_group_targets')->insert(['target_group_id' => $groupId, 'target_record_id' => $target->id] + $timestamps);
+            DB::table('target_group_users')->insert(['target_group_id' => $groupId, 'user_id' => $userId] + $timestamps);
+            DB::table('target_group_permission_denials')->insert([
+                'target_group_id' => $groupId, 'permission' => GatewayPermission::WordpressAbilitiesExecuteMutating->value,
+            ] + $timestamps);
+            DB::table('wordpress_publish_group_grants')->insert([
+                'target_group_id' => $groupId, 'user_id' => $userId,
+            ] + $timestamps);
+
+            return ['grant' => true];
+        });
     } elseif ($profile === 'diagnostic') {
         $reference = $argv[3] ?? '';
         if (! preg_match('/^[A-Za-z0-9_-]{1,128}$/D', $reference)) {
@@ -260,6 +305,52 @@ if ($mode === 'init') {
     installedMixedFixtureRoot($stateFile);
     require __DIR__.'/route-fanout.php';
     echo json_encode(measureInstalledRouteFanout(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
+} elseif ($mode === 'ssh-rate-policy') {
+    // Exercise the actual Owner settings across independent HTTP workers,
+    // with the already-populated shared counters. Do not clear any limiter.
+    installedMixedFixtureRoot($stateFile);
+    $state = $read();
+    $target = Target::query()->where('target_id', $state['ssh_target'])->sole();
+    $owner = User::query()->findOrFail($state['owner_id']);
+    $settings = app(OperationalSettings::class);
+    $key = 'ssh-file:'.hash('sha256', (string) $target->getKey()).':rate';
+    $limiter = app(RateLimiter::class);
+    $phase = $argv[2] ?? '';
+    $before = $limiter->attempts($key);
+    if ($phase === 'block') {
+        if ($settings->sshFileOperationsPerMinute() !== 30 || $settings->sshCommandOperationsPerMinute() !== 30) {
+            throw new RuntimeException('Unexpected initial SSH operation policy.');
+        }
+        $settings->save($owner, [
+            'ssh_file_operations_per_minute' => 1,
+            'ssh_command_operations_per_minute' => 64,
+        ], $settings->state()['version']);
+    } elseif ($phase === 'raise') {
+        // The new real Owner override, not a fixture counter reset or
+        // sleep, permits the subsequent independent Python client.
+        $settings->save($owner, ['ssh_file_operations_per_minute' => 64], $settings->state()['version']);
+        if ($limiter->remaining($key, $settings->sshFileOperationsPerMinute()) < 3) {
+            throw new RuntimeException('Raised SFTP budget cannot admit the three upcoming client operations.');
+        }
+    } elseif ($phase === 'restore') {
+        $settings->save($owner, [
+            'ssh_file_operations_per_minute' => null,
+            'ssh_command_operations_per_minute' => null,
+        ], $settings->state()['version']);
+        if ($settings->sshFileOperationsPerMinute() !== 30 || $settings->sshCommandOperationsPerMinute() !== 30) {
+            throw new RuntimeException('Could not restore the existing default SSH policy.');
+        }
+    } else {
+        throw new RuntimeException('Unknown disposable rate qualification phase.');
+    }
+    $after = $limiter->attempts($key);
+    // A window may expire naturally between the two observations.
+    if ($before !== $after && $after !== 0) {
+        throw new RuntimeException('Settings change unexpectedly mutated the existing SFTP counter.');
+    }
+    echo json_encode(['phase' => $phase, 'sftp_attempts_before' => $before, 'sftp_attempts_after' => $after,
+        'sftp_operations_per_minute' => $settings->sshFileOperationsPerMinute(),
+        'command_operations_per_minute' => $settings->sshCommandOperationsPerMinute()], JSON_THROW_ON_ERROR)."\n";
 } elseif ($mode === 'disable') {
     $state = $read();
     DB::table('users')->where('id', $state['owner_id'])->update(['access_enabled' => false]);
@@ -310,7 +401,7 @@ if ($mode === 'init') {
         'effective_ssh_transfer_limits' => app(OperationalSettings::class)->sshTransferLimits(),
         'effective_response_limit_bytes' => app(OperationalSettings::class)->responseLimitBytes(false),
         'effective_readonly_response_limit_bytes' => app(OperationalSettings::class)->responseLimitBytes(true),
-        'absolute_http_response_bound_bytes' => SafeHttpClient::ABSOLUTE_MAX_RESPONSE_BYTES,
+        'absolute_http_response_bound_bytes' => SafeHttpClient::bufferedResponseCeilingBytes(),
     ];
     echo json_encode($summary, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
 } else {
