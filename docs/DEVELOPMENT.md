@@ -361,6 +361,7 @@ Direct successful same-base PR receipts bind the repository, source, base and ca
 | --- | --- |
 | README/docs prose, navigation, comments in Markdown | No product tests; existing attribution and lightweight scope inspection only |
 | Config inventory and protected defaults | Focused shared configuration contract guard; unrelated config changes do not trigger it |
+| Pure `.env.example` prose (whole-line comments) | Configuration contract guard only when exact ordered active/commented assignments, single-line template syntax and file mode are preserved; actual setting changes and ambiguous templates retain normal broad routing. Release identity/package inputs still select the package lane. |
 | Release identity or baseline-selection inputs | Focused release metadata; actual baseline/version/packaging inputs also qualify the package lane |
 | Specific PHPUnit test | Changed test and relevant DB/SSH fixture if it needs them |
 | Pure PHP comment/whitespace edit | No product tests when native PHP token comparison proves identical executable tokens and file mode and the machine-checked contract is unchanged; preserve docblocks, tool directives, strings, line-sensitive code and uncertain syntax |
