@@ -144,6 +144,8 @@ if [[ "${1:-}" == inside ]]; then
     php "$ROOT/client/client.php" positive >"$MIXED_EVIDENCE/client.json"
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
     php "$ROOT/client/file-client.php" >"$MIXED_EVIDENCE/file-client.json"
+  runuser -u "$WORKER" -- env MIXED_STATE_FILE="$ROOT/secrets/state.json" \
+    php tests/Support/installed-mixed/seed.php await-python-file-window
   runuser -u "$WORKER" -- env MIXED_ROOT="$ROOT" MIXED_SSH_USER="$MIXED_SSH_USER" \
     python3 "$ROOT/client/file-client.py" >"$MIXED_EVIDENCE/python-file-client.json"
   echo 'Stage: actual installed Generic MCP HTTPS Direct, modern bearer and legacy None'

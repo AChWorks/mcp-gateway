@@ -87,7 +87,7 @@ final readonly class AccessBatchCatalog
                 $this->targetMembershipFilter($query, $context, $subject, $membership === 'members');
             }
             if ($membership === 'selected') {
-                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $query, 'targets.id', $selected, $offset);
+                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $search !== '' || $connector !== '' ? $query : null, 'targets.id', $selected, $offset);
                 $query->whereIn('targets.id', $visible);
                 $offset = 0;
             }
@@ -111,7 +111,7 @@ final readonly class AccessBatchCatalog
                     ->where('target_group_id', $subject->getKey()), 'and', $membership === 'available');
             }
             if ($membership === 'selected') {
-                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $query, 'id', $selected, $offset);
+                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $search !== '' ? $query : null, 'id', $selected, $offset);
                 $query->whereIn('id', $visible);
                 $offset = 0;
             }
@@ -141,7 +141,7 @@ final readonly class AccessBatchCatalog
                     ->where('user_id', $subject->getKey()), 'and', $membership === 'available');
             }
             if ($membership === 'selected') {
-                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $query, 'id', $selected, $offset);
+                [$visible, $unavailable, $selectedMore] = $this->selectedPage($base, $search !== '' ? $query : null, 'id', $selected, $offset);
                 $query->whereIn('id', $visible);
                 $offset = 0;
             }
@@ -176,26 +176,61 @@ final readonly class AccessBatchCatalog
      * @template T of Target|User|TargetGroup
      *
      * @param  Builder<T>  $base
-     * @param  Builder<T>  $filtered
+     * @param  Builder<T>|null  $filtered
      * @param  list<string>  $selected
      * @return array{list<string>,list<string>,bool}
      */
-    private function selectedPage(Builder $base, Builder $filtered, string $column, array $selected, int $offset): array
+    private function selectedPage(Builder $base, ?Builder $filtered, string $column, array $selected, int $offset): array
     {
-        $existing = array_fill_keys(AccessBatchRows::read($selected, static fn (array $chunk) => (clone $base)
-            ->whereIn($column, $chunk)->pluck($column))->all(), true);
-        $matches = array_fill_keys(AccessBatchRows::read($selected, static fn (array $chunk) => (clone $filtered)
-            ->whereIn($column, $chunk)->pluck($column))->all(), true);
-        $pageable = array_values(array_filter($selected, static fn (string $id): bool => isset($matches[$id]) || ! isset($existing[$id])));
-        $page = array_slice($pageable, $offset, AccessBatchContext::PAGE_SIZE + 1);
-        $more = count($page) > AccessBatchContext::PAGE_SIZE;
-        $page = array_slice($page, 0, AccessBatchContext::PAGE_SIZE);
+        $size = AccessBatchContext::PAGE_SIZE;
+        if ($filtered === null) {
+            // Every explicitly selected identity, including a missing one,
+            // occupies one slot. Slice first; do not scan the entire basket.
+            $page = array_slice($selected, $offset, $size + 1);
+            $more = count($page) > $size;
+            $page = array_slice($page, 0, $size);
+            $existing = $page === [] ? [] : array_fill_keys((clone $base)->whereIn($column, $page)->pluck($column)->all(), true);
 
-        return [
-            array_values(array_filter($page, static fn (string $id): bool => isset($existing[$id]))),
-            array_values(array_filter($page, static fn (string $id): bool => ! isset($existing[$id]))),
-            $more,
-        ];
+            return [
+                array_values(array_filter($page, static fn (string $id): bool => isset($existing[$id]))),
+                array_values(array_filter($page, static fn (string $id): bool => ! isset($existing[$id]))),
+                $more,
+            ];
+        }
+
+        // With an actual filter, only examine as many bounded identity
+        // working sets as needed to obtain this page and one lookahead.
+        // Unavailable selections remain visible regardless of the filter.
+        $visible = [];
+        $unavailable = [];
+        $found = 0;
+        $total = count($selected);
+        for ($cursor = 0; $cursor < $total; $cursor += AccessBatchRows::CHUNK_SIZE) {
+            $chunk = array_slice($selected, $cursor, AccessBatchRows::CHUNK_SIZE);
+            $existing = array_fill_keys((clone $base)->whereIn($column, $chunk)->pluck($column)->all(), true);
+            $matches = array_fill_keys((clone $filtered)->whereIn($column, $chunk)->pluck($column)->all(), true);
+            foreach ($chunk as $id) {
+                if (isset($existing[$id]) && ! isset($matches[$id])) {
+                    continue;
+                }
+                if ($offset > 0) {
+                    $offset--;
+
+                    continue;
+                }
+                if ($found === $size) {
+                    return [$visible, $unavailable, true];
+                }
+                if (isset($existing[$id])) {
+                    $visible[] = $id;
+                } else {
+                    $unavailable[] = $id;
+                }
+                $found++;
+            }
+        }
+
+        return [$visible, $unavailable, false];
     }
 
     /** @param Builder<Target> $query */

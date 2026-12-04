@@ -2,17 +2,22 @@
 
 namespace Tests\Feature\Targets;
 
+use App\Application\Access\OperationAdmission;
+use App\Application\Targets\SshExecutionAdmission;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetConnectionService;
 use App\Application\Targets\SshTargetRegistration;
 use App\Application\Targets\SshVerificationState;
 use App\Application\Targets\TargetInventory;
 use App\Application\Targets\TargetTransportBinding;
+use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetIdentity;
 use App\Models\User;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\Group;
@@ -134,6 +139,56 @@ final class SshVerificationStateTest extends TestCase
         $state->succeeded($target, $config->fresh(), $fresh, $new, '8.8.8.8');
         self::assertSame('connected', $target->fresh()->connection_state->value);
         self::assertSame(1, DB::table('activity_events')->where('operation', 'ssh-login-verify')->count());
+    }
+
+    public function test_each_ssh_effect_reads_one_fresh_exact_binding_without_caching_authority(): void
+    {
+        [$target, $config, $credential] = $this->registered();
+        $owner = User::query()->create([
+            'name' => 'Effect fixture owner', 'email' => 'effect-owner@example.test', 'password' => 'FixtureOwner!234',
+            'role' => 'owner', 'target_scope_mode' => 'all', 'access_enabled' => true,
+        ]);
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+        $guard = app(SshExecutionAdmission::class)->guard(
+            app(OperationAdmission::class)->capture($owner), $owner, $target, [GatewayPermission::SshFileWrite], $config, $credential,
+        );
+        $queries = 0;
+        $counting = true;
+        DB::listen(static function (QueryExecuted $query) use (&$queries, &$counting): void {
+            if ($counting && str_starts_with(strtolower($query->sql), 'select')) {
+                $queries++;
+            }
+        });
+        $guard();
+        $guard();
+        $counting = false;
+        self::assertSame(8, $queries, 'Every Owner local effect requires exactly four fresh reads: binding, actor, Reverse, Relay.');
+
+        $assertRejected = static function (string $reason) use ($guard): void {
+            try {
+                $guard();
+                self::fail('Old SSH effect authority was accepted.');
+            } catch (SshTargetConnectionException $exception) {
+                self::assertSame($reason, $exception->reason);
+            }
+        };
+        $ciphertext = $credential->encrypted_payload;
+        DB::table('target_credentials')->where('id', $credential->id)->update(['encrypted_payload' => $ciphertext.'changed']);
+        $assertRejected('target_changed');
+        DB::table('target_credentials')->where('id', $credential->id)->update(['encrypted_payload' => $ciphertext]);
+        $guard();
+
+        DB::table('ssh_direct_target_configs')->where('id', $config->id)->update(['binding_revision' => 1]);
+        $assertRejected('target_changed');
+        DB::table('ssh_direct_target_configs')->where('id', $config->id)->update(['binding_revision' => 0]);
+        DB::table('targets')->where('id', $target->id)->update(['operations_paused' => true]);
+        $assertRejected('target_paused');
+        DB::table('targets')->where('id', $target->id)->update(['operations_paused' => false]);
+        DB::table('users')->where('id', $owner->id)->update(['access_enabled' => false]);
+        $assertRejected('forbidden');
+        DB::table('users')->where('id', $owner->id)->update(['access_enabled' => true]);
+        $credential->fresh()->supersedeAuthority();
+        $assertRejected('target_changed');
     }
 
     public function test_public_egress_failure_flows_through_claim_and_fenced_failure_commit(): void

@@ -25,6 +25,7 @@ use App\Infrastructure\OAuth\League\Entities\ScopeEntity;
 use App\Infrastructure\OAuth\League\Repositories\AccessTokenRepository;
 use App\Infrastructure\OAuth\OAuthAuthorizationStore;
 use App\Models\User;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Support\Facades\DB;
@@ -260,6 +261,25 @@ if ($mode === 'init') {
     installedMixedFixtureRoot($stateFile);
     require __DIR__.'/route-fanout.php';
     echo json_encode(measureInstalledRouteFanout(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
+} elseif ($mode === 'await-python-file-window') {
+    // The independent PHP and Python clients deliberately use the same real
+    // Target. Honor its existing shared SFTP admission policy rather than
+    // clearing counters, relaxing the product limit, or replaying an upload.
+    installedMixedFixtureRoot($stateFile);
+    $target = Target::query()->where('target_id', $read()['ssh_target'])->sole();
+    $key = 'ssh-file:'.hash('sha256', (string) $target->getKey()).':rate';
+    $limiter = app(RateLimiter::class);
+    // Python's successful path uses exactly upload, stat, download.
+    $required = 3;
+    $remaining = $limiter->remaining($key, 30);
+    $wait = $remaining < $required ? $limiter->availableIn($key) : 0;
+    if ($wait > 0) {
+        sleep($wait + 1);
+    }
+    if ($limiter->remaining($key, 30) < $required) {
+        throw new RuntimeException('Shared SFTP admission window did not renew as expected.');
+    }
+    printf("Python file fixture: remaining SFTP slots before pacing=%d; wait=%ds; no policy bypass.\n", $remaining, $wait > 0 ? $wait + 1 : 0);
 } elseif ($mode === 'disable') {
     $state = $read();
     DB::table('users')->where('id', $state['owner_id'])->update(['access_enabled' => false]);

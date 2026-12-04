@@ -463,6 +463,48 @@ final class AccessBatchWorkflowTest extends TestCase
         }
     }
 
+    public function test_selected_pages_do_not_scan_the_whole_basket_and_filters_keep_unavailable_identities(): void
+    {
+        $group = $this->group();
+        $ids = $this->fleet(1000);
+        sort($ids, SORT_STRING);
+        $missing = $ids[25];
+        DB::table('targets')->where('id', $missing)->delete();
+        $queries = 0;
+        $counting = false;
+        DB::listen(static function (QueryExecuted $query) use (&$queries, &$counting): void {
+            if ($counting && str_starts_with(strtolower($query->sql), 'select')) {
+                $queries++;
+            }
+        });
+        $counts = [];
+        foreach ([100, 1000] as $size) {
+            $queries = 0;
+            $counting = true;
+            $page = $this->workflow->page($this->owner, 'group-targets', $group->id,
+                ['membership' => 'selected'], array_slice($ids, 0, $size));
+            $counting = false;
+            $counts[] = $queries;
+            self::assertCount(49, $page['items']);
+            self::assertSame([$missing], $page['unavailable_ids']);
+            self::assertTrue($page['has_more']);
+        }
+        self::assertSame($counts[0], $counts[1]);
+        self::assertLessThan(8, $counts[0]);
+
+        $filtered = $this->workflow->page($this->owner, 'group-targets', $group->id,
+            ['membership' => 'selected', 'search' => 'Fleet 00999'], $ids);
+        self::assertCount(1, $filtered['items']);
+        self::assertSame('fleet-00999', $filtered['items'][0]['detail']);
+        self::assertSame([$missing], $filtered['unavailable_ids']);
+        self::assertFalse($filtered['has_more']);
+        $second = $this->workflow->page($this->owner, 'group-targets', $group->id,
+            ['membership' => 'selected', 'search' => 'Fleet', 'page' => 2], $ids);
+        self::assertCount(50, $second['items']);
+        self::assertSame([], $second['unavailable_ids']);
+        self::assertEqualsCanonicalizing(array_slice($ids, 50, 50), array_column($second['items'], 'id'));
+    }
+
     public function test_page_and_hundred_identity_review_queries_are_independent_of_fleet_size(): void
     {
         $group = $this->group();
