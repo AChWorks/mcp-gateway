@@ -90,7 +90,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $installerLogReference = bin2hex(random_bytes(8));
                 error_log('MCP Gateway installer failure reference='.$installerLogReference
                     .' class='.get_class($exception));
-                $errors['installer'] = $exception->getMessage();
+                $errors['installer'] = SimpleWebInstaller::safeFailureMessage($exception);
             }
         }
     }

@@ -90,6 +90,19 @@ foreach ($checks as $name => $pass) {
         exit(1);
     }
 }
+// Check an actual rejected connection before any installation mutation.
+try {
+    App\Support\SimpleWebInstaller::install($runtime, array_replace($input, [
+        "db_password" => bin2hex(random_bytes(24)),
+    ]));
+    throw new RuntimeException("Incorrect disposable database password was accepted.");
+} catch (RuntimeException $error) {
+    if ($error->getMessage() !== "Could not connect to MariaDB/MySQL with the supplied database details."
+        || ! ($error->getPrevious() instanceof PDOException)
+        || is_file($runtime."/.env") || App\Support\SimpleWebInstaller::isInstalled($runtime)) {
+        throw new RuntimeException("Installer database rejection was not safely classified.");
+    }
+}
 App\Support\SimpleWebInstaller::install($runtime, $input);
 if (! App\Support\SimpleWebInstaller::isInstalled($runtime)) {
     throw new RuntimeException("Successful release install did not create the marker.");
