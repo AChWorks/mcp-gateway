@@ -248,6 +248,7 @@ function fixtureInterruptions(): array
             ['create table generic_rest_target_configs', 1],
             ['alter table generic_rest_target_configs add constraint generic_rest_target_configs_target_record_id_foreign', 1],
         ],
+        '0001_01_01_000019_record_ssh_job_capture_budget' => [['alter table ssh_command_jobs add capture_limit_bytes', 1]],
     ];
 }
 
@@ -841,6 +842,17 @@ foreach ($data['targets'] as $id => $expected) {
 }
 foreach ($data['rows'] as $table => $before) {
     $after = fixtureRows($table);
+    if ($table === 'ssh_command_jobs' && $before !== [] && ! array_key_exists('capture_limit_bytes', $before[0])
+        && Schema::hasColumn('ssh_command_jobs', 'capture_limit_bytes')) {
+        // The only permitted new persisted value is the exact historical
+        // capture budget. Compare every preexisting column and row below.
+        foreach ($after as &$job) {
+            requireFixture(isset($job['capture_limit_bytes']) && (int) $job['capture_limit_bytes'] === 1048576,
+                'Legacy SSH Job capture budget was not preserved.');
+            unset($job['capture_limit_bytes']);
+        }
+        unset($job);
+    }
     // The migration may translate exact queued admissions and SSH envelope
     // bindings, but never dispatched evidence, identities or protocol intents.
     $project = static function (array $rows) use ($table, $upgrade, $oauthOwnershipUpgrade, $data): array {

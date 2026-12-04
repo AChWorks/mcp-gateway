@@ -10,9 +10,12 @@ return new class extends Migration
     {
         // Every existing Job was launched with the historical 1 MiB capture
         // policy. Persist that fact; never reinterpret it using current config.
-        Schema::table('ssh_command_jobs', static function (Blueprint $table): void {
-            $table->unsignedBigInteger('capture_limit_bytes')->default(1048576);
-        });
+        // MariaDB may commit the DDL before Laravel records the migration.
+        if (! Schema::hasColumn('ssh_command_jobs', 'capture_limit_bytes')) {
+            Schema::table('ssh_command_jobs', static function (Blueprint $table): void {
+                $table->unsignedBigInteger('capture_limit_bytes')->default(1048576);
+            });
+        }
     }
 
     public function down(): void

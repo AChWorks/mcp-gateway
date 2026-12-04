@@ -752,6 +752,14 @@ final class SshJobMcpTest extends TestCase
         $recovered = $tool->start($owner, $target->target_id, $client, $request, 'echo fixture');
         self::assertSame($id, $recovered['result']['job_id']);
         self::assertSame(1048576, $recovered['result']['capture_limit_bytes_per_stream']);
+
+        // Resume after committed DDL but before its migration-ledger entry.
+        // No duplicate column or rewrite of already stored budget is allowed.
+        $migration->up();
+        self::assertSame(1048576, (int) DB::table('ssh_command_jobs')->where('id', $id)->value('capture_limit_bytes'));
+        $newId = $tool->start($owner, $target->target_id, $client, (string) Str::uuid(), 'echo new fixture')['result']['job_id'];
+        $migration->up();
+        self::assertSame(4194304, (int) DB::table('ssh_command_jobs')->where('id', $newId)->value('capture_limit_bytes'));
     }
 
     public function test_v3_schema_rollback_refuses_to_discard_even_terminal_no_replay_handles(): void
