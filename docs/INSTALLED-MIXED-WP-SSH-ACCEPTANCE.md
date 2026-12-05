@@ -48,7 +48,7 @@ Prerequisites: root authorization for `unshare` and a temporary Unix SSH
 account, PHP 8.4 plus Composer dependencies, MariaDB, OpenSSH, `socat`,
 `ip`, `openssl`, `runuser`, WP-CLI, and a compatible Linux kernel.
 
-The runner uses deliberately pinned fixtures: WordPress 6.9 core archive, WP-CLI v2.12.0 PHAR, WordPress MCP Adapter v0.7.0 release ZIP and WP AI Bridge v0.7.4 release ZIP. Obtain the **actual required byte-identical artifacts** from the [official WordPress release archive](https://wordpress.org/download/releases/), [WP-CLI](https://github.com/wp-cli/wp-cli/releases/tag/v2.12.0), [MCP Adapter](https://github.com/WordPress/mcp-adapter/releases/tag/v0.7.0) and [WP AI Bridge](https://github.com/AChWorks/wp-ai-bridge/releases/tag/v0.7.4) when the runner's pinned fixtures require them. Existing plugin installation directories are **not** acceptable inputs.
+The runner uses deliberately pinned fixtures: WordPress 6.9 core archive, WP-CLI v2.12.0 PHAR, WordPress MCP Adapter release ZIP (local default v0.7.0; ordinary CI matrix v0.6.1 and v0.7.2) and WP AI Bridge v0.7.4 release ZIP. Obtain the **actual required byte-identical artifacts** from the [official WordPress release archive](https://wordpress.org/download/releases/), [WP-CLI](https://github.com/wp-cli/wp-cli/releases/tag/v2.12.0), [MCP Adapter releases](https://github.com/WordPress/mcp-adapter/releases) and [WP AI Bridge](https://github.com/AChWorks/wp-ai-bridge/releases/tag/v0.7.4) when the runner's pinned fixtures require them. Existing plugin installation directories are **not** acceptable inputs.
 
 The [Installed Mixed Acceptance workflow](../.github/workflows/installed-mixed-acceptance.yml) runs on a disposable GitHub-hosted Linux runner when the CI scope selector identifies affected cross-provider protocol/admission, shared runtime setup or fixture changes, and can be dispatched separately for a selected revision. It fetches the official pinned inputs and runs the same script as a separately authorized Linux fixture host. The suite is deliberately not a full installed-provider test on every unrelated PR. Use it for relevant provider acceptance and before recording a final installed compatibility claim. Never run it on a production host.
 
@@ -78,7 +78,8 @@ The runner accepts these environment overrides. Defaults are relative to the che
 | `MIXED_WORDPRESS_ARCHIVE` | Pinned official WordPress 6.9 `.tar.gz` |
 | `MIXED_WP_CLI_PHAR` | Pinned WP-CLI v2.12.0 `.phar` |
 | `MIXED_WP_BRIDGE_ARCHIVE` | Pinned WP AI Bridge v0.7.4 release ZIP |
-| `MIXED_MCP_ADAPTER_ARCHIVE` | Pinned MCP Adapter v0.7.0 release ZIP |
+| `MIXED_MCP_ADAPTER_VERSION` | Pinned Adapter version (local default 0.7.0; see pin manifest) |
+| `MIXED_MCP_ADAPTER_ARCHIVE` | Release ZIP matching the selected Adapter version |
 | `MIXED_INPUT_DIR` | Directory of four pinned artifacts; defaults to sibling mcp-gateway-installed-inputs |
 | `MIXED_EVIDENCE_DIR` | Private evidence destination; defaults to sibling mcp-gateway-installed-evidence |
 | `MIXED_WORK_ROOT` | Existing temporary parent; defaults to TMPDIR or /tmp |

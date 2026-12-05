@@ -102,6 +102,37 @@ WP_TESTS = CONNECTOR_COMMON + (
     "tests/Feature/Sites/*", "tests/Unit/Infrastructure/Mcp/*",
     "tests/Unit/ExternalAuthorizationDestinationTest.php",
 )
+# The public REST and MCP connectors share protocol primitives but own
+# distinct end-to-end tests. Keep these owners explicit: a class-name grep
+# alone cannot find consumers that exercise a Tool/Ability through its API.
+MCP_CATALOG_TESTS = (
+    "tests/Feature/Mcp/BootstrapMcpHttpIntegrationTest.php",
+    "tests/Feature/Mcp/CapabilityDiscoveryTest.php",
+    "tests/Feature/OAuth/ChatGptOAuthFlowTest.php",
+    "tests/Feature/OAuth/ClientProfileIsolationTest.php",
+    "tests/Feature/Security/OperationDiagnostics*",
+    "tests/Feature/Security/ObservedErrorFidelityTest.php",
+)
+REST_TESTS = MCP_CATALOG_TESTS + (
+    "tests/Feature/GenericRest/*", "tests/Feature/Sites/SafeHttpClientTest.php",
+    "tests/Unit/ApiParameterSerializerTest.php", "tests/Unit/ApiResponseProjectionTest.php",
+    "tests/Unit/OpenApiOperationCatalogTest.php",
+)
+ARVAN_TESTS = (
+    "tests/Feature/ArvanCloud/*", "tests/Feature/Admin/Arvan*",
+    "tests/Feature/Admin/AdminUiPresentationTest.php", "tests/Feature/Admin/TargetFieldAccessibilityTest.php",
+    "tests/Feature/Admin/TargetManagementAdminTest.php", "tests/Feature/Batch/TargetBatchCoreTest.php",
+    "tests/Feature/Security/AccessControlTest.php", "tests/Feature/Targets/TargetInventoryTest.php",
+    "tests/Feature/Targets/TargetInventoryDatabaseTest.php", "tests/Feature/Targets/TargetGroupInventoryTest.php",
+    "tests/Unit/TargetConnectorRegistryTest.php", "tests/Unit/OpenApiOperationCatalogTest.php",
+)
+GENERIC_MCP_TESTS = MCP_CATALOG_TESTS + (
+    "tests/Feature/Mcp/GenericMcp*", "tests/Feature/Mcp/PrivateMcpBindingTest.php",
+    "tests/Feature/Mcp/OutboundMcpConnectorBudgetTest.php",
+    "tests/Feature/Mcp/RequestOnlyDownstreamMcpTest.php",
+    "tests/Feature/Targets/SshPrivateMcpFixtureTest.php",
+    "tests/Unit/Infrastructure/Mcp/*",
+)
 OAUTH_TESTS = (
     "tests/Feature/OAuth/*", "tests/Feature/Mcp/*",
     "tests/Feature/Admin/Admin*Test.php", "tests/Feature/Admin/*Authorization*",
@@ -812,18 +843,30 @@ class Plan:
         # isolated adapter/transport tests. Its original outbound MCP
         # contracts plus shared cross-provider admission/edge changes own it.
         if matches(path, "app/Infrastructure/Mcp/OutboundMcp*.php",
-                   "app/Infrastructure/Mcp/RequestOnlyMcpClient.php",
+                   "app/Infrastructure/Mcp/RequestOnlyMcpClient.php", "app/Infrastructure/Mcp/BoundMcpTarget.php",
+                   "app/Infrastructure/Mcp/VerifiedMcpCaller.php",
                    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php",
                    "app/Infrastructure/OAuth/GatewayBridgeClientIdentity.php",
                    "app/Application/Targets/WpAiBridgeTargetConnectionService.php",
                    "config/bridge.php",
                    "app/Application/Targets/TargetOperationGate.php",
-                   "app/Application/Access/AccessControl.php",
+                   "app/Application/Access/AccessControl.php", "app/Application/Access/OperationAdmission.php",
+                   "app/Application/Access/VerifiedExecutionContext.php", "app/Application/Access/AuthorizationRevision.php",
                    "app/Application/Access/UserAccessManager.php", "app/Application/Access/TargetGroupManager.php",
+                   "app/Domain/Access/*", "app/Domain/Targets/Target.php", "app/Domain/Targets/TargetCredential.php",
+                   "app/Application/Targets/TargetRouteAvailability.php", "app/Application/Targets/TargetConfigurationRevision.php",
+                   "app/Application/Targets/PersonalOAuthCallback.php", "app/Application/Targets/*TargetOAuthCallback*.php",
                    "app/Application/Targets/TargetConnectorRegistry.php", "app/Application/Targets/TargetTransportBinding.php",
                    "app/Infrastructure/Mcp/GatewayMcpEndpoint.php",
                    "app/Infrastructure/Mcp/GatewayToolResultHandler.php",
-                   "app/Infrastructure/Http/SafeHttpClient.php", "app/Infrastructure/Http/OutboundTargetPolicy.php",
+                   "app/Infrastructure/Mcp/GenericMcpToolRegistrar.php", "app/Infrastructure/Mcp/RestMcpToolRegistrar.php",
+                   "app/Infrastructure/Mcp/DiscoveryMcpToolRegistrar.php",
+                   "app/Infrastructure/Connectors/GenericMcp/*", "app/Infrastructure/Connectors/GenericRest/*",
+                   "app/Application/Targets/GenericMcp*.php", "app/Application/Targets/Rest*.php",
+                   "app/Application/Discovery/*", "app/Infrastructure/OAuth/DownstreamOAuth*.php",
+                   "app/Infrastructure/Http/*", "app/Http/Controllers/Admin/GenericMcpOAuthController.php",
+                   "app/Http/Controllers/Admin/RestOAuthController.php",
+                   "config/generic_mcp.php", "config/mcp.php", "config/oauth.php", "config/ssh.php",
                    "app/Http/Middleware/RequireMcpAccessToken.php",
                    "app/Providers/AppServiceProvider.php", "routes/*",
                    "composer.json", "composer.lock", "bootstrap/*", "database/*"):
@@ -964,6 +1007,8 @@ class Plan:
             self.flags.update(("ssh_job", "relay"))
         elif path == "tests/Support/sftp-hostile-fixture.py":
             self.select("tests/Feature/Targets/SshFileFixtureTest.php")
+        elif path == "tests/Support/private-mcp-fixture.py":
+            self.select("tests/Feature/Targets/SshPrivateMcpFixtureTest.php")
         elif path in ("tests/Support/" + name for name in PHPUNIT_HELPERS) and self.support_consumers(path):
             pass
         elif matches(path, "tests/*", "phpunit.xml", ".env.testing"):
@@ -1157,21 +1202,51 @@ class Plan:
                 self.flags.add("reverse_host")
             if path.startswith("bin/managed-reverse-") or path == "config/ssh.php":
                 self.flags.add("package")
+        elif path == "config/bridge.php":
+            # REST HTTP/OAuth and Generic MCP callback budgets consume the
+            # shared bridge config as well as WordPress. Keep each owner.
+            self.app(*WP_TESTS, *REST_TESTS, *GENERIC_MCP_TESTS)
+            self.browser()
         elif matches(path, "app/Infrastructure/Connectors/WpAiBridge/*", "app/Application/Targets/WpAiBridge*",
                      "app/Application/Targets/Wordpress*", "app/Application/Mcp/Wordpress*",
                      "app/Infrastructure/Mcp/Wordpress*", "app/Console/Commands/MaintainWordpressTargetCredentials.php",
-                     "app/Http/Controllers/OAuth/TargetOAuthCallbackController.php", "config/bridge.php"):
+                     "app/Http/Controllers/OAuth/TargetOAuthCallbackController.php"):
             self.app(*WP_TESTS)
             self.browser()
-        elif matches(path, "app/Infrastructure/Connectors/ArvanCloud/*", "app/Application/Targets/ArvanApiOperations.php",
-                     "app/Infrastructure/Mcp/ArvanMcpToolRegistrar.php", "app/Infrastructure/Http/Api/*"):
-            self.app("tests/Feature/ArvanCloud/*", "tests/Feature/Admin/Arvan*",
-                     "tests/Feature/Admin/AdminUiPresentationTest.php", "tests/Feature/Admin/TargetFieldAccessibilityTest.php",
-                     "tests/Feature/Admin/TargetManagementAdminTest.php", "tests/Feature/Batch/TargetBatchCoreTest.php",
-                     "tests/Feature/Security/AccessControlTest.php", "tests/Feature/Targets/TargetInventoryTest.php",
-                     "tests/Unit/TargetConnectorRegistryTest.php", "tests/Unit/OpenApiOperationCatalogTest.php")
-            self.select("tests/Feature/Targets/TargetInventoryDatabaseTest.php",
-                        "tests/Feature/Targets/TargetGroupInventoryTest.php")
+        elif matches(path, "app/Infrastructure/Http/Api/ApiOperationParameters.php",
+                     "app/Infrastructure/Http/Api/ApiParameterSerializer.php",
+                     "app/Infrastructure/Http/Api/ApiResponseProjection.php"):
+            self.app(*REST_TESTS)
+            self.browser("admin-rest")
+        elif matches(path, "app/Infrastructure/Http/Api/*",
+                     "app/Application/Discovery/HttpCapabilityProjection.php"):
+            self.app(*ARVAN_TESTS, *REST_TESTS)
+            # REST connection verification and the discovery UI consume the
+            # same operations/projection. The installed mixed matrix covers
+            # the actual peer, wire parameters, credential echoes and routes.
+            self.browser("admin-rest", "admin-discovery")
+        elif matches(path, "app/Application/Targets/RestApiOperations.php",
+                     "app/Infrastructure/Connectors/GenericRest/RestCatalogSource.php",
+                     "app/Infrastructure/Connectors/GenericRest/RestDocumentBundle.php",
+                     "app/Infrastructure/Mcp/RestMcpToolRegistrar.php",
+                     "app/Application/Discovery/RestCapabilityProvider.php"):
+            self.app(*REST_TESTS, "tests/Feature/Admin/TargetManagementAdminTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php")
+            self.browser("admin-rest", "admin-discovery")
+        elif matches(path, "app/Application/Targets/GenericMcpOperations.php",
+                     "app/Infrastructure/Connectors/GenericMcp/GenericMcpClient.php",
+                     "app/Infrastructure/Mcp/GenericMcpToolRegistrar.php",
+                     "app/Application/Discovery/GenericMcpCapabilityProvider.php"):
+            self.app(*GENERIC_MCP_TESTS, "tests/Feature/Admin/TargetManagementAdminTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php")
+            self.browser("admin-personal-oauth", "admin-target-ux", "admin-discovery")
+        elif matches(path, "app/Application/Targets/ArvanApiOperations.php", "app/Infrastructure/Mcp/ArvanMcpToolRegistrar.php"):
+            self.app(*ARVAN_TESTS, *MCP_CATALOG_TESTS)
+        elif matches(path, "app/Infrastructure/Connectors/ArvanCloud/*"):
+            self.app(*ARVAN_TESTS)
+        elif path == "app/Application/Discovery/ArvanCapabilityProvider.php":
+            self.app(*ARVAN_TESTS, *MCP_CATALOG_TESTS)
+            self.browser("admin-discovery")
         elif matches(path, "app/Infrastructure/OAuth/ChatGptClientMetadata.php",
                      "app/Console/Commands/CheckOAuthClientCompatibility.php"):
             self.app("tests/Feature/OAuth/ChatGptOAuthFlowTest.php",
@@ -1189,12 +1264,20 @@ class Plan:
                      "tests/Feature/Mcp/BootstrapMcpHttpIntegrationTest.php", "tests/Feature/OAuth/OAuthTokenObservabilityTest.php")
             self.database.add("database-activity")
         elif matches(path, "app/Infrastructure/Mcp/OutboundMcp*.php", "app/Infrastructure/Mcp/RequestOnlyMcpClient.php"):
-            self.app(*WP_TESTS)
+            self.app(*WP_TESTS, *GENERIC_MCP_TESTS)
             self.database.update(("database-concurrency", "database-access"))
+            self.browser("admin-personal-oauth", "admin-target-ux", "admin-discovery")
         elif path == "app/Support/OperationTiming.php":
             self.app("tests/Unit/Support/OperationTimingTest.php", "tests/Feature/Security/OperationDiagnostics*",
                      "tests/Feature/Sites/SafeHttpClientTest.php", "tests/Unit/Infrastructure/Mcp/*",
                      "tests/Feature/Mcp/Wordpress*", "tests/Feature/Targets/WpAiBridge*")
+        elif matches(path, "app/Infrastructure/OAuth/DownstreamOAuth*.php"):
+            # This shared journal/exchange underlies WordPress, generic MCP
+            # personal grants and REST personal/service credentials.
+            self.app(*OAUTH_TESTS, *WP_TESTS, *REST_TESTS, *GENERIC_MCP_TESTS,
+                     "tests/Feature/Targets/DownstreamOAuth*")
+            self.database.update(("database-concurrency", "database-access"))
+            self.browser()
         elif matches(path, "app/Infrastructure/OAuth/*", "app/Http/Controllers/OAuth/*", "config/oauth.php",
                      "app/Console/Commands/CheckOAuthClientCompatibility.php"):
             self.app(*OAUTH_TESTS)
@@ -1281,7 +1364,7 @@ def compare_plan(files: set[str], base: str, head: str, paths=None, *, log=False
             php_candidate = status == "M" and path.endswith(".php") and matches(
                 path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*", "tests/Unit/*", "tests/Feature/*")
             workflow_candidate = status == "M" and path == ".github/workflows/ci.yml"
-            env_candidate = status == "M" and path == ".env.example"
+            env_candidate = status == "M" and path in (".env.example", ".env.testing")
             compare_source = check_contract or copy_candidate or php_candidate or workflow_candidate or env_candidate
             previous = read_at(base, path) if (
                 compare_source or (matches(path, "tests/*Test.php") and status != "A")) else None
@@ -1290,7 +1373,8 @@ def compare_plan(files: set[str], base: str, head: str, paths=None, *, log=False
                     and env_template_nonfunctional_change(previous, new_source)
                     and same_mode(base, head, path)):
                 plan.nonfunctional_paths.add(path)
-                plan.flags.add("configuration")
+                if path == ".env.example":
+                    plan.flags.add("configuration")
                 if log:
                     print(f"Nonfunctional environment-template prose change: {path}")
                 continue

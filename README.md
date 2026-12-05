@@ -77,6 +77,10 @@ See [Generic MCP connector](docs/GENERIC-MCP-CONNECTOR.md) for supported profile
 
 See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported content types, connection diagnostics and recovery.
 
+### Generic REST API
+
+Add a **Generic REST API** Target with the registered HTTPS base and supported static or personal/service OAuth authentication. Optionally configure an OpenAPI description. Use `capabilities-discover` / `capability-detail` to inspect available definitions and `rest-api-request` for authorized requests. See the [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) for enrollment, request formats, document credentials and effect boundaries.
+
 ## Connect an MCP client
 
 1. From **Admin → Connection**, copy `https://gateway.example.com/mcp`.

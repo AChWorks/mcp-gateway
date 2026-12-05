@@ -1,6 +1,6 @@
 # Generic REST API connector
 
-This document describes the source-level Generic REST contract. Release, installed-provider, native MCP-client and browser acceptance are separate evidence; see [the current integration program](https://github.com/AChWorks/mcp-gateway/issues/371).
+This document describes the source-level Generic REST contract. Release, installed-provider, native MCP-client and browser acceptance are separate evidence; see [installed and client acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330).
 
 ## Register and authorize a Target
 

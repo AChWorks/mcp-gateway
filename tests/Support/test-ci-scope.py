@@ -137,6 +137,135 @@ class RoutingTest(unittest.TestCase):
         self.assertFalse(p["installed"])
         self.assertFalse(p["configuration"])
 
+    def test_http_api_owners_include_transitive_rest_and_arvan_consumers(self):
+        for path in sorted(f for f in self.files if f.startswith("app/Infrastructure/Http/Api/")) + [
+            "app/Application/Discovery/HttpCapabilityProjection.php",
+        ]:
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertIn("tests/Feature/GenericRest/RestApiConnectorTest.php", p["tests"])
+                self.assertIn("tests/Feature/Mcp/CapabilityDiscoveryTest.php", p["tests"])
+                self.assertTrue(p["installed"])
+                self.assertFalse(p["ssh_job"])
+                self.assertFalse(p["reverse_e2e"])
+                self.assertFalse(p["package"])
+                self.assertNotIn("tests/Feature/Mcp/SshJobMcpTest.php", p["tests"])
+                rest_only = path.rsplit("/", 1)[-1] in (
+                    "ApiOperationParameters.php", "ApiParameterSerializer.php", "ApiResponseProjection.php")
+                self.assertEqual(not rest_only, "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php" in p["tests"])
+                # Previously executed relevant files/peer proof cannot be
+                # credited across a change in their transitive inputs.
+                remaining = scope.remove_proven(p, p, p)
+                self.assertIn("tests/Feature/GenericRest/RestApiConnectorTest.php", remaining["tests"])
+                self.assertTrue(remaining["installed"])
+
+    def test_generic_connector_leaf_routes_preserve_real_owners_without_unrelated_lanes(self):
+        for path in (
+            "app/Application/Targets/RestApiOperations.php",
+            "app/Infrastructure/Connectors/GenericRest/RestCatalogSource.php",
+            "app/Infrastructure/Connectors/GenericRest/RestDocumentBundle.php",
+            "app/Infrastructure/Mcp/RestMcpToolRegistrar.php",
+            "app/Application/Discovery/RestCapabilityProvider.php",
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertIn("tests/Feature/GenericRest/RestApiConnectorTest.php", p["tests"])
+                self.assertIn("tests/Feature/Mcp/CapabilityDiscoveryTest.php", p["tests"])
+                self.assertTrue(p["installed"])
+                self.assertEqual({"admin-rest", "admin-discovery"}, set(p["browser_cases"]))
+                self.assertFalse(p["ssh_fixture"])
+                self.assertFalse(p["ssh_job"])
+                self.assertFalse(p["reverse_e2e"])
+                self.assertFalse(p["package"])
+                self.assertNotIn("tests/Feature/Mcp/WordpressTargetMcpRegressionTest.php", p["tests"])
+        for path in (
+            "app/Application/Targets/GenericMcpOperations.php",
+            "app/Infrastructure/Connectors/GenericMcp/GenericMcpClient.php",
+            "app/Infrastructure/Mcp/GenericMcpToolRegistrar.php",
+            "app/Application/Discovery/GenericMcpCapabilityProvider.php",
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertIn("tests/Feature/Mcp/GenericMcpTargetTest.php", p["tests"])
+                self.assertIn("tests/Feature/Mcp/GenericMcpUserOAuthTest.php", p["tests"])
+                self.assertIn("tests/Feature/Mcp/PrivateMcpBindingTest.php", p["tests"])
+                self.assertIn("tests/Feature/Targets/SshPrivateMcpFixtureTest.php", p["tests"])
+                self.assertTrue(p["installed"])
+                self.assertTrue(p["ssh_fixture"])
+                self.assertFalse(p["ssh_job"])
+                self.assertFalse(p["reverse_e2e"])
+                self.assertFalse(p["package"])
+                self.assertEqual({"admin-personal-oauth", "admin-target-ux", "admin-discovery"}, set(p["browser_cases"]))
+                self.assertNotIn("tests/Feature/Mcp/SshJobMcpTest.php", p["tests"])
+                self.assertTrue(scope.remove_proven(p, p, p)["installed"])
+
+    def test_outbound_and_downstream_oauth_cross_connector_owners(self):
+        for path in sorted(f for f in self.files if f.startswith("app/Infrastructure/Mcp/OutboundMcp")):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertIn("tests/Feature/Mcp/GenericMcpTargetTest.php", p["tests"])
+                self.assertIn("tests/Feature/Mcp/WordpressTargetMcpRegressionTest.php", p["tests"])
+                self.assertIn("tests/Feature/Targets/SshPrivateMcpFixtureTest.php", p["tests"])
+                self.assertTrue(p["installed"])
+                self.assertTrue(p["ssh_fixture"])
+        for path in sorted(f for f in self.files if f.startswith("app/Infrastructure/OAuth/DownstreamOAuth")) + [
+            "config/bridge.php",
+        ]:
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                for name in ("tests/Feature/GenericRest/RestApiConnectorTest.php",
+                             "tests/Feature/Mcp/GenericMcpUserOAuthTest.php",
+                             "tests/Feature/Mcp/WordpressTargetMcpRegressionTest.php"):
+                    self.assertIn(name, p["tests"])
+                self.assertTrue(p["installed"])
+                if path != "config/bridge.php":
+                    self.assertIn("tests/Feature/Targets/DownstreamOAuthGrantLifecycleTest.php", p["tests"])
+
+    def test_shared_authority_and_provider_config_invalidate_installed_receipts(self):
+        for path in (
+            "app/Application/Access/OperationAdmission.php",
+            "app/Application/Access/VerifiedExecutionContext.php",
+            "app/Application/Access/AuthorizationRevision.php",
+            "app/Domain/Targets/TargetCredential.php",
+            "app/Application/Targets/TargetRouteAvailability.php",
+            "app/Infrastructure/Http/SafeHttpResponse.php",
+            "app/Infrastructure/Http/OutboundHttpBudget.php",
+            "app/Infrastructure/Mcp/BoundMcpTarget.php",
+            "app/Infrastructure/Mcp/VerifiedMcpCaller.php",
+            "config/generic_mcp.php", "config/mcp.php", "config/oauth.php", "config/ssh.php",
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertTrue(p["installed"])
+                self.assertTrue(p["tests"])
+                self.assertTrue(scope.remove_proven(p, p, p)["installed"])
+
+    def test_private_mcp_fixture_runs_exact_real_consumer(self):
+        p = self.plan("tests/Support/private-mcp-fixture.py")
+        self.assertEqual(["tests/Feature/Targets/SshPrivateMcpFixtureTest.php"], p["tests"])
+        self.assertTrue(p["ssh_fixture"])
+        self.assertFalse(p["ssh_job"])
+        self.assertFalse(p["installed"])
+        self.assertEqual({"quality"}, set(scope.execution_groups(p)))
+
+    def test_testing_environment_prose_does_not_install_or_test(self):
+        path = ".env.testing"
+        old = (ROOT / path).read_text()
+        for new, equivalent in ((old + "# Test fixture explanation.\n", True),
+                                (old.replace("APP_ENV=testing", "APP_ENV=local"), False),
+                                (old + "APP_ENV=local\n", False)):
+            with self.subTest(equivalent=equivalent, new=new[-40:]), \
+                 patch.object(scope, "read_at", side_effect=(old, new)), \
+                 patch.object(scope, "same_mode", return_value=True):
+                plan = scope.compare_plan(self.files, "base", "head", [("M", path)])
+                if equivalent:
+                    self.assertEqual({}, scope.execution_groups(plan.output()))
+                    self.assertIn(path, plan.nonfunctional_paths)
+                else:
+                    self.assertTrue(plan.output()["php"])
+                    self.assertTrue(plan.output()["ssh_job"])
+                    self.assertNotIn(path, plan.nonfunctional_paths)
+
     def test_chatgpt_metadata_only(self):
         p = self.plan("app/Infrastructure/OAuth/ChatGptClientMetadata.php", contract_changed=False)
         self.assertIn("tests/Unit/Infrastructure/OAuth/ChatGptClientMetadataTest.php", p["tests"])

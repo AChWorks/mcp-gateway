@@ -1,6 +1,6 @@
 # Shared outbound MCP transport
 
-Issue [#366](https://github.com/AChWorks/mcp-gateway/issues/366) extends the initial source-only primitive from [#257](https://github.com/AChWorks/mcp-gateway/issues/257) into a connector-neutral outbound layer, adopted by the existing WordPress connector. No new Target type, product account linking, Admin UI, inbound tool, or production enrollment is implied.
+The shared outbound protocol layer is used by the WordPress and registered Generic MCP connectors. It owns wire and session behavior, not Target enrollment, provider-specific operation semantics or permission grants. See the [Generic MCP connector](GENERIC-MCP-CONNECTOR.md) for actual registered transport/authentication modes.
 
 ## Responsibilities and supported wire profiles
 
@@ -34,17 +34,17 @@ The connector-neutral downstream OAuth lifecycle stores callback claims, encrypt
 
 Providers retain their actual issuer, client, resource, route, consent, token interpretation and recovery policy. The shared PKCE, vault, form exchange, journal and refresh-identity primitives are not authorization by themselves. Claims and settlement require the current local transaction and provider-owned admission/serialization; no remote I/O runs under those locks. An uncertain remote effect does not authorize an automatic replay. Existing WordPress recovery remains provider-specific. Local credential removal is not proof of remote revocation.
 
-This foundation adds neither a new external authorization mode nor an SDK dependency. The Generic MCP connector does not yet activate personal OAuth through this lifecycle; account linking, personal operation admission, and actual provider acceptance belong to Package C ([#371](https://github.com/AChWorks/mcp-gateway/issues/371)).
+The lifecycle is used by Target-owned WordPress grants, Generic MCP personal OAuth and Generic REST personal/service OAuth. The connector-specific adapters own enrollment, per-user admission and provider recovery semantics; see [Generic MCP](GENERIC-MCP-CONNECTOR.md) and [Generic REST](GENERIC-REST-CONNECTOR.md). Actual installed/provider acceptance is tracked separately in [#330](https://github.com/AChWorks/mcp-gateway/issues/330).
 
 ## Local validation
 
 ```bash
 php artisan test --filter=RequestOnlyDownstreamMcpTest
 php artisan test --filter=WordpressTargetMcpRegressionTest
-php artisan test --filter=SshCommandMcpTest
-php vendor/bin/pint --test
+php artisan test --filter=GenericMcpTargetTest
+php artisan test --filter=GenericMcpUserOAuthTest
 ```
 
-The first source-only primitive shipped in v2.5.2. Issue #366 extends the common source layer and adopts it in the WordPress connector; its release and installed acceptance must be established independently. Source, CI, release publication and installed-host acceptance remain separate. This document does not authorize deployment, production configuration changes, product account linking or the activation of a generic MCP Target. For exact published artifacts and upgrade instructions, consult [GitHub Releases](https://github.com/AChWorks/mcp-gateway/releases) and [Deployment](DEPLOYMENT.md).
+For actual affected validation, use the shared [development routing guide](DEVELOPMENT.md#automatic-validation-routing). Source, CI, publication and installed-host acceptance remain separate; this contract does not authorize deployment, configuration changes or account linking.
 
 For the registered Generic MCP consumer, see [Generic MCP connector](GENERIC-MCP-CONNECTOR.md).
