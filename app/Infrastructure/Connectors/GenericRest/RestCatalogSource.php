@@ -35,7 +35,7 @@ final readonly class RestCatalogSource
             throw new OutboundRequestException('catalog_unavailable', 'Document credential binding changed.', [], true);
         }
         $authentication = RestAuthentication::fromBindings($docAuth['bindings'] ?? []);
-        $secrets = array_values(array_unique([...$apiSecrets, ...$authentication->secrets()]));
+        $secrets = ApiCredentialEcho::matchKeys([...$apiSecrets, ...$authentication->secrets()]);
         $connect = (int) config('bridge.http.connect_timeout_seconds');
         $timeout = max($connect, (int) config('bridge.http.request_timeout_seconds'));
         // Reuse the installed outbound operation deadline, not one

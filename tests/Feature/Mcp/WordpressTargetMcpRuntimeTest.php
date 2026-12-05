@@ -318,6 +318,57 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         self::assertSame(['server/discover', 'tools/call', 'tools/call'], array_column($this->sessionTraffic, 'method'));
     }
 
+    public function test_successful_wordpress_projection_preserves_associative_data_and_redaction_in_both_profiles(): void
+    {
+        $owner = $this->user('owner');
+        $handlers = app(WordpressTargetMcpToolHandlers::class);
+
+        foreach (['alpha' => false, 'beta' => true] as $target => $modern) {
+            $this->modernPeer = $modern;
+            $this->pair($target);
+            Http::swap(new HttpClientFactory);
+            Http::preventStrayRequests();
+            Http::fake(function (Request $request) use ($target, $modern): PromiseInterface {
+                $rpc = $request->data();
+                if (($rpc['params']['arguments']['ability_name'] ?? null) !== 'demo/read') {
+                    return $this->bridgeResponse($request);
+                }
+
+                return Http::response([
+                    'jsonrpc' => '2.0', 'id' => $rpc['id'],
+                    'result' => [
+                        ...($modern ? ['resultType' => 'complete'] : []),
+                        'isError' => false,
+                        'content' => [['type' => 'text', 'text' => 'Independent provider text '.$target.'-access']],
+                        'structuredContent' => [
+                            'success' => true,
+                            'data' => (object) [
+                                'empty_object' => (object) [],
+                                'empty_list' => [],
+                                'numeric' => (object) ['0' => 'zero', '3' => false],
+                                'nested' => [(object) ['value' => null], [3, true, 0.125]],
+                                'echo' => 'Bearer '.$target.'-access',
+                                $target.'-access-field' => 'kept',
+                            ],
+                            'unused_metadata' => ['not_part_of_data' => true],
+                        ],
+                    ],
+                ], 200);
+            });
+            $result = $handlers->execute($owner, $target, 'demo/read', []);
+            self::assertTrue($result['ok'], json_encode($result, JSON_THROW_ON_ERROR));
+            self::assertSame([
+                'empty_object' => [],
+                'empty_list' => [],
+                'numeric' => [0 => 'zero', 3 => false],
+                'nested' => [['value' => null], [3, true, 0.125]],
+                'echo' => '[redacted]',
+                '[redacted]-field' => 'kept',
+            ], $result['result']);
+            self::assertStringNotContainsString($target.'-access', json_encode($result, JSON_THROW_ON_ERROR));
+        }
+    }
+
     public function test_discovery_rejection_needs_explicit_profile_evidence_and_retains_observed_diagnostics(): void
     {
         $owner = $this->user('owner');

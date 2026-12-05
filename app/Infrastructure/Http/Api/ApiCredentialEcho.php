@@ -11,6 +11,8 @@ final class ApiCredentialEcho
     // Bound diagnostic-only decoding; opaque nested encodings fail closed.
     private const DIAGNOSTIC_URL_DECODE_PASSES = 8;
 
+    private const DIAGNOSTIC_JSON_DEPTH = 64;
+
     /**
      * Bounded identity for operator reconciliation; secrets, body and query
      * are never retained. Hash lets the operator compare an unredacted known
@@ -49,6 +51,12 @@ final class ApiCredentialEcho
      */
     private static function containsCredentialEcho(string $text, string $key): bool
     {
+        // Without either URL escape introducer, both decoders are identity.
+        // The literal match still applies, including an empty key.
+        if (! str_contains($text, '%') && ! str_contains($text, '+')) {
+            return str_contains($text, $key);
+        }
+
         // The two decoders differ only for a literal plus, including one
         // produced by an earlier percent-decoding pass. If no such input
         // was seen along the raw path, the form path is identical.
@@ -102,8 +110,14 @@ final class ApiCredentialEcho
      */
     private static function jsonContainsCredentialEcho(string $text, string $key, int $depth = 0): bool
     {
-        if ($depth >= 64) {
+        if ($depth >= self::DIAGNOSTIC_JSON_DEPTH) {
             return true;
+        }
+
+        // No URL decoding can change this candidate. Still inspect its JSON
+        // structure and escapes, including the existing recursive depth fence.
+        if (! str_contains($text, '%') && ! str_contains($text, '+')) {
+            return self::jsonCandidateContainsCredentialEcho($text, $key, $depth);
         }
 
         // The entire provider field might itself have been URL-encoded.
@@ -138,6 +152,16 @@ final class ApiCredentialEcho
 
     private static function jsonCandidateContainsCredentialEcho(string $text, string $key, int $depth): bool
     {
+        // Without escapes, only JSON objects, arrays and strings can lead to
+        // further key/value inspection. Other valid scalars or invalid text
+        // cannot introduce an echo here. Do not skip the next-depth fence.
+        if ($depth + 1 < self::DIAGNOSTIC_JSON_DEPTH && ! str_contains($text, '\\')) {
+            $offset = strspn($text, " \t\r\n");
+            if (! isset($text[$offset]) || ! str_contains('{["', $text[$offset])) {
+                return false;
+            }
+        }
+
         // Inspect every serialized JSON string token before normalizing to
         // a PHP array. Associative decoding can coerce numeric property names
         // to integer keys and discard earlier duplicate properties even
@@ -183,7 +207,7 @@ final class ApiCredentialEcho
 
     private static function jsonValueContainsCredentialEcho(mixed $value, string $key, int $depth): bool
     {
-        if ($depth >= 64) {
+        if ($depth >= self::DIAGNOSTIC_JSON_DEPTH) {
             return true;
         }
         if (is_array($value)) {
@@ -204,6 +228,36 @@ final class ApiCredentialEcho
         return is_string($value)
             && (self::containsCredentialEcho($value, $key)
                 || self::jsonContainsCredentialEcho($value, $key, $depth + 1));
+    }
+
+    /**
+     * Minimal keys for this existence-only detector. A nonempty substring
+     * detects every occurrence of a longer key in the same decoded candidate;
+     * fail-closed decoding decisions are independent of the key. Keep the
+     * original credential inventory for callers that need exact values.
+     *
+     * @param  list<string>  $secrets
+     * @return list<string>
+     */
+    public static function matchKeys(array $secrets): array
+    {
+        $keys = [];
+        foreach ($secrets as $secret) {
+            if ($secret === '') {
+                continue;
+            }
+            foreach ($keys as $index => $key) {
+                if (str_contains($secret, $key)) {
+                    continue 2;
+                }
+                if (str_contains($key, $secret)) {
+                    unset($keys[$index]);
+                }
+            }
+            $keys[] = $secret;
+        }
+
+        return array_values($keys);
     }
 
     /**

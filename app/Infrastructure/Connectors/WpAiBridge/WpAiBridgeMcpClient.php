@@ -339,11 +339,10 @@ final readonly class WpAiBridgeMcpClient
             throw $this->projectFailure($exception, $mutationRisk, $response?->status);
         }
 
-        // The shared wire validates object/list identity before the existing
-        // WordPress application-specific associative representation.
-        $result = self::providerArrays($wire->result);
-
-        if (($result['isError'] ?? false) === true) {
+        // The shared wire already validated the envelope. Only failures need
+        // the complete associative error representation, including text blocks.
+        if (($wire->result->isError ?? false) === true) {
+            $result = self::providerArrays($wire->result);
             // Keep the original authenticated downstream error fields where
             // present. A provider WP_Error code may already be missing in the
             // upstream Adapter; do not manufacture it by parsing prose.
@@ -389,8 +388,8 @@ final readonly class WpAiBridgeMcpClient
             );
         }
 
-        $structured = $result['structuredContent'] ?? null;
-        if (! is_array($structured) || ($structured['success'] ?? null) !== true || ! array_key_exists('data', $structured)) {
+        $structured = $wire->result->structuredContent ?? null;
+        if (! $structured instanceof stdClass || ($structured->success ?? null) !== true || ! property_exists($structured, 'data')) {
             $reason = $mutationRisk ? 'outcome_unknown' : 'protocol_error';
             throw new WpAiBridgeMcpException($reason, $mutationRisk
                 ? 'The downstream mutation result is unknown and was not retried.'
@@ -405,10 +404,14 @@ final readonly class WpAiBridgeMcpClient
         if ($lossAware) {
             // Before converting the wire's objects to PHP arrays, retain
             // member identity and count actual loss using the shared projector.
-            return $this->projectAbilityCatalog($connection, $wire->result->structuredContent->data);
+            return $this->projectAbilityCatalog($connection, $structured->data);
         }
 
-        return $connection->redactSecrets($structured['data']);
+        // Redaction already converts wire objects to the established
+        // WordPress associative representation. Do that traversal once, for
+        // the selected data only; successful text/meta are not returned by
+        // this existing application contract.
+        return $connection->redactSecrets($structured->data);
     }
 
     /** @return array<string,mixed> */
