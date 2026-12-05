@@ -4,6 +4,8 @@ namespace App\Infrastructure\Mcp;
 
 use App\Infrastructure\Activity\ActivityRecorder;
 use Illuminate\Http\Request;
+use Mcp\Capability\Registry\Container;
+use Mcp\Capability\Registry\ReferenceHandler;
 use Mcp\Server;
 use Mcp\Server\Session\FileSessionStore;
 use Mcp\Server\Transport\Http\Middleware\CorsMiddleware;
@@ -36,7 +38,10 @@ final readonly class GatewayMcpEndpoint
 
     private function serve(Request $request, McpProtocolObservation $observation): Response
     {
+        $container = new Container;
         $builder = Server::builder()
+            ->setContainer($container)
+            ->setReferenceHandler(new GatewayToolResultHandler(new ReferenceHandler($container)))
             ->setEventDispatcher($observation)
             ->setLogger($observation)
             ->setServerInfo(

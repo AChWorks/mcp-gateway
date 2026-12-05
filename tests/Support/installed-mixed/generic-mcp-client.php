@@ -11,6 +11,7 @@ if (PHP_SAPI !== 'cli' || ! str_starts_with(basename($root), 'mcp-gateway-instal
     throw new RuntimeException('Expected the owned installed mixed fixture.');
 }
 require $root.'/gateway/vendor/autoload.php';
+require __DIR__.'/result-presentation.php';
 $state = json_decode((string) file_get_contents($root.'/secrets/state.json'), true, 512, JSON_THROW_ON_ERROR);
 $mode = $argv[1] ?? '';
 if (! in_array($mode, ['direct', 'relay', 'offline', 'recovered'], true)) {
@@ -30,7 +31,10 @@ $http = new Http(['verify' => $root.'/secrets/tls.crt', 'proxy' => '', 'timeout'
 $client->connect(new HttpTransport(endpoint: 'https://11.22.33.45/mcp',
     headers: ['Authorization' => 'Bearer '.$state['owner_token']], httpClient: $http));
 $call = static function (string $tool, array $arguments) use ($client): array {
-    return $client->callTool($tool, $arguments)->structuredContent ?? [];
+    $result = $client->callTool($tool, $arguments);
+    assertGatewayResultPresentation($result);
+
+    return $result->structuredContent ?? [];
 };
 $report = [];
 try {

@@ -162,15 +162,17 @@ final class ChatGptOAuthFlowTest extends TestCase
         $response->assertJsonPath('result.structuredContent.ok', true);
         $body = json_decode($response->streamedContent());
         self::assertSame('{"a":{},"b":[]}', json_encode($body->result->structuredContent->result->structuredContent));
+        $this->assertCompactResultMirror($response);
         self::assertSame(1, $calls);
         $invoke = fn () => $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk();
-        $observe = static function (TestResponse $response, string $expectedError, string $expectedOutcome): array {
+        $observe = function (TestResponse $response, string $expectedError, string $expectedOutcome): array {
             $event = DB::table('activity_events')->where('operation', 'mcp-tool-call')
                 ->where('correlation_id', $response->headers->get(CorrelationId::HEADER))->sole();
             self::assertSame($expectedError, $event->error_code);
             self::assertSame($expectedOutcome, $event->outcome);
             self::assertStringNotContainsString('fixture-downstream-only', (string) $event->diagnostic_context);
             self::assertStringNotContainsString('fixture-downstream-only', $response->streamedContent());
+            $this->assertCompactResultMirror($response);
 
             return json_decode((string) $event->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
         };
@@ -223,6 +225,16 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame(3, $calls);
         $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertUnauthorized();
         self::assertSame(3, $calls);
+    }
+
+    private function assertCompactResultMirror(TestResponse $response): void
+    {
+        // Inspect actual decoded HTTP wire objects, not associative arrays
+        // which erase distinctions between an empty object and a list.
+        $result = json_decode($response->streamedContent(), false, 512, JSON_THROW_ON_ERROR)->result;
+        self::assertCount(1, $result->content);
+        self::assertSame('text', $result->content[0]->type);
+        self::assertSame(json_encode($result->structuredContent, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $result->content[0]->text);
     }
 
     public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void
@@ -287,6 +299,7 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame('diagnostic_unavailable', $deniedLookup['error']['code']);
 
         $normal = $modern('tools/call', ['name' => 'targets-list', 'arguments' => (object) []])->assertOk();
+        $this->assertCompactResultMirror($normal);
         self::assertSame(0, DB::table('activity_events')->where('correlation_id', $normal->headers->get(CorrelationId::HEADER))
             ->where('operation', 'mcp-protocol')->count());
 
@@ -303,6 +316,12 @@ final class ChatGptOAuthFlowTest extends TestCase
             'jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list',
         ])->assertOk();
         self::assertSame($inventory['mcp_boundary']['inventory_sha256'], $observe($legacyList)['mcp_boundary']['inventory_sha256']);
+        $legacyResult = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 12, 'method' => 'tools/call',
+            'params' => ['name' => 'targets-list', 'arguments' => (object) []],
+        ])->assertOk();
+        $this->assertCompactResultMirror($legacyResult);
+
         $secret = 'SECRET_BOUNDARY_SENTINEL';
         $schemaError = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
             'jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call',
