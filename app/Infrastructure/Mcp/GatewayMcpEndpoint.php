@@ -60,6 +60,8 @@ final readonly class GatewayMcpEndpoint
         // Resolve registrars on each invocation rather than in its constructor:
         // otherwise their request-scoped OperationalSettings may be stale on
         // subsequent requests. Keep the direct handle(Request) contract too.
+        // Registrars describe the current catalog; resolve execution services
+        // inside their selected SDK callbacks, not for every MCP request.
         app(TargetMcpToolRegistrar::class)->register($builder, $request);
         app(WordpressMcpToolRegistrar::class)->register($builder, $request);
         app(ArvanMcpToolRegistrar::class)->register($builder, $request);

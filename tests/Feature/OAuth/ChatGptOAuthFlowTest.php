@@ -7,7 +7,20 @@ use App\Application\Access\VerifiedExecutionContext;
 use App\Application\Batch\BatchProviderResolver;
 use App\Application\Batch\TargetBatchOperationProvider;
 use App\Application\Batch\TargetBatchWorker;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
+use App\Application\Mcp\SshCommandMcpToolHandlers;
+use App\Application\Mcp\SshFileMcpToolHandlers;
+use App\Application\Mcp\SshJobMcpToolHandlers;
+use App\Application\Mcp\SshOperatorMcpToolHandlers;
+use App\Application\Mcp\TargetBatchMcpToolHandlers;
+use App\Application\Mcp\TargetFileInputMcpToolHandlers;
+use App\Application\Mcp\TargetMcpToolHandlers;
+use App\Application\Mcp\WordpressFileInputMcpToolHandlers;
+use App\Application\Mcp\WordpressTargetMcpToolHandlers;
+use App\Application\Targets\ArvanApiOperations;
+use App\Application\Targets\GenericMcpOperations;
+use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Access\GatewayPermission;
@@ -235,6 +248,65 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertCount(1, $result->content);
         self::assertSame('text', $result->content[0]->type);
         self::assertSame(json_encode($result->structuredContent, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $result->content[0]->text);
+    }
+
+    public function test_mcp_catalog_and_invalid_calls_do_not_construct_unused_execution_services(): void
+    {
+        $user = $this->operator();
+        $user->forceFill(['target_scope_mode' => TargetScopeMode::Selected->value])->save();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $resolved = [];
+        foreach ([
+            TargetMcpToolHandlers::class,
+            OperationDiagnosticsMcpToolHandlers::class,
+            WordpressTargetMcpToolHandlers::class,
+            ArvanApiOperations::class,
+            RestApiOperations::class,
+            GenericMcpOperations::class,
+            WordpressFileInputMcpToolHandlers::class,
+            TargetFileInputMcpToolHandlers::class,
+            SshCommandMcpToolHandlers::class,
+            SshFileMcpToolHandlers::class,
+            SshJobMcpToolHandlers::class,
+            SshOperatorMcpToolHandlers::class,
+            TargetBatchMcpToolHandlers::class,
+            CapabilityDiscovery::class,
+        ] as $service) {
+            $this->app->beforeResolving($service, static function () use (&$resolved, $service): void {
+                $resolved[] = $service;
+            });
+        }
+        $headers = [
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            'MCP-Protocol-Version' => '2026-07-28',
+        ];
+        $meta = [
+            'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities' => (object) [],
+            'io.modelcontextprotocol/clientInfo' => ['name' => 'lazy-registrar-test', 'version' => '1.0'],
+        ];
+        $modern = fn (string $method, array $params = []): TestResponse => $this->withHeaders([
+            ...$headers, 'Mcp-Method' => $method,
+            ...($method === 'tools/call' ? ['Mcp-Name' => $params['name']] : []),
+        ])->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => $method,
+            'params' => [...$params, '_meta' => $meta],
+        ]);
+
+        $catalog = $modern('tools/list')->assertOk()->json('result.tools');
+        self::assertContains('ssh-command-run', array_column($catalog, 'name'));
+        self::assertContains('mcp-tool-call', array_column($catalog, 'name'));
+        self::assertSame([], $resolved, 'Catalog registration must not construct operation executors.');
+
+        $modern('tools/call', ['name' => 'target-context', 'arguments' => ['target_id' => []]])
+            ->assertStatus(400)->assertJsonPath('error.code', -32602);
+        self::assertSame([], $resolved, 'Schema validation precedes execution-service resolution.');
+
+        $selected = $modern('tools/call', ['name' => 'targets-list', 'arguments' => (object) []])
+            ->assertOk()->assertJsonPath('result.structuredContent.ok', true);
+        $this->assertCompactResultMirror($selected);
+        self::assertSame([TargetMcpToolHandlers::class], $resolved);
     }
 
     public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void

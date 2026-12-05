@@ -13,8 +13,6 @@ use Mcp\Server\Builder;
 final readonly class FileTransferMcpToolRegistrar
 {
     public function __construct(
-        private WordpressFileInputMcpToolHandlers $wordpressFiles,
-        private TargetFileInputMcpToolHandlers $targetFiles,
         private ChatGptFileToolAvailability $fileAvailability,
         private VerifiedMcpCaller $principal,
     ) {}
@@ -39,7 +37,7 @@ final readonly class FileTransferMcpToolRegistrar
 
         if ($fileModes['wordpress']) {
             $builder->addTool(
-                handler: fn (string $target_id, array $file): array => $this->wordpressFiles->receive(
+                handler: fn (string $target_id, array $file): array => app(WordpressFileInputMcpToolHandlers::class)->receive(
                     $this->principal->user($request), $target_id, $file,
                 ),
                 name: 'wordpress-file-input',
@@ -59,7 +57,7 @@ final readonly class FileTransferMcpToolRegistrar
         }
         if ($fileModes['wordpress'] || $fileModes['ssh']) {
             $builder->addTool(
-                handler: fn (string $target_id, array $file, string $mode, ?array $ssh_destination = null): array => $this->targetFiles->receive(
+                handler: fn (string $target_id, array $file, string $mode, ?array $ssh_destination = null): array => app(TargetFileInputMcpToolHandlers::class)->receive(
                     $this->principal->user($request), $target_id, $file, $mode, $ssh_destination,
                 ),
                 name: 'target-file-input',
