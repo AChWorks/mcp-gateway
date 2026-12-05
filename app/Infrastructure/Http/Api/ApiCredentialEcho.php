@@ -49,11 +49,21 @@ final class ApiCredentialEcho
      */
     private static function containsCredentialEcho(string $text, string $key): bool
     {
+        // The two decoders differ only for a literal plus, including one
+        // produced by an earlier percent-decoding pass. If no such input
+        // was seen along the raw path, the form path is identical.
+        $formMayDiffer = false;
         foreach ([false, true] as $formEncoding) {
+            if ($formEncoding && ! $formMayDiffer) {
+                break;
+            }
             $candidate = $text;
             for ($pass = 0; $pass < self::DIAGNOSTIC_URL_DECODE_PASSES; $pass++) {
                 if (str_contains($candidate, $key)) {
                     return true;
+                }
+                if (! $formEncoding && str_contains($candidate, '+')) {
+                    $formMayDiffer = true;
                 }
                 $next = $formEncoding ? urldecode($candidate) : rawurldecode($candidate);
                 if ($next === $candidate) {
@@ -99,11 +109,21 @@ final class ApiCredentialEcho
         // The entire provider field might itself have been URL-encoded.
         // Inspect JSON before and after each bounded URL decoding layer;
         // decoded JSON keys/values are checked for URL encodings in turn.
+        // The two decoders differ only for a literal plus, including one
+        // produced by an earlier percent-decoding pass. If no such input
+        // was seen along the raw path, the form path is identical.
+        $formMayDiffer = false;
         foreach ([false, true] as $formEncoding) {
+            if ($formEncoding && ! $formMayDiffer) {
+                break;
+            }
             $candidate = $text;
             for ($pass = 0; $pass < self::DIAGNOSTIC_URL_DECODE_PASSES; $pass++) {
                 if (self::jsonCandidateContainsCredentialEcho($candidate, $key, $depth)) {
                     return true;
+                }
+                if (! $formEncoding && str_contains($candidate, '+')) {
+                    $formMayDiffer = true;
                 }
                 $next = $formEncoding ? urldecode($candidate) : rawurldecode($candidate);
                 if ($next === $candidate) {

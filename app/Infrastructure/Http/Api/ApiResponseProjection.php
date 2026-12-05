@@ -71,7 +71,10 @@ final class ApiResponseProjection
                         $decoded = json_decode($numericJson, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
                     }
                     $complete = true;
-                    $data = $this->jsonValue($decoded, $secrets, $complete);
+                    // A fresh decoded value needs no redaction traversal when
+                    // there are no secrets. Preserve the numeric checks and
+                    // final serialization/fallback behavior below.
+                    $data = $secrets === [] ? $decoded : $this->jsonValue($decoded, $secrets, $complete);
                     $body['complete'] = $body['complete'] && $complete;
                     // Recheck the resulting representation when an echo was
                     // observed: a credential may span serialized boundaries.
