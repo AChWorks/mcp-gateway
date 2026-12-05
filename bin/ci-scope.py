@@ -142,6 +142,128 @@ OAUTH_TESTS = (
     "tests/Feature/Batch/*",
 )
 
+# Recognized inbound OAuth implementation. Do not assume a new, unclassified
+# OAuth file is inbound-only just because of its directory.
+INBOUND_OAUTH_INPUTS = (
+    "app/Infrastructure/OAuth/League/*", "app/Infrastructure/OAuth/Dcr*.php",
+    "app/Infrastructure/OAuth/ClientAssertionReplayStore.php",
+    "app/Infrastructure/OAuth/ClientProfileRegistry.php",
+    "app/Infrastructure/OAuth/OAuthAuthorizationStore.php",
+    "app/Infrastructure/OAuth/OAuthClientApprovalUnavailable.php",
+    "app/Infrastructure/OAuth/OAuthClientAuthDiagnostic.php",
+    "app/Infrastructure/OAuth/OAuthClientAuthenticator.php",
+    "app/Infrastructure/OAuth/OAuthClientMetadataUnavailable.php",
+    "app/Infrastructure/OAuth/OAuthEncryptionKey.php",
+    "app/Infrastructure/OAuth/OAuthHttpBridge.php",
+    "app/Infrastructure/OAuth/OAuthRefreshRecoveryCipher.php",
+    "app/Infrastructure/OAuth/OAuthScopePolicy.php",
+    "app/Infrastructure/OAuth/OAuthServerManager.php",
+    "app/Infrastructure/OAuth/OAuthTokenRevoker.php",
+    "app/Infrastructure/OAuth/PrivateKeyJwtClientAuthenticator.php",
+    "app/Infrastructure/OAuth/RefreshToken*.php",
+    "app/Http/Controllers/OAuth/AuthorizationController.php",
+    "app/Http/Controllers/OAuth/AuthorizationServerMetadataController.php",
+    "app/Http/Controllers/OAuth/DcrRegistrationController.php",
+    "app/Http/Controllers/OAuth/ProtectedResourceMetadataController.php",
+    "app/Http/Controllers/OAuth/RevocationController.php",
+    "app/Http/Controllers/OAuth/TokenController.php",
+    "config/oauth.php",
+)
+# The downstream callback, credential lifecycle and provider identity form
+# one contract across WordPress, Generic MCP and REST. Keep the same input
+# ownership for test selection and installed-receipt invalidation.
+DOWNSTREAM_OAUTH_INPUTS = (
+    "app/Infrastructure/OAuth/DownstreamOAuth*.php",
+    "app/Infrastructure/OAuth/OAuthBearerChallenge.php",
+    "app/Infrastructure/OAuth/OAuthScopeSet.php",
+    "app/Infrastructure/OAuth/GatewayBridgeClientIdentity.php",
+    "app/Application/Targets/PersonalOAuthCallback.php",
+    "app/Application/Targets/*TargetOAuthCallback*.php",
+    "app/Http/Controllers/OAuth/TargetOAuthCallbackController.php",
+    "app/Http/Controllers/OAuth/DownstreamOAuthClientDocumentController.php",
+    "app/Http/Controllers/OAuth/GatewayBridgeClientMetadataController.php",
+    "app/Http/Controllers/OAuth/GatewayBridgeClientJwksController.php",
+)
+DOWNSTREAM_OAUTH_TESTS = WP_TESTS + REST_TESTS + GENERIC_MCP_TESTS + (
+    "tests/Feature/Targets/DownstreamOAuth*",
+    "tests/Unit/TargetOAuthCallbackRouterTest.php",
+    "tests/Feature/Admin/AdminActionFeedbackTest.php",
+    "tests/Feature/Security/IntegratedSafeguardsTest.php",
+    "tests/Feature/Security/AuthorizationRouteBoundaryTest.php",
+)
+# The persisted route, availability and local SOCKS descriptor govern HTTPS
+# as well as native SSH. Host-only service setup and the SSH numeric dialer
+# are deliberately not cross-provider inputs.
+SHARED_RELAY_INPUTS = (
+    "app/Infrastructure/Connectors/Relay/ConnectionRelay.php",
+    "app/Infrastructure/Connectors/Relay/ConnectionRelayRoutes.php",
+    "app/Infrastructure/Connectors/Relay/ConnectionRelayUnavailable.php",
+    "app/Infrastructure/Connectors/Relay/LocalSocks5Route.php",
+    "app/Infrastructure/Connectors/Relay/ConnectionRelayOnboarding.php",
+    "app/Application/Targets/ConnectionRelayAdministration.php",
+    "app/Application/Targets/TargetTransportBinding.php",
+    "app/Http/Controllers/Admin/ConnectionRelayController.php",
+    "app/Http/Controllers/Admin/TargetConnectionRelayController.php",
+)
+# The existing populated-migration-fixture.php, executed by the native
+# update/backup/restore lane, opens actual restored vaults, uploaded
+# document graphs and persisted OAuth grants/claims. These concrete inputs
+# can break that property without a schema or installer edit. Do not
+# classify ordinary REST operation serialization, dispatch, projection,
+# registrar or presentation code as a restored-state input.
+POPULATED_RESTORE_INPUTS = (
+    "app/Domain/Targets/Target.php", "app/Domain/Targets/TargetCredential.php",
+    "app/Domain/Targets/DiscoveryProfile.php", "app/Domain/Targets/TargetConnectionState.php",
+    "app/Models/User.php",
+    "app/Application/Batch/TargetBatchBinding.php",
+    "app/Application/Targets/TargetConnectorRegistry.php",
+    "app/Application/Targets/TargetOperationGate.php",
+    "app/Infrastructure/Connectors/ArvanCloud/ArvanApiTargetConfig.php",
+    "app/Infrastructure/Connectors/ArvanCloud/ArvanApiTargetVault.php",
+    "app/Infrastructure/Connectors/SshDirect/SshManagedReverseGateway.php",
+    "app/Infrastructure/Connectors/SshDirect/SshTargetBinding.php",
+    "app/Infrastructure/Connectors/SshDirect/SshTargetConfig.php",
+    "app/Infrastructure/Connectors/SshDirect/SshTargetVault.php",
+    "app/Infrastructure/Connectors/SshDirect/SshDirectTargetAdapter.php",
+    "app/Application/Batch/SshTargetBatchIdentity.php",
+    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeTargetVault.php",
+    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeTargetAdapter.php",
+    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeTargetAuthority.php",
+    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeTargetConfig.php",
+    "app/Infrastructure/Connectors/Relay/ConnectionRelay.php",
+    "app/Infrastructure/Connectors/Relay/ConnectionRelayOnboarding.php",
+    "app/Infrastructure/Connectors/Relay/ConnectionRelayRoutes.php",
+    "app/Infrastructure/Connectors/GenericMcp/GenericMcpTargetConfig.php",
+    "app/Infrastructure/Connectors/GenericMcp/GenericMcpOAuth.php",
+    "app/Infrastructure/Connectors/GenericRest/GenericRestTargetConfig.php",
+    "app/Infrastructure/Connectors/GenericRest/GenericRestTargetVault.php",
+    "app/Infrastructure/Connectors/GenericRest/RestAuthentication.php",
+    "app/Infrastructure/Connectors/GenericRest/RestCatalogSource.php",
+    "app/Infrastructure/Connectors/GenericRest/RestDocumentBundle.php",
+    "app/Infrastructure/Http/Api/ApiCredentialEcho.php",
+    "app/Infrastructure/Http/Api/OpenApiOperationCatalog.php",
+    "app/Infrastructure/Http/Api/OpenApiDocumentReferences.php",
+    "app/Infrastructure/Http/OutboundHttpBudget.php",
+    "app/Infrastructure/Http/OutboundRequestException.php",
+    "app/Infrastructure/Http/OutboundTargetPolicy.php",
+    "app/Infrastructure/Http/OAuthEndpoint.php",
+    "app/Infrastructure/Http/SafeHttpClient.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthBinding.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthClientDocument.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthGrant.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthGrantScope.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthLifecycle.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthMachineGrant.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthProfile.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthProvider.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthRegistration.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthStore.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthTokens.php",
+    "app/Infrastructure/OAuth/DownstreamOAuthVault.php",
+    "app/Infrastructure/OAuth/OAuthScopeSet.php",
+    "config/bridge.php", "config/generic_mcp.php",
+)
+
 def matches(path: str, *patterns: str) -> bool:
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
 
@@ -842,11 +964,11 @@ class Plan:
         # The installed official-provider matrix is much heavier than
         # isolated adapter/transport tests. Its original outbound MCP
         # contracts plus shared cross-provider admission/edge changes own it.
-        if matches(path, "app/Infrastructure/Mcp/OutboundMcp*.php",
+        if matches(path, *DOWNSTREAM_OAUTH_INPUTS, *SHARED_RELAY_INPUTS,
+                   "app/Infrastructure/Mcp/OutboundMcp*.php",
                    "app/Infrastructure/Mcp/RequestOnlyMcpClient.php", "app/Infrastructure/Mcp/BoundMcpTarget.php",
                    "app/Infrastructure/Mcp/VerifiedMcpCaller.php",
                    "app/Infrastructure/Connectors/WpAiBridge/WpAiBridgeMcpClient.php",
-                   "app/Infrastructure/OAuth/GatewayBridgeClientIdentity.php",
                    "app/Application/Targets/WpAiBridgeTargetConnectionService.php",
                    "config/bridge.php",
                    "app/Application/Targets/TargetOperationGate.php",
@@ -855,15 +977,14 @@ class Plan:
                    "app/Application/Access/UserAccessManager.php", "app/Application/Access/TargetGroupManager.php",
                    "app/Domain/Access/*", "app/Domain/Targets/Target.php", "app/Domain/Targets/TargetCredential.php",
                    "app/Application/Targets/TargetRouteAvailability.php", "app/Application/Targets/TargetConfigurationRevision.php",
-                   "app/Application/Targets/PersonalOAuthCallback.php", "app/Application/Targets/*TargetOAuthCallback*.php",
-                   "app/Application/Targets/TargetConnectorRegistry.php", "app/Application/Targets/TargetTransportBinding.php",
+                   "app/Application/Targets/TargetConnectorRegistry.php",
                    "app/Infrastructure/Mcp/GatewayMcpEndpoint.php",
                    "app/Infrastructure/Mcp/GatewayToolResultHandler.php",
                    "app/Infrastructure/Mcp/GenericMcpToolRegistrar.php", "app/Infrastructure/Mcp/RestMcpToolRegistrar.php",
                    "app/Infrastructure/Mcp/DiscoveryMcpToolRegistrar.php",
                    "app/Infrastructure/Connectors/GenericMcp/*", "app/Infrastructure/Connectors/GenericRest/*",
                    "app/Application/Targets/GenericMcp*.php", "app/Application/Targets/Rest*.php",
-                   "app/Application/Discovery/*", "app/Infrastructure/OAuth/DownstreamOAuth*.php",
+                   "app/Application/Discovery/*",
                    "app/Infrastructure/Http/*", "app/Http/Controllers/Admin/GenericMcpOAuthController.php",
                    "app/Http/Controllers/Admin/RestOAuthController.php",
                    "config/generic_mcp.php", "config/mcp.php", "config/oauth.php", "config/ssh.php",
@@ -871,6 +992,8 @@ class Plan:
                    "app/Providers/AppServiceProvider.php", "routes/*",
                    "composer.json", "composer.lock", "bootstrap/*", "database/*"):
             self.flags.add("installed")
+        if matches(path, *POPULATED_RESTORE_INPUTS):
+            self.flags.add("package")
         if matches(path, "composer.json", "composer.lock", "bootstrap/*", "artisan",
                    "config/cache.php", "config/app.php", "app/Providers/AppServiceProvider.php",
                    "app/Infrastructure/OAuth/OAuthClientMetadataUnavailable.php"):
@@ -1184,10 +1307,35 @@ class Plan:
             self.select("tests/Feature/Mcp/SshJobMcpTest.php",
                         "tests/Feature/Mcp/SshJobLifecycleRecoveryTest.php")
             self.flags.add("ssh_job")
+        elif path == "app/Infrastructure/Connectors/Relay/ConnectionRelayOnboarding.php":
+            # The installed fixture prepares this exact identity, but the
+            # onboarding implementation is not the per-operation data plane.
+            self.app("tests/Feature/Admin/ConnectionRelayAdminTest.php",
+                     "tests/Feature/Admin/AdminUiPresentationTest.php",
+                     "tests/Unit/ConnectionRelayHostServiceTest.php")
+            self.flags.add("relay")
+            self.browser("admin-experience")
+        elif matches(path, *SHARED_RELAY_INPUTS):
+            self.app(*SSH_TESTS, *WP_TESTS, *REST_TESTS, *GENERIC_MCP_TESTS,
+                     *ARVAN_TESTS, "tests/Feature/Targets/DownstreamOAuth*")
+            self.flags.update(("relay", "ssh_job"))
+            # The route resolver also handles verified Reverse SSH with no
+            # Relay; the binding service owns Reverse route epochs directly.
+            if matches(path, "app/Infrastructure/Connectors/Relay/ConnectionRelayRoutes.php",
+                       "app/Application/Targets/TargetTransportBinding.php"):
+                self.flags.add("reverse_e2e")
+                self.browser("managed-reverse")
+            self.browser("admin-experience", "admin-target-ux", "external-authorization",
+                         "admin-personal-oauth", "admin-rest", "admin-discovery")
+        elif matches(path, "app/Infrastructure/Connectors/Relay/ConnectionRelayHostService.php",
+                     "app/Console/Commands/InstallConnectionRelay.php"):
+            self.app("tests/Feature/Admin/ConnectionRelayAdminTest.php",
+                     "tests/Unit/ConnectionRelayHostServiceTest.php")
+            self.flags.add("relay")
         elif matches(path, "app/Application/Targets/Ssh*", "app/Infrastructure/Connectors/SshDirect/*",
                      "app/Application/Mcp/Ssh*", "app/Infrastructure/Mcp/Ssh*",
                      "app/Application/Files/SshWholeFileTransfer.php", "app/Http/Controllers/Mcp/SshWholeFileController.php",
-                     "app/Infrastructure/Connectors/Relay/*", "app/Application/Targets/ConnectionRelayAdministration.php",
+                     "app/Infrastructure/Connectors/Relay/Socks5NumericDialer.php",
                      "config/ssh.php", "bin/managed-reverse-*"):
             self.app(*SSH_TESTS)
             if matches(path, "*SshJob*", "*SshCommand*", "*SshVerifiedTransport*", "*SshConnection*",
@@ -1205,12 +1353,11 @@ class Plan:
         elif path == "config/bridge.php":
             # REST HTTP/OAuth and Generic MCP callback budgets consume the
             # shared bridge config as well as WordPress. Keep each owner.
-            self.app(*WP_TESTS, *REST_TESTS, *GENERIC_MCP_TESTS)
+            self.app(*DOWNSTREAM_OAUTH_TESTS)
             self.browser()
         elif matches(path, "app/Infrastructure/Connectors/WpAiBridge/*", "app/Application/Targets/WpAiBridge*",
                      "app/Application/Targets/Wordpress*", "app/Application/Mcp/Wordpress*",
-                     "app/Infrastructure/Mcp/Wordpress*", "app/Console/Commands/MaintainWordpressTargetCredentials.php",
-                     "app/Http/Controllers/OAuth/TargetOAuthCallbackController.php"):
+                     "app/Infrastructure/Mcp/Wordpress*", "app/Console/Commands/MaintainWordpressTargetCredentials.php"):
             self.app(*WP_TESTS)
             self.browser()
         elif matches(path, "app/Infrastructure/Http/Api/ApiOperationParameters.php",
@@ -1271,15 +1418,12 @@ class Plan:
             self.app("tests/Unit/Support/OperationTimingTest.php", "tests/Feature/Security/OperationDiagnostics*",
                      "tests/Feature/Sites/SafeHttpClientTest.php", "tests/Unit/Infrastructure/Mcp/*",
                      "tests/Feature/Mcp/Wordpress*", "tests/Feature/Targets/WpAiBridge*")
-        elif matches(path, "app/Infrastructure/OAuth/DownstreamOAuth*.php"):
-            # This shared journal/exchange underlies WordPress, generic MCP
-            # personal grants and REST personal/service credentials.
-            self.app(*OAUTH_TESTS, *WP_TESTS, *REST_TESTS, *GENERIC_MCP_TESTS,
-                     "tests/Feature/Targets/DownstreamOAuth*")
+        elif matches(path, *DOWNSTREAM_OAUTH_INPUTS):
+            self.app(*DOWNSTREAM_OAUTH_TESTS)
             self.database.update(("database-concurrency", "database-access"))
-            self.browser()
-        elif matches(path, "app/Infrastructure/OAuth/*", "app/Http/Controllers/OAuth/*", "config/oauth.php",
-                     "app/Console/Commands/CheckOAuthClientCompatibility.php"):
+            self.browser("admin-experience", "external-authorization", "admin-personal-oauth",
+                         "admin-rest", "admin-target-ux", "admin-discovery")
+        elif matches(path, *INBOUND_OAUTH_INPUTS):
             self.app(*OAUTH_TESTS)
             self.database.update(("database-concurrency", "database-access"))
             self.browser()
@@ -1295,12 +1439,19 @@ class Plan:
                      "app/Console/Commands/GatewayEnvironmentCheck.php"):
             self.broad()
             self.flags.update(("package", "runtime_check"))
+            if matches(path, "config/*", ".env.example", "artisan", "public/index.php"):
+                # Unclassified runtime configuration/entrypoints can alter
+                # real installed peers. Known narrow settings are routed above.
+                self.flags.add("installed")
             if matches(path, "composer.json", "composer.lock"):
                 self.flags.update(("composer", "license"))
         elif path == "phpstan.neon":
             self.flags.add("analyse")
         elif matches(path, "app/*", "routes/*"):
+            # An unclassified runtime component may have transitive
+            # consumers across the actual installed connectors as well.
             self.broad()
+            self.flags.add("installed")
         elif matches(path, "resources/*", "public/*.php"):
             self.broad()
             self.flags.add("package")

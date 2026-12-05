@@ -148,7 +148,9 @@ class RoutingTest(unittest.TestCase):
                 self.assertTrue(p["installed"])
                 self.assertFalse(p["ssh_job"])
                 self.assertFalse(p["reverse_e2e"])
-                self.assertFalse(p["package"])
+                self.assertEqual(path.rsplit("/", 1)[-1] in (
+                    "ApiCredentialEcho.php", "OpenApiOperationCatalog.php", "OpenApiDocumentReferences.php"),
+                    p["package"])
                 self.assertNotIn("tests/Feature/Mcp/SshJobMcpTest.php", p["tests"])
                 rest_only = path.rsplit("/", 1)[-1] in (
                     "ApiOperationParameters.php", "ApiParameterSerializer.php", "ApiResponseProjection.php")
@@ -176,7 +178,8 @@ class RoutingTest(unittest.TestCase):
                 self.assertFalse(p["ssh_fixture"])
                 self.assertFalse(p["ssh_job"])
                 self.assertFalse(p["reverse_e2e"])
-                self.assertFalse(p["package"])
+                self.assertEqual(path.rsplit("/", 1)[-1] in (
+                    "RestCatalogSource.php", "RestDocumentBundle.php"), p["package"])
                 self.assertNotIn("tests/Feature/Mcp/WordpressTargetMcpRegressionTest.php", p["tests"])
         for path in (
             "app/Application/Targets/GenericMcpOperations.php",
@@ -220,6 +223,221 @@ class RoutingTest(unittest.TestCase):
                 self.assertTrue(p["installed"])
                 if path != "config/bridge.php":
                     self.assertIn("tests/Feature/Targets/DownstreamOAuthGrantLifecycleTest.php", p["tests"])
+
+    def test_shared_downstream_entrypoints_and_adjacent_primitives(self):
+        requested = self.plan("app/Application/Targets/RestApiOperations.php", contract_changed=False)
+        self.assertTrue(requested["installed"])
+        for path in (
+            "app/Http/Controllers/OAuth/TargetOAuthCallbackController.php",
+            "app/Http/Controllers/OAuth/DownstreamOAuthClientDocumentController.php",
+            "app/Infrastructure/OAuth/OAuthBearerChallenge.php",
+            "app/Infrastructure/OAuth/OAuthScopeSet.php",
+            "app/Infrastructure/OAuth/GatewayBridgeClientIdentity.php",
+            "app/Http/Controllers/OAuth/GatewayBridgeClientMetadataController.php",
+            "app/Http/Controllers/OAuth/GatewayBridgeClientJwksController.php",
+            "app/Application/Targets/TargetOAuthCallbackRouter.php",
+            "app/Application/Targets/TargetOAuthCallbackHandler.php",
+            "app/Application/Targets/IssuerBoundTargetOAuthCallbackHandler.php",
+            "app/Application/Targets/TargetOAuthCallbackResult.php",
+            "app/Application/Targets/PersonalOAuthCallback.php",
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                for test in (
+                    "tests/Feature/GenericRest/RestApiConnectorTest.php",
+                    "tests/Feature/Mcp/GenericMcpUserOAuthTest.php",
+                    "tests/Feature/Targets/WpAiBridgeTargetConnectionTest.php",
+                    "tests/Feature/Targets/DownstreamOAuthDiscoveryTest.php",
+                    "tests/Feature/Targets/DownstreamOAuthGrantLifecycleTest.php",
+                    "tests/Feature/Targets/DownstreamOAuthPersonalLifecycleTest.php",
+                    "tests/Unit/TargetOAuthCallbackRouterTest.php",
+                    "tests/Feature/Security/IntegratedSafeguardsTest.php",
+                ):
+                    self.assertIn(test, p["tests"])
+                self.assertTrue(p["installed"])
+                self.assertFalse(p["upstream"])
+                self.assertFalse(p["ssh_job"])
+                self.assertFalse(p["reverse_e2e"])
+                self.assertFalse(p["relay"])
+                self.assertIn("admin-personal-oauth", p["browser_cases"])
+                self.assertIn("admin-rest", p["browser_cases"])
+                remaining = scope.remove_proven(requested, requested, p)
+                self.assertTrue(remaining["installed"])
+                self.assertIn("tests/Feature/GenericRest/RestApiConnectorTest.php", remaining["tests"])
+        # An inbound scope policy is not the downstream scope set. A
+        # public metadata dependency still owns its own focused live lane.
+        for path in ("app/Infrastructure/OAuth/OAuthScopePolicy.php",
+                     "app/Infrastructure/OAuth/DcrClientSecretAuthenticator.php",
+                     "app/Infrastructure/OAuth/ChatGptClientMetadata.php"):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertNotIn("tests/Feature/GenericRest/RestApiConnectorTest.php", p["tests"])
+                self.assertNotIn("tests/Feature/Targets/DownstreamOAuthGrantLifecycleTest.php", p["tests"])
+                self.assertFalse(p["installed"])
+                self.assertFalse(p["package"])
+
+    def test_shared_relay_owners_retain_cross_provider_receipts_and_native_proof(self):
+        # A previously successful REST installed receipt was incorrectly
+        # credited against a functional ConnectionRelayRoutes delta.
+        requested = self.plan("app/Application/Targets/RestApiOperations.php", contract_changed=False)
+        self.assertTrue(requested["installed"])
+        unrelated = self.plan("app/Infrastructure/Connectors/SshDirect/SftpDirectoryPaginator.php",
+                              contract_changed=False)
+        self.assertFalse(scope.remove_proven(requested, requested, unrelated)["installed"])
+        for path in (
+            "app/Infrastructure/Connectors/Relay/ConnectionRelayRoutes.php",
+            "app/Infrastructure/Connectors/Relay/ConnectionRelay.php",
+            "app/Infrastructure/Connectors/Relay/ConnectionRelayUnavailable.php",
+            "app/Infrastructure/Connectors/Relay/LocalSocks5Route.php",
+            "app/Application/Targets/ConnectionRelayAdministration.php",
+            "app/Application/Targets/TargetTransportBinding.php",
+            "app/Http/Controllers/Admin/ConnectionRelayController.php",
+            "app/Http/Controllers/Admin/TargetConnectionRelayController.php",
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                for test in (
+                    "tests/Feature/GenericRest/RestApiConnectorTest.php",
+                    "tests/Feature/Mcp/GenericMcpUserOAuthTest.php",
+                    "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php",
+                    "tests/Feature/Targets/WpAiBridgeTargetConnectionTest.php",
+                    "tests/Feature/Targets/SshPrivateMcpFixtureTest.php",
+                    "tests/Feature/Targets/ConnectionRelayOpenSshFixtureTest.php",
+                    "tests/Feature/Admin/ConnectionRelayAdminTest.php",
+                ):
+                    self.assertIn(test, p["tests"])
+                self.assertTrue(p["ssh_fixture"])
+                self.assertTrue(p["relay"])
+                self.assertTrue(p["ssh_job"])
+                self.assertTrue(p["installed"])
+                self.assertFalse(p["reverse_host"])
+                self.assertFalse(p["upstream"])
+                self.assertEqual(path.rsplit("/", 1)[-1] in (
+                    "ConnectionRelayRoutes.php", "TargetTransportBinding.php"), p["reverse_e2e"])
+                self.assertIn("admin-experience", p["browser_cases"])
+                remaining = scope.remove_proven(requested, requested, p)
+                self.assertTrue(remaining["installed"])
+                self.assertIn("tests/Feature/GenericRest/RestApiConnectorTest.php", remaining["tests"])
+                jobs = scope.required_job_steps(remaining)
+                self.assertEqual({
+                    "installed-mixed / installed-mixed (0.6.1, 0)",
+                    "installed-mixed / installed-mixed (0.7.2, 0)",
+                }, {name for name in jobs if name.startswith("installed-mixed /")})
+        path = "app/Infrastructure/Connectors/Relay/ConnectionRelayRoutes.php"
+        old = (ROOT / path).read_text()
+        new = old.replace("allowReverse: true", "allowReverse: false")
+        self.assertNotEqual(old, new)
+        with patch.object(scope, "read_at", side_effect=(old, new)), \
+             patch.object(scope, "same_mode", return_value=True):
+            affected = scope.compare_plan(self.files, "base", "head", [("M", path)]).output()
+        self.assertTrue(scope.remove_proven(requested, requested, affected)["installed"])
+        if scope.shutil.which("php"):
+            with patch.object(scope, "read_at", side_effect=(old, old + "\n// Route ownership explanation.\n")), \
+                 patch.object(scope, "same_mode", return_value=True):
+                affected = scope.compare_plan(self.files, "base", "head", [("M", path)]).output()
+            self.assertFalse(scope.remove_proven(requested, requested, affected)["installed"])
+        # Onboarding owns the real installed prepared identity and native
+        # host installation. The host installer itself is not a peer input.
+        p = self.plan("app/Infrastructure/Connectors/Relay/ConnectionRelayOnboarding.php", contract_changed=False)
+        self.assertTrue(p["installed"])
+        self.assertTrue(p["package"])
+        self.assertTrue(p["relay"])
+        self.assertFalse(p["ssh_job"])
+        self.assertFalse(p["reverse_e2e"])
+        for path in ("app/Infrastructure/Connectors/Relay/ConnectionRelayHostService.php",
+                     "app/Console/Commands/InstallConnectionRelay.php",
+                     "app/Infrastructure/Connectors/Relay/Socks5NumericDialer.php"):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertTrue(p["relay"])
+                self.assertFalse(p["installed"])
+                self.assertFalse(p["reverse_e2e"])
+                self.assertFalse(p["package"])
+                self.assertNotIn("tests/Feature/GenericRest/RestApiConnectorTest.php", p["tests"])
+        p = self.plan("resources/views/admin/connection-relays/index.blade.php", contract_changed=False)
+        self.assertTrue(p["browser"])
+        self.assertFalse(p["relay"])
+        self.assertFalse(p["installed"])
+        self.assertFalse(p["package"])
+
+    def test_populated_native_restore_owns_persisted_document_and_grant_inputs(self):
+        # The existing native backup/restore fixture is a package consumer
+        # independently of installed HTTPS and local REST test selection.
+        requested = self.plan("VERSION")
+        self.assertTrue(requested["package"])
+        for path in (
+            "app/Infrastructure/Connectors/GenericRest/RestCatalogSource.php",
+            "app/Infrastructure/Connectors/GenericRest/RestDocumentBundle.php",
+            "app/Infrastructure/Http/Api/OpenApiOperationCatalog.php",
+            "app/Infrastructure/Http/Api/OpenApiDocumentReferences.php",
+            "app/Infrastructure/Http/Api/ApiCredentialEcho.php",
+            "app/Infrastructure/Connectors/GenericRest/GenericRestTargetConfig.php",
+            "app/Infrastructure/Connectors/GenericRest/GenericRestTargetVault.php",
+            "app/Infrastructure/Connectors/GenericRest/RestAuthentication.php",
+            "app/Infrastructure/OAuth/DownstreamOAuthTokens.php",
+            "app/Infrastructure/OAuth/DownstreamOAuthVault.php",
+            "app/Infrastructure/OAuth/DownstreamOAuthLifecycle.php",
+            "app/Infrastructure/OAuth/OAuthScopeSet.php",
+            "config/bridge.php",
+        ):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                self.assertTrue(p["package"])
+                self.assertTrue(scope.remove_proven(requested, requested, p)["package"])
+                self.assertIn("Verify released-baseline browser updates",
+                              scope.required_job_steps(p)["update-package / upgrade-from-released-baselines"])
+        for path in (
+            "app/Application/Targets/RestApiOperations.php",
+            "app/Infrastructure/Mcp/RestMcpToolRegistrar.php",
+            "app/Infrastructure/Http/Api/ApiParameterSerializer.php",
+            "app/Infrastructure/Http/Api/ApiOperationParameters.php",
+            "app/Infrastructure/Http/Api/ApiResponseProjection.php",
+            "app/Application/Discovery/HttpCapabilityProjection.php",
+            "tests/Browser/admin-rest.cjs",
+            "docs/GENERIC-REST-CONNECTOR.md",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(self.plan(path, contract_changed=False)["package"])
+        # Actual shipped functional changes can independently invalidate an
+        # already requested package proof (apply_evidence); the negative
+        # assertions above concern initial selection, not that reuse rule.
+        path = "app/Infrastructure/Connectors/GenericRest/RestDocumentBundle.php"
+        old = (ROOT / path).read_text()
+        new = old.replace("gateway-upload.invalid", "gateway-upload.example.invalid")
+        self.assertNotEqual(old, new)
+        with patch.object(scope, "read_at", side_effect=(old, new)), \
+             patch.object(scope, "same_mode", return_value=True):
+            affected = scope.compare_plan(self.files, "base", "head", [("M", path)]).output()
+        self.assertTrue(affected["package"])
+        self.assertTrue(scope.remove_proven(requested, requested, affected)["package"])
+        if scope.shutil.which("php"):
+            with patch.object(scope, "read_at", side_effect=(old, old + "\n// Restore fixture explanation.\n")), \
+                 patch.object(scope, "same_mode", return_value=True):
+                affected = scope.compare_plan(self.files, "base", "head", [("M", path)]).output()
+            self.assertFalse(affected["package"])
+            self.assertFalse(scope.remove_proven(requested, requested, affected)["package"])
+
+    def test_shared_and_unclassified_runtime_have_concrete_cross_provider_coverage(self):
+        requested = self.plan("app/Application/Targets/RestApiOperations.php", contract_changed=False)
+        for path in ("app/Application/Access/OperationAdmission.php",
+                     "app/Application/Targets/TargetOperationGate.php",
+                     "app/UnclassifiedRuntime.php",
+                     "app/Infrastructure/Connectors/Relay/UnclassifiedRuntime.php",
+                     "app/Infrastructure/OAuth/UnclassifiedRuntime.php",
+                     "app/Http/Controllers/OAuth/UnclassifiedController.php",
+                     "config/database.php", "config/unclassified.php"):
+            with self.subTest(path=path):
+                p = self.plan(path, contract_changed=False)
+                for test in (
+                    "tests/Feature/GenericRest/RestApiConnectorTest.php",
+                    "tests/Feature/Mcp/GenericMcpUserOAuthTest.php",
+                    "tests/Feature/ArvanCloud/ArvanApiConnectorTest.php",
+                    "tests/Feature/Targets/WpAiBridgeTargetConnectionTest.php",
+                    "tests/Feature/Targets/SshPrivateMcpFixtureTest.php",
+                ):
+                    self.assertIn(test, p["tests"])
+                self.assertTrue(p["installed"])
+                self.assertTrue(scope.remove_proven(requested, requested, p)["installed"])
 
     def test_shared_authority_and_provider_config_invalidate_installed_receipts(self):
         for path in (
