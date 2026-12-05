@@ -1,3 +1,20 @@
+# MCP Gateway v3.4.2
+
+**Stable v3.4.2 — Efficient MCP request construction and lossless connector result processing.**
+
+- **MCP result presentation:** compact JSON text mirrors for ordinary Gateway operation envelopes retain complete structured content, exact embedded provider text/raw values, typed JSON, diagnostic evidence and existing SDK validation. Native/explicit result shapes retain SDK handling. No silent truncation, automatic summary, reference store or removal of a provider's independent representations.
+- **Request construction:** defer unrelated execution-service resolution until the selected SDK-validated tool callback. Tool definitions, current settings, actor/client identity, permission checks and final dispatch fences remain intact. No authorization cache or new dependency.
+- **REST and ArvanCloud:** avoid redundant credential-echo decoding, minimize overlapping nonempty match keys only for existence detection, and reuse an exact successful JSON encoding for an unchanged secret-free value. Preserve existing credential inventories, fail-closed checks, numeric precision/fallback, data and diagnostic semantics. REST document inspection benefits without changing origin or authentication policy.
+- **WordPress and Generic MCP:** avoid redundant successful WordPress data conversion while preserving failure diagnostics and loss-aware catalogs; explicitly reuse a fresh invocation-owned Generic MCP result only when its connection has no known secrets. All secret-bearing and default independent-copy paths retain established redaction. Complete provider results, authorization and no-replay semantics remain intact.
+- **Measured efficiency:** matched isolated fixtures showed 59.1% lower median REST Bearer projection time for 5,000 rows, roughly 50% lower extra PHP allocation for 1,000-row WordPress data projection, and elimination of redundant cloning in a dense secret-free Generic MCP result. Earlier isolated SDK/registrar measurements show reduced dense JSON serialization size and registration overhead. These are phase-specific comparisons, not production latency, physical RSS or actual model-token/billing savings. Some small/opaque shapes gain little. See the linked measurement record for workloads and limitations.
+- **Compatibility and qualification:** 37 standard MCP tools and 19 migration identities remain unchanged from v3.4.1; no new migration, UI change, dependency, configuration requirement, permission or usage restriction. Both implementation packages were independently approved; exact affected CI includes real MariaDB, Chromium, SSH/systemd/Reverse and both installed WordPress Adapter profiles. Actual receiving-client behavior on the newly installed release, sustained external capacity and operator-host acceptance remain separate.
+
+### Installation and update
+
+Use only official checksummed deployment or separate browser Update ZIPs. The rolling direct-update window is v3.3.0, v3.4.0 and v3.4.1, subject to exact package qualification. Existing v3.4.0/v3.4.1 installations need no new migration; v3.3.0 still needs its existing pending migrations. Verify a restorable database, code, configuration and secret/key recovery set before updating. Publication does not install or update any running Gateway.
+
+[Efficiency package #386](https://github.com/AChWorks/mcp-gateway/issues/386) · [Implementation #387](https://github.com/AChWorks/mcp-gateway/pull/387) · [Pre-release follow-up #388](https://github.com/AChWorks/mcp-gateway/pull/388) · [Measurements #154](https://github.com/AChWorks/mcp-gateway/issues/154) · [Deployment and recovery](docs/DEPLOYMENT.md) · [Installed and field acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330).
+
 # MCP Gateway v3.4.1
 
 **Stable v3.4.1 - Consistent Admin design and safer Operational settings recovery.**
