@@ -14,6 +14,7 @@ final class ApiResponseProjection
      */
     public function project(SafeHttpResponse $response, array $secrets): array
     {
+        $secrets = ApiCredentialEcho::matchKeys($secrets);
         $headers = [];
         $redactedHeaders = 0;
         foreach ($response->headers as $name => $values) {
@@ -59,7 +60,8 @@ final class ApiResponseProjection
                 // or turn an out-of-range integer into a string. Inspect
                 // numeric tokens before redaction, preserving exact lexemes
                 // as strings only when their native representation is lossy.
-                $numericJson = json_encode($decoded) === $response->body
+                $roundTrips = json_encode($decoded) === $response->body;
+                $numericJson = $roundTrips
                     ? $response->body : $this->preserveNumbers($response->body, $numberStrings);
                 if ($numericJson === null) {
                     // Inspection itself could not complete. Retain exact safe
@@ -78,7 +80,9 @@ final class ApiResponseProjection
                     $body['complete'] = $body['complete'] && $complete;
                     // Recheck the resulting representation when an echo was
                     // observed: a credential may span serialized boundaries.
-                    $serialized = json_encode($data);
+                    // The unchanged secret-free tree was already encoded
+                    // successfully if it round-tripped to the original bytes.
+                    $serialized = $roundTrips && $secrets === [] ? $response->body : json_encode($data);
                     if ($serialized === false && $body['complete']) {
                         $data = $response->body;
                         $format = 'text';

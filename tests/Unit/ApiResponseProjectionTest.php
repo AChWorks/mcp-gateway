@@ -60,6 +60,66 @@ final class ApiResponseProjectionTest extends TestCase
         ], ApiCredentialEcho::apiIdentity('GET', $path, 'safe value'));
     }
 
+    public function test_existence_only_echo_matching_removes_covered_keys_without_changing_detection(): void
+    {
+        $keys = ['Bearer fixture-token', 'fixture-token', '', 'Basic Zml4dHVyZQ==',
+            'Zml4dHVyZQ==', 'fixture-token', 'unrelated', 'other-fixture-token'];
+        $minimal = ApiCredentialEcho::matchKeys($keys);
+        self::assertSame(['fixture-token', 'Zml4dHVyZQ==', 'unrelated'], $minimal);
+        self::assertSame([], ApiCredentialEcho::matchKeys(['', '']));
+        self::assertSame(['a', 'b'], ApiCredentialEcho::matchKeys(['cab', 'a', 'b']));
+        foreach ([
+            'ordinary', 'Bearer fixture-token', 'fixture-token', 'Basic Zml4dHVyZQ==',
+            'Bearer%20fixture%2Dtoken', 'Bearer%2520fixture%252Dtoken',
+            '{"duplicate":"Bearer \u0066ixture-token","duplicate":"ordinary"}',
+            'unrelated', '%2525252525252525252B', str_repeat('[', 64).'null'.str_repeat(']', 64),
+        ] as $text) {
+            self::assertSame(ApiCredentialEcho::project($text, $keys), ApiCredentialEcho::project($text, $minimal));
+        }
+
+        $response = new SafeHttpResponse(200, ['Content-Type' => ['application/json']], '{"literal":"Bearer fixture-token","safe":1,"encoded":"fixture%2Dtoken"}');
+        self::assertSame(
+            json_encode((new ApiResponseProjection)->project($response, $minimal), JSON_THROW_ON_ERROR),
+            json_encode((new ApiResponseProjection)->project($response, $keys), JSON_THROW_ON_ERROR),
+        );
+    }
+
+    public function test_plain_and_scalar_credential_checks_preserve_encoded_and_depth_boundaries(): void
+    {
+        $absent = 'fixture-absent';
+        foreach (['', 'ordinary', " \t\r\nnull", 'false', '1e400', '-0.125', 'not-json',
+            "\x00\xff", " \n{\"value\":42}", '[[true,false],null]', '"ordinary"'] as $plain) {
+            self::assertSame(['value' => $plain, 'complete' => true], ApiCredentialEcho::project($plain, [$absent]));
+            self::assertSame($plain, ApiCredentialEcho::redactCredentialEcho($plain, $absent));
+        }
+        foreach ([
+            ['ordinary literal', 'literal'],
+            ['value%2Bname', 'value name'],
+            ['value%252Bname', 'value+name'],
+            ['{"duplicate":"\u0061lpha","duplicate":"safe"}', 'alpha'],
+            ['{"\u0031":"ordinary"}', '1'],
+            ['{"nested":"[\"a%2Bb\"]"}', 'a b'],
+            ['"\u0061"', 'a'],
+            ['42', '42'],
+        ] as [$text, $key]) {
+            self::assertSame(['value' => '[REDACTED]', 'complete' => false], ApiCredentialEcho::project($text, [$key]));
+            self::assertSame('[REDACTED]', ApiCredentialEcho::redactCredentialEcho($text, $key));
+        }
+
+        // Preserve the existing fail-closed boundary even for valid JSON
+        // scalars with no escapes and nested strings containing scalar JSON.
+        foreach ([
+            [61, '" 42 "', false], [61, '"ordinary"', true],
+            [62, 'null', true], [62, '0', true], [62, 'true', true],
+            [62, '"ordinary"', false], [63, 'null', false],
+            [63, '0', false], [63, 'true', false], [64, 'false', false],
+        ] as [$depth, $value, $complete]) {
+            $text = str_repeat('[', $depth).$value.str_repeat(']', $depth);
+            self::assertSame(['value' => $complete ? $text : '[REDACTED]', 'complete' => $complete],
+                ApiCredentialEcho::project($text, [$absent]));
+        }
+    }
+
     public function test_no_secret_projection_preserves_nested_json_types_and_completeness(): void
     {
         $wire = '{"object":{},"list":[],"nested":[{"number":7,"value":null,"flag":false,"zero":0,"empty":""}],"0":"numeric key"}';

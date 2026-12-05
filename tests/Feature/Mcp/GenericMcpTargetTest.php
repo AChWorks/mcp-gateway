@@ -396,6 +396,40 @@ final class GenericMcpTargetTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_no_auth_modern_owned_result_preserves_both_provider_representations(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register('none');
+        $data = (object) ['object' => (object) [], 'list' => [], '0' => (object) ['value' => 42], 'nested' => [false, null, (object) []]];
+        $providerText = "independent provider text\nwith exact whitespace";
+        $calls = 0;
+        Http::fake(function (Request $request) use ($data, $providerText, &$calls) {
+            self::assertFalse($request->hasHeader('Authorization'));
+            $wire = json_decode($request->body());
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => ['type' => 'object']]]],
+                'tools/call' => (function () use ($data, $providerText, &$calls) {
+                    $calls++;
+
+                    return ['content' => [['type' => 'text', 'text' => $providerText]], 'structuredContent' => $data, 'isError' => false];
+                })(),
+            };
+
+            return Http::response(json_encode(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => [
+                'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+            ]], JSON_THROW_ON_ERROR), 200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.read');
+        self::assertTrue($result['ok'], json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertSame(1, $calls);
+        self::assertSame('completed', $result['outcome']);
+        self::assertSame($providerText, $result['result']->content[0]->text);
+        self::assertSame(json_encode($data, JSON_THROW_ON_ERROR), json_encode($result['result']->structuredContent, JSON_THROW_ON_ERROR));
+        self::assertSame(['complete' => true, 'redacted_values' => 0, 'omitted_members' => 0], $result['projection']);
+    }
+
     public function test_no_auth_is_explicit_and_disconnected_does_not_dispatch(): void
     {
         $owner = $this->owner();

@@ -155,7 +155,9 @@ final readonly class GenericMcpOperations
                     $markCall();
                 }, $tool, $arguments);
                 $failed = ($result['isError'] ?? false) === true;
-                $projected = $connection->projectSecrets((object) $result);
+                // Fresh wire result is owned by this invocation; diagnostics
+                // only read it. No need to clone a tree with no known secrets.
+                $projected = $connection->projectSecrets((object) $result, reuseSecretFreeValue: true);
 
                 return ['ok' => ! $failed, 'outcome' => $failed ? 'unknown' : 'completed',
                     ...($failed ? ['error' => 'downstream_tool_error', 'retry_safe' => false,

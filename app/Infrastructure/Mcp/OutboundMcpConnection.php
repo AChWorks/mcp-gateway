@@ -64,13 +64,18 @@ final readonly class OutboundMcpConnection
      * Loss-aware projection of remote JSON. Redact values but omit affected
      * member names rather than rename them: renaming can collide with another
      * real member. Counts describe loss without exposing sensitive paths.
+     * A caller owning a fresh result can opt into reusing its object graph
+     * when there are no known secrets, instead of cloning an identical tree.
+     * Other callers retain independent projected objects.
      *
      * @return array{value:mixed,redacted_values:int,omitted_members:int}
      */
-    public function projectSecrets(mixed $value): array
+    public function projectSecrets(mixed $value, bool $reuseSecretFreeValue = false): array
     {
         $loss = ['redacted_values' => 0, 'omitted_members' => 0];
-        $projected = self::redactValue($value, $this->secrets(), true, $loss);
+        $secrets = $this->secrets();
+        $projected = $reuseSecretFreeValue && $secrets === []
+            ? $value : self::redactValue($value, $secrets, true, $loss);
 
         return ['value' => $projected, ...$loss];
     }
