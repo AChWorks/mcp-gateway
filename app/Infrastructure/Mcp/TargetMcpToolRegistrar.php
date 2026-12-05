@@ -14,8 +14,6 @@ final readonly class TargetMcpToolRegistrar
 {
     public function __construct(
         private TargetConnectorRegistry $connectors,
-        private TargetMcpToolHandlers $handlers,
-        private OperationDiagnosticsMcpToolHandlers $diagnostics,
         private VerifiedMcpCaller $principal,
     ) {}
 
@@ -29,7 +27,7 @@ final readonly class TargetMcpToolRegistrar
                     ?string $search = null,
                     ?string $connection_state = null,
                     ?string $connector_type = null,
-                ): array => $this->handlers->targetsList(
+                ): array => app(TargetMcpToolHandlers::class)->targetsList(
                     $this->principal->user($request),
                     $cursor,
                     $limit,
@@ -60,7 +58,7 @@ final readonly class TargetMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id): array => $this->handlers->targetContext(
+                handler: fn (string $target_id): array => app(TargetMcpToolHandlers::class)->targetContext(
                     $this->principal->user($request),
                     $target_id,
                 ),
@@ -77,7 +75,7 @@ final readonly class TargetMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (?string $diagnostic_reference = null, ?string $target_id = null, int $page = 1): array => $this->diagnostics->read(
+                handler: fn (?string $diagnostic_reference = null, ?string $target_id = null, int $page = 1): array => app(OperationDiagnosticsMcpToolHandlers::class)->read(
                     $this->principal->user($request), $diagnostic_reference, $target_id, $page,
                     $request->attributes->get('oauth_client_id'),
                     $request->attributes->get('oauth_client_profile_key'),

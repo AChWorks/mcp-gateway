@@ -10,7 +10,7 @@ use Mcp\Server\Builder;
 /** One stable executor for explicitly registered generic REST Targets. */
 final readonly class RestMcpToolRegistrar
 {
-    public function __construct(private RestApiOperations $rest, private VerifiedMcpCaller $principal) {}
+    public function __construct(private VerifiedMcpCaller $principal) {}
 
     public function register(Builder $builder, Request $request): void
     {
@@ -24,7 +24,7 @@ final readonly class RestMcpToolRegistrar
                 array $query_pairs = [], array $headers = [], array $cookies = [], ?array $parameters = null,
                 ?string $body_json = null, ?string $body_text = null, ?string $body_base64 = null,
                 ?string $content_type = null, ?string $accept = null, array $form_fields = [],
-                ?array $form_pairs = null, array $form_files = []): array => $this->rest->execute(
+                ?array $form_pairs = null, array $form_files = []): array => app(RestApiOperations::class)->execute(
                     $this->principal->user($request), $target_id, $method, $path,
                     compact('query', 'query_pairs', 'headers', 'cookies', 'parameters', 'body_json', 'body_text',
                         'body_base64', 'content_type', 'accept', 'form_fields', 'form_pairs', 'form_files')),

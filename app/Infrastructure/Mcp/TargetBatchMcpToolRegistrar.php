@@ -12,7 +12,6 @@ use Mcp\Server\Builder;
 final readonly class TargetBatchMcpToolRegistrar
 {
     public function __construct(
-        private TargetBatchMcpToolHandlers $handlers,
         private VerifiedMcpCaller $caller,
         private OperationalSettings $settings,
     ) {}
@@ -40,7 +39,7 @@ final readonly class TargetBatchMcpToolRegistrar
         $requestId = ['type' => 'string', 'format' => 'uuid'];
         $builder->addTool(
             handler: fn (array $target_ids, string $command, int $timeout_seconds = 10,
-                string $execution_mode = 'concurrent', bool $stop_on_failure = false, int $parallelism = 1): array => $this->handlers->previewSsh(
+                string $execution_mode = 'concurrent', bool $stop_on_failure = false, int $parallelism = 1): array => app(TargetBatchMcpToolHandlers::class)->previewSsh(
                     $request, $this->caller->user($request), $target_ids, $command,
                     $timeout_seconds, $execution_mode, $stop_on_failure, $parallelism,
                 ),
@@ -52,7 +51,7 @@ final readonly class TargetBatchMcpToolRegistrar
         )->addTool(
             handler: fn (string $request_id, array $target_ids, string $command, string $preview_token,
                 int $timeout_seconds = 10, string $execution_mode = 'concurrent',
-                bool $stop_on_failure = false, int $parallelism = 1): array => $this->handlers->runSsh(
+                bool $stop_on_failure = false, int $parallelism = 1): array => app(TargetBatchMcpToolHandlers::class)->runSsh(
                     $request, $this->caller->user($request), $request_id, $target_ids,
                     $command, $preview_token, $timeout_seconds, $execution_mode,
                     $stop_on_failure, $parallelism,
@@ -66,7 +65,7 @@ final readonly class TargetBatchMcpToolRegistrar
                 'additionalProperties' => false],
         )->addTool(
             handler: fn (array $target_ids, string $execution_mode = 'concurrent',
-                bool $stop_on_failure = false, int $parallelism = 1): array => $this->handlers->previewWordpress(
+                bool $stop_on_failure = false, int $parallelism = 1): array => app(TargetBatchMcpToolHandlers::class)->previewWordpress(
                     $request, $this->caller->user($request), $target_ids,
                     $execution_mode, $stop_on_failure, $parallelism,
                 ),
@@ -77,7 +76,7 @@ final readonly class TargetBatchMcpToolRegistrar
                 'required' => ['target_ids'], 'additionalProperties' => false],
         )->addTool(
             handler: fn (string $request_id, array $target_ids, string $preview_token,
-                string $execution_mode = 'concurrent', bool $stop_on_failure = false, int $parallelism = 1): array => $this->handlers->runWordpress(
+                string $execution_mode = 'concurrent', bool $stop_on_failure = false, int $parallelism = 1): array => app(TargetBatchMcpToolHandlers::class)->runWordpress(
                     $request, $this->caller->user($request), $request_id, $target_ids,
                     $preview_token, $execution_mode, $stop_on_failure, $parallelism,
                 ),
@@ -89,7 +88,7 @@ final readonly class TargetBatchMcpToolRegistrar
                 'required' => ['request_id', 'target_ids', 'preview_token'],
                 'additionalProperties' => false],
         )->addTool(
-            handler: fn (string $batch_id, int $offset = 0, int $limit = 50, string $view = 'full'): array => $this->handlers->status($request, $this->caller->user($request), $batch_id, $offset, $limit, $view),
+            handler: fn (string $batch_id, int $offset = 0, int $limit = 50, string $view = 'full'): array => app(TargetBatchMcpToolHandlers::class)->status($request, $this->caller->user($request), $batch_id, $offset, $limit, $view),
             name: 'target-batch-status',
             description: 'Poll an exact retained Batch with view=summary (aggregate state/counts, no item bodies). Use view=items for paged per-Target states and diagnostic references, or full (default) for actual retained results. Presence is not verified readability. Unknown, failed and cancel_requested never imply successful effects. Requires the initiating verified User and Client identity.',
             annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: false),
@@ -100,7 +99,7 @@ final readonly class TargetBatchMcpToolRegistrar
                 'view' => ['type' => 'string', 'enum' => ['summary', 'items', 'full'], 'default' => 'full']],
                 'required' => ['batch_id'], 'additionalProperties' => false],
         )->addTool(
-            handler: fn (?string $cursor = null, int $limit = 20): array => $this->handlers->list($request, $this->caller->user($request), $cursor, $limit),
+            handler: fn (?string $cursor = null, int $limit = 20): array => app(TargetBatchMcpToolHandlers::class)->list($request, $this->caller->user($request), $cursor, $limit),
             name: 'target-batches-list',
             description: 'List retained Batch identities for this exact authenticated User and Client without a remote operation.',
             annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: false),
@@ -109,7 +108,7 @@ final readonly class TargetBatchMcpToolRegistrar
                 'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20]],
                 'required' => [], 'additionalProperties' => false],
         )->addTool(
-            handler: fn (string $batch_id): array => $this->handlers->cancel($request, $this->caller->user($request), $batch_id),
+            handler: fn (string $batch_id): array => app(TargetBatchMcpToolHandlers::class)->cancel($request, $this->caller->user($request), $batch_id),
             name: 'target-batch-cancel',
             description: 'Cancel not-yet-dispatched children. For in-flight remote effects, records cancel_requested only; it does NOT guarantee SSH process termination or permit replay of an uncertain result.',
             annotations: new ToolAnnotations(readOnlyHint: false, destructiveHint: true, openWorldHint: false),

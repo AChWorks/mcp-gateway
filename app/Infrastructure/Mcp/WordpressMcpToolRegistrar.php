@@ -11,7 +11,6 @@ use Mcp\Server\Builder;
 final readonly class WordpressMcpToolRegistrar
 {
     public function __construct(
-        private WordpressTargetMcpToolHandlers $wordpress,
         private VerifiedMcpCaller $principal,
     ) {}
 
@@ -26,7 +25,7 @@ final readonly class WordpressMcpToolRegistrar
                     int $per_page = 10,
                     ?string $namespace = null,
                     ?string $search = null,
-                ): array => $this->wordpress->read(
+                ): array => app(WordpressTargetMcpToolHandlers::class)->read(
                     $this->principal->user($request), $target_id, $ability, $page, $per_page, $namespace, $search,
                 ),
                 name: 'wordpress-abilities-read',
@@ -47,7 +46,7 @@ final readonly class WordpressMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $title, string $content, string $operation_id): array => $this->wordpress->publishCreate(
+                handler: fn (string $target_id, string $title, string $content, string $operation_id): array => app(WordpressTargetMcpToolHandlers::class)->publishCreate(
                     $this->principal->user($request), $target_id, $title, $content, $operation_id,
                     ...$this->principal->clientIdentity($request),
                 ),
@@ -70,7 +69,7 @@ final readonly class WordpressMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $ability, array $input = []): array => $this->wordpress->execute($this->principal->user($request), $target_id, $ability, $input),
+                handler: fn (string $target_id, string $ability, array $input = []): array => app(WordpressTargetMcpToolHandlers::class)->execute($this->principal->user($request), $target_id, $ability, $input),
                 name: 'wordpress-ability-execute',
                 description: 'Execute one WordPress Ability on an authorized Target. First use wordpress-abilities-read to inspect its exact name, input schema and declared effects. Gateway checks current user/Target rights, read-only vs mutating/destructive classification and downstream WordPress permissions. A write may create or alter remote content; reconcile unknown outcomes before retrying.',
                 annotations: new ToolAnnotations(readOnlyHint: false, destructiveHint: true, openWorldHint: true),

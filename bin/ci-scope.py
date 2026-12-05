@@ -822,6 +822,7 @@ class Plan:
                    "app/Application/Access/UserAccessManager.php", "app/Application/Access/TargetGroupManager.php",
                    "app/Application/Targets/TargetConnectorRegistry.php", "app/Application/Targets/TargetTransportBinding.php",
                    "app/Infrastructure/Mcp/GatewayMcpEndpoint.php",
+                   "app/Infrastructure/Mcp/GatewayToolResultHandler.php",
                    "app/Infrastructure/Http/SafeHttpClient.php", "app/Infrastructure/Http/OutboundTargetPolicy.php",
                    "app/Http/Middleware/RequireMcpAccessToken.php",
                    "app/Providers/AppServiceProvider.php", "routes/*",

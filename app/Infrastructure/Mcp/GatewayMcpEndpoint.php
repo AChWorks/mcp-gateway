@@ -4,6 +4,8 @@ namespace App\Infrastructure\Mcp;
 
 use App\Infrastructure\Activity\ActivityRecorder;
 use Illuminate\Http\Request;
+use Mcp\Capability\Registry\Container;
+use Mcp\Capability\Registry\ReferenceHandler;
 use Mcp\Server;
 use Mcp\Server\Session\FileSessionStore;
 use Mcp\Server\Transport\Http\Middleware\CorsMiddleware;
@@ -36,7 +38,10 @@ final readonly class GatewayMcpEndpoint
 
     private function serve(Request $request, McpProtocolObservation $observation): Response
     {
+        $container = new Container;
         $builder = Server::builder()
+            ->setContainer($container)
+            ->setReferenceHandler(new GatewayToolResultHandler(new ReferenceHandler($container)))
             ->setEventDispatcher($observation)
             ->setLogger($observation)
             ->setServerInfo(
@@ -55,6 +60,8 @@ final readonly class GatewayMcpEndpoint
         // Resolve registrars on each invocation rather than in its constructor:
         // otherwise their request-scoped OperationalSettings may be stale on
         // subsequent requests. Keep the direct handle(Request) contract too.
+        // Registrars describe the current catalog; resolve execution services
+        // inside their selected SDK callbacks, not for every MCP request.
         app(TargetMcpToolRegistrar::class)->register($builder, $request);
         app(WordpressMcpToolRegistrar::class)->register($builder, $request);
         app(ArvanMcpToolRegistrar::class)->register($builder, $request);

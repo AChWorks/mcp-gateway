@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\Api\ApiResponseProjection;
 use App\Infrastructure\Http\SafeHttpResponse;
 use Tests\TestCase;
@@ -25,6 +26,50 @@ final class ApiResponseProjectionTest extends TestCase
         self::assertTrue($result['projection']['body_redacted']);
         self::assertStringNotContainsString('fixture-value', json_encode($result));
         self::assertSame(['fixture-request'], $result['headers']['X-Request-ID']);
+    }
+
+    public function test_credential_echo_preserves_raw_and_form_decoding_paths(): void
+    {
+        // A plus can exist initially or emerge several percent-decoding
+        // passes later. Neither decoding interpretation may be discarded.
+        $cases = [
+            ['safe+value', 'safe value'],
+            ['safe%2Bvalue', 'safe value'],
+            ['safe%252Bvalue', 'safe value'],
+            ['safe%252Bvalue', 'safe+value'],
+            ['safe%20value', 'safe value'],
+            ['{"safe":"safe%252Bvalue"}', 'safe value'],
+            ['{"duplicate":"\\u0073afe%2Bvalue","duplicate":"ordinary"}', 'safe value'],
+            ['{"safe":"ordinary","safe%252Bvalue":true}', 'safe value'],
+            ['safe%2525252525252525252Bvalue', 'unrelated-key'],
+        ];
+        foreach ($cases as [$text, $key]) {
+            self::assertSame(['value' => '[REDACTED]', 'complete' => false], ApiCredentialEcho::project($text, [$key]));
+            self::assertSame('[REDACTED]', ApiCredentialEcho::redactCredentialEcho($text, $key));
+        }
+
+        foreach (['ordinary', 'safe%252Bvalue', '{"field":"safe%252Bvalue"}', '{"empty":{},"items":[]}'] as $text) {
+            self::assertSame(['value' => $text, 'complete' => true], ApiCredentialEcho::project($text, ['unrelated-key']));
+        }
+
+        $path = '/keep/safe%252Bvalue/after';
+        self::assertSame([
+            'method' => 'GET',
+            'relative_path' => '/keep/[REDACTED]/after',
+            'path_sha256' => hash('sha256', $path),
+        ], ApiCredentialEcho::apiIdentity('GET', $path, 'safe value'));
+    }
+
+    public function test_no_secret_projection_preserves_nested_json_types_and_completeness(): void
+    {
+        $wire = '{"object":{},"list":[],"nested":[{"number":7,"value":null,"flag":false,"zero":0,"empty":""}],"0":"numeric key"}';
+        $result = (new ApiResponseProjection)->project(
+            new SafeHttpResponse(200, ['Content-Type' => ['application/json']], $wire), []
+        );
+
+        self::assertSame('json', $result['data_format']);
+        self::assertSame($wire, json_encode($result['data'], JSON_THROW_ON_ERROR));
+        self::assertSame(['complete' => true, 'body_redacted' => false, 'omitted_header_values' => 0], $result['projection']);
     }
 
     public function test_unlocalizable_echo_across_json_boundaries_is_withheld(): void

@@ -14,7 +14,6 @@ use Mcp\Server\Builder;
 final readonly class SshOperatorMcpToolRegistrar
 {
     public function __construct(
-        private SshOperatorMcpToolHandlers $tools,
         private OperationalSettings $settings,
         private VerifiedMcpCaller $principal,
     ) {}
@@ -34,7 +33,7 @@ final readonly class SshOperatorMcpToolRegistrar
             ->addTool(
                 handler: fn (
                     string $target_id, array $sections = [], ?string $service = null, int $timeout_seconds = 10,
-                ): array => $this->tools->system(
+                ): array => app(SshOperatorMcpToolHandlers::class)->system(
                     $this->principal->user($request), $target_id, $sections, $service, $timeout_seconds,
                 ),
                 name: 'ssh-system-inspect',
@@ -59,7 +58,7 @@ final readonly class SshOperatorMcpToolRegistrar
                     string $target_id, string $probe, string $host, ?int $port = null,
                     string $scheme = 'https', string $path = '/', ?string $dns_name = null,
                     int $timeout_seconds = 10,
-                ): array => $this->tools->network(
+                ): array => app(SshOperatorMcpToolHandlers::class)->network(
                     $this->principal->user($request), $target_id, $probe, $host, $port,
                     $scheme, $path, $dns_name, $timeout_seconds,
                 ),
@@ -88,7 +87,7 @@ final readonly class SshOperatorMcpToolRegistrar
                     ?string $since = null, ?string $until = null, ?string $level = null,
                     ?string $cursor = null, int $lines = 50, int $offset = 0, ?int $length = null,
                     ?int $expected_size = null, ?int $expected_mtime = null, int $timeout_seconds = 10,
-                ): array => $this->tools->logs(
+                ): array => app(SshOperatorMcpToolHandlers::class)->logs(
                     $this->principal->user($request), $target_id, $source, $service, $path,
                     $since, $until, $level, $cursor, $lines, $offset, $length,
                     $expected_size, $expected_mtime, $timeout_seconds,
@@ -122,7 +121,7 @@ final readonly class SshOperatorMcpToolRegistrar
                 handler: fn (
                     string $target_id, string $path, string $find, string $replace,
                     bool $apply = false, ?string $expected_sha256 = null,
-                ): array => $this->tools->patch(
+                ): array => app(SshOperatorMcpToolHandlers::class)->patch(
                     $this->principal->user($request), $target_id, $path,
                     $find, $replace, $apply, $expected_sha256,
                 ),
@@ -149,7 +148,7 @@ final readonly class SshOperatorMcpToolRegistrar
                     ?string $path = null, ?string $service = null, ?string $host = null,
                     ?int $port = null, string $scheme = 'https', int $timeout_seconds = 10,
                     ?string $before = null,
-                ): array => $this->tools->verify(
+                ): array => app(SshOperatorMcpToolHandlers::class)->verify(
                     $this->principal->user($request), $target_id, $check, $expected,
                     $path, $service, $host, $port, $scheme, $timeout_seconds, $before,
                 ),

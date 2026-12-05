@@ -15,9 +15,6 @@ use Mcp\Server\Builder;
 final readonly class SshMcpToolRegistrar
 {
     public function __construct(
-        private SshCommandMcpToolHandlers $sshCommands,
-        private SshFileMcpToolHandlers $sshFiles,
-        private SshJobMcpToolHandlers $sshJobs,
         private SshOperatorMcpToolRegistrar $operator,
         private OperationalSettings $settings,
         private VerifiedMcpCaller $principal,
@@ -32,7 +29,7 @@ final readonly class SshMcpToolRegistrar
 
         $builder
             ->addTool(
-                handler: fn (string $target_id, string $command, int $timeout_seconds = 10): array => $this->sshCommands->run(
+                handler: fn (string $target_id, string $command, int $timeout_seconds = 10): array => app(SshCommandMcpToolHandlers::class)->run(
                     $this->principal->user($request), $target_id, $command, $timeout_seconds,
                 ),
                 name: 'ssh-command-run',
@@ -52,7 +49,7 @@ final readonly class SshMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $script, string $interpreter, int $timeout_seconds = 10): array => $this->sshCommands->runScript(
+                handler: fn (string $target_id, string $script, string $interpreter, int $timeout_seconds = 10): array => app(SshCommandMcpToolHandlers::class)->runScript(
                     $this->principal->user($request), $target_id, $script, $interpreter, $timeout_seconds,
                 ),
                 name: 'ssh-script-run',
@@ -74,7 +71,7 @@ final readonly class SshMcpToolRegistrar
                 handler: fn (
                     string $target_id, string $request_id, string $script,
                     int $max_runtime_seconds = 60,
-                ): array => $this->sshJobs->start(
+                ): array => app(SshJobMcpToolHandlers::class)->start(
                     $this->principal->user($request), $target_id, $this->principal->clientHash($request),
                     $request_id, $script, $max_runtime_seconds,
                 ),
@@ -96,7 +93,7 @@ final readonly class SshMcpToolRegistrar
             ->addTool(
                 handler: fn (
                     string $target_id, ?string $status = null, ?string $cursor = null, int $limit = 20,
-                ): array => $this->sshJobs->list(
+                ): array => app(SshJobMcpToolHandlers::class)->list(
                     $this->principal->user($request), $target_id, $this->principal->clientHash($request),
                     $status, $cursor, $limit,
                 ),
@@ -119,7 +116,7 @@ final readonly class SshMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $job_id): array => $this->sshJobs->status(
+                handler: fn (string $target_id, string $job_id): array => app(SshJobMcpToolHandlers::class)->status(
                     $this->principal->user($request), $target_id, $this->principal->clientHash($request), $job_id,
                 ),
                 name: 'ssh-job-status',
@@ -139,7 +136,7 @@ final readonly class SshMcpToolRegistrar
                 handler: fn (
                     string $target_id, string $job_id, string $stream = 'stdout',
                     int $offset = 0, int $length = 16384,
-                ): array => $this->sshJobs->output(
+                ): array => app(SshJobMcpToolHandlers::class)->output(
                     $this->principal->user($request), $target_id, $this->principal->clientHash($request),
                     $job_id, $stream, $offset, $length,
                 ),
@@ -160,7 +157,7 @@ final readonly class SshMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $job_id): array => $this->sshJobs->cancel(
+                handler: fn (string $target_id, string $job_id): array => app(SshJobMcpToolHandlers::class)->cancel(
                     $this->principal->user($request), $target_id, $this->principal->clientHash($request), $job_id,
                 ),
                 name: 'ssh-job-cancel',
@@ -177,7 +174,7 @@ final readonly class SshMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $path): array => $this->sshFiles->stat(
+                handler: fn (string $target_id, string $path): array => app(SshFileMcpToolHandlers::class)->stat(
                     $this->principal->user($request), $target_id, $path,
                 ),
                 name: 'ssh-file-stat',
@@ -194,7 +191,7 @@ final readonly class SshMcpToolRegistrar
                 ],
             )
             ->addTool(
-                handler: fn (string $target_id, string $path, int $limit = 100, ?string $cursor = null): array => $this->sshFiles->list(
+                handler: fn (string $target_id, string $path, int $limit = 100, ?string $cursor = null): array => app(SshFileMcpToolHandlers::class)->list(
                     $this->principal->user($request), $target_id, $path, $limit, $cursor,
                 ),
                 name: 'ssh-file-list',
@@ -216,7 +213,7 @@ final readonly class SshMcpToolRegistrar
                 handler: fn (
                     string $target_id, string $path, int $offset = 0, int $length = 16384,
                     ?int $expected_size = null, ?int $expected_mtime = null,
-                ): array => $this->sshFiles->read(
+                ): array => app(SshFileMcpToolHandlers::class)->read(
                     $this->principal->user($request), $target_id, $path, $offset, $length, $expected_size, $expected_mtime,
                 ),
                 name: 'ssh-file-read',
@@ -240,7 +237,7 @@ final readonly class SshMcpToolRegistrar
                 handler: fn (
                     string $target_id, string $path, string $content_base64, bool $overwrite = false,
                     ?int $expected_size = null, ?int $expected_mtime = null,
-                ): array => $this->sshFiles->write(
+                ): array => app(SshFileMcpToolHandlers::class)->write(
                     $this->principal->user($request), $target_id, $path, $content_base64, $overwrite,
                     $expected_size, $expected_mtime,
                 ),

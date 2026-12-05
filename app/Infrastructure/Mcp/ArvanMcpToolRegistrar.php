@@ -11,7 +11,6 @@ use Mcp\Server\Builder;
 final readonly class ArvanMcpToolRegistrar
 {
     public function __construct(
-        private ArvanApiOperations $arvan,
         private VerifiedMcpCaller $principal,
     ) {}
 
@@ -20,7 +19,7 @@ final readonly class ArvanMcpToolRegistrar
         $builder->addTool(
             handler: fn (
                 string $target_id, int $offset = 0, int $limit = 20, ?string $search = null,
-            ): array => $this->arvan->catalog($this->principal->user($request), $target_id, $offset, $limit, $search),
+            ): array => app(ArvanApiOperations::class)->catalog($this->principal->user($request), $target_id, $offset, $limit, $search),
             name: 'arvan-api-catalog',
             description: 'Discover documented ArvanCloud API methods and parameter schemas for an explicitly authorized Target. Public OpenAPI is untrusted reference data, not a grant. If a compatible API adds endpoints, no new Gateway Tool is required.',
             annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: true),
@@ -40,7 +39,7 @@ final readonly class ArvanMcpToolRegistrar
                 string $target_id, string $method, string $path, array $query = [], ?string $body_json = null,
                 ?string $body_text = null, ?string $content_type = null,
                 array $form_fields = [], array $form_files = [], ?string $accept = null,
-            ): array => $this->arvan->execute(
+            ): array => app(ArvanApiOperations::class)->execute(
                 $this->principal->user($request), $target_id, $method, $path, $query, $body_json,
                 $body_text, $content_type, $form_fields, $form_files, $accept,
             ),

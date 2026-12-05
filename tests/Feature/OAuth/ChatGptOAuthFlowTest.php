@@ -7,7 +7,20 @@ use App\Application\Access\VerifiedExecutionContext;
 use App\Application\Batch\BatchProviderResolver;
 use App\Application\Batch\TargetBatchOperationProvider;
 use App\Application\Batch\TargetBatchWorker;
+use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
+use App\Application\Mcp\SshCommandMcpToolHandlers;
+use App\Application\Mcp\SshFileMcpToolHandlers;
+use App\Application\Mcp\SshJobMcpToolHandlers;
+use App\Application\Mcp\SshOperatorMcpToolHandlers;
+use App\Application\Mcp\TargetBatchMcpToolHandlers;
+use App\Application\Mcp\TargetFileInputMcpToolHandlers;
+use App\Application\Mcp\TargetMcpToolHandlers;
+use App\Application\Mcp\WordpressFileInputMcpToolHandlers;
+use App\Application\Mcp\WordpressTargetMcpToolHandlers;
+use App\Application\Targets\ArvanApiOperations;
+use App\Application\Targets\GenericMcpOperations;
+use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Access\GatewayPermission;
@@ -162,15 +175,17 @@ final class ChatGptOAuthFlowTest extends TestCase
         $response->assertJsonPath('result.structuredContent.ok', true);
         $body = json_decode($response->streamedContent());
         self::assertSame('{"a":{},"b":[]}', json_encode($body->result->structuredContent->result->structuredContent));
+        $this->assertCompactResultMirror($response);
         self::assertSame(1, $calls);
         $invoke = fn () => $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk();
-        $observe = static function (TestResponse $response, string $expectedError, string $expectedOutcome): array {
+        $observe = function (TestResponse $response, string $expectedError, string $expectedOutcome): array {
             $event = DB::table('activity_events')->where('operation', 'mcp-tool-call')
                 ->where('correlation_id', $response->headers->get(CorrelationId::HEADER))->sole();
             self::assertSame($expectedError, $event->error_code);
             self::assertSame($expectedOutcome, $event->outcome);
             self::assertStringNotContainsString('fixture-downstream-only', (string) $event->diagnostic_context);
             self::assertStringNotContainsString('fixture-downstream-only', $response->streamedContent());
+            $this->assertCompactResultMirror($response);
 
             return json_decode((string) $event->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
         };
@@ -223,6 +238,75 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame(3, $calls);
         $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertUnauthorized();
         self::assertSame(3, $calls);
+    }
+
+    private function assertCompactResultMirror(TestResponse $response): void
+    {
+        // Inspect actual decoded HTTP wire objects, not associative arrays
+        // which erase distinctions between an empty object and a list.
+        $result = json_decode($response->streamedContent(), false, 512, JSON_THROW_ON_ERROR)->result;
+        self::assertCount(1, $result->content);
+        self::assertSame('text', $result->content[0]->type);
+        self::assertSame(json_encode($result->structuredContent, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), $result->content[0]->text);
+    }
+
+    public function test_mcp_catalog_and_invalid_calls_do_not_construct_unused_execution_services(): void
+    {
+        $user = $this->operator();
+        $user->forceFill(['target_scope_mode' => TargetScopeMode::Selected->value])->save();
+        [, $bearer] = $this->issueRefreshableToken($user);
+        $resolved = [];
+        foreach ([
+            TargetMcpToolHandlers::class,
+            OperationDiagnosticsMcpToolHandlers::class,
+            WordpressTargetMcpToolHandlers::class,
+            ArvanApiOperations::class,
+            RestApiOperations::class,
+            GenericMcpOperations::class,
+            WordpressFileInputMcpToolHandlers::class,
+            TargetFileInputMcpToolHandlers::class,
+            SshCommandMcpToolHandlers::class,
+            SshFileMcpToolHandlers::class,
+            SshJobMcpToolHandlers::class,
+            SshOperatorMcpToolHandlers::class,
+            TargetBatchMcpToolHandlers::class,
+            CapabilityDiscovery::class,
+        ] as $service) {
+            $this->app->beforeResolving($service, static function () use (&$resolved, $service): void {
+                $resolved[] = $service;
+            });
+        }
+        $headers = [
+            'Authorization' => 'Bearer '.$bearer,
+            'Host' => (string) parse_url((string) config('oauth.resource'), PHP_URL_HOST),
+            'MCP-Protocol-Version' => '2026-07-28',
+        ];
+        $meta = [
+            'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities' => (object) [],
+            'io.modelcontextprotocol/clientInfo' => ['name' => 'lazy-registrar-test', 'version' => '1.0'],
+        ];
+        $modern = fn (string $method, array $params = []): TestResponse => $this->withHeaders([
+            ...$headers, 'Mcp-Method' => $method,
+            ...($method === 'tools/call' ? ['Mcp-Name' => $params['name']] : []),
+        ])->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 1, 'method' => $method,
+            'params' => [...$params, '_meta' => $meta],
+        ]);
+
+        $catalog = $modern('tools/list')->assertOk()->json('result.tools');
+        self::assertContains('ssh-command-run', array_column($catalog, 'name'));
+        self::assertContains('mcp-tool-call', array_column($catalog, 'name'));
+        self::assertSame([], $resolved, 'Catalog registration must not construct operation executors.');
+
+        $modern('tools/call', ['name' => 'target-context', 'arguments' => ['target_id' => []]])
+            ->assertStatus(400)->assertJsonPath('error.code', -32602);
+        self::assertSame([], $resolved, 'Schema validation precedes execution-service resolution.');
+
+        $selected = $modern('tools/call', ['name' => 'targets-list', 'arguments' => (object) []])
+            ->assertOk()->assertJsonPath('result.structuredContent.ok', true);
+        $this->assertCompactResultMirror($selected);
+        self::assertSame([TargetMcpToolHandlers::class], $resolved);
     }
 
     public function test_mcp_boundary_distinguishes_inventory_protocol_errors_and_rejected_consent_without_logging_inputs(): void
@@ -287,6 +371,7 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame('diagnostic_unavailable', $deniedLookup['error']['code']);
 
         $normal = $modern('tools/call', ['name' => 'targets-list', 'arguments' => (object) []])->assertOk();
+        $this->assertCompactResultMirror($normal);
         self::assertSame(0, DB::table('activity_events')->where('correlation_id', $normal->headers->get(CorrelationId::HEADER))
             ->where('operation', 'mcp-protocol')->count());
 
@@ -303,6 +388,12 @@ final class ChatGptOAuthFlowTest extends TestCase
             'jsonrpc' => '2.0', 'id' => 2, 'method' => 'tools/list',
         ])->assertOk();
         self::assertSame($inventory['mcp_boundary']['inventory_sha256'], $observe($legacyList)['mcp_boundary']['inventory_sha256']);
+        $legacyResult = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
+            'jsonrpc' => '2.0', 'id' => 12, 'method' => 'tools/call',
+            'params' => ['name' => 'targets-list', 'arguments' => (object) []],
+        ])->assertOk();
+        $this->assertCompactResultMirror($legacyResult);
+
         $secret = 'SECRET_BOUNDARY_SENTINEL';
         $schemaError = $this->withHeaders($legacyHeaders)->postJson('/mcp', [
             'jsonrpc' => '2.0', 'id' => 3, 'method' => 'tools/call',

@@ -11,6 +11,7 @@ $root = (string) getenv('MIXED_ROOT');
 require $root.'/gateway/vendor/autoload.php';
 require __DIR__.'/wp-parity.php';
 require __DIR__.'/ssh-capacity.php';
+require __DIR__.'/result-presentation.php';
 $state = json_decode((string) file_get_contents($root.'/secrets/state.json'), true, 512, JSON_THROW_ON_ERROR);
 $longSeconds = (int) (getenv('MIXED_SSH_LONG_SECONDS') ?: 0);
 $longTimeout = (int) (getenv('MIXED_SSH_LONG_TIMEOUT') ?: 0);
@@ -64,6 +65,10 @@ $call = static function (Client $c, string $name, array $args, string $label, ?f
     $timings[$label] = round((hrtime(true) - $start) / 1000000, 2);
     $wire[$label] = array_slice($httpExchanges, $before);
     $toolErrors[$label] = $result->isError;
+    // The standalone direct WordPress parity calls intentionally bypass Gateway.
+    if ($name !== 'mcp-adapter-execute-ability') {
+        assertGatewayResultPresentation($result);
+    }
 
     return $result->structuredContent ?? [];
 };

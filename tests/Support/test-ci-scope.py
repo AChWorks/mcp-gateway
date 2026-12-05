@@ -425,6 +425,7 @@ class RoutingTest(unittest.TestCase):
             self.assertFalse(scope.php_nonfunctional_change(original, original.replace("Explain", "Describe")))
 
     def test_installed_matrix_has_real_contract_owners(self):
+        self.assertTrue(self.plan("app/Infrastructure/Mcp/GatewayToolResultHandler.php", contract_changed=False)["installed"])
         p = self.plan("app/Infrastructure/Mcp/OutboundMcpTransport.php", contract_changed=False)
         self.assertTrue(p["installed"])
         self.assertFalse(p["reverse_e2e"])
