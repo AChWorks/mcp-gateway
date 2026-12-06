@@ -333,8 +333,8 @@ final readonly class SshFileRuntime
         }
 
         return $this->operate($user, $target, GatewayPermission::SshFileWrite,
-            function (SFTP $sftp, string $ip, SshTargetConfig $config, Closure $assertWriteAuthority, string $routeMode) use (
-                $path, $data, $overwrite, $expectedSize, $expectedMtime, $preserveOriginalOwner,
+            function (SFTP $sftp, string $ip, SshTargetConfig $config, Closure $assertWriteAuthority, string $routeMode, int $deadlineNs) use (
+                $target, $path, $data, $overwrite, $expectedSize, $expectedMtime, $preserveOriginalOwner,
             ): array {
                 $sftp->disableStatCache();
                 $existingMode = null;
@@ -376,6 +376,7 @@ final readonly class SshFileRuntime
                 $temporary = $stagingDir.'/payload';
 
                 $publicationAttempted = false;
+                $publicationLease = null;
 
                 // Creating this initially empty directory is permitted before
                 // it becomes 0700. NEVER put confidential bytes inside until
@@ -446,6 +447,16 @@ final readonly class SshFileRuntime
                         throw new SshTargetConnectionException('write_unverified');
                     }
 
+                    // No other replacement needs to wait for authentication,
+                    // private staging or payload readback. Resolve the actual
+                    // destination metadata under the publication fence, not
+                    // from a snapshot taken while another writer could publish.
+                    if ($overwrite) {
+                        $publicationLease = $this->admission->acquireReplacement((string) $target->getKey(), $deadlineNs);
+                        $publicationMode = $this->replacementMode($sftp, $path, $expectedSize, $expectedMtime,
+                            $preserveOriginalOwner ? $existing : null);
+                    }
+
                     // Once content is checked, restore the server's default
                     // published permissions inside the still-private directory.
                     try {
@@ -487,14 +498,11 @@ final readonly class SshFileRuntime
                     } else {
                         // Explicit atomic replacement. Optional size+mtime
                         // checks are best-effort, never a remote CAS lock.
-                        $latest = $sftp->lstat($path);
-                        if (($latest['type'] ?? null) !== FileType::REGULAR) {
-                            throw new SshTargetConnectionException('unsupported_file_type');
-                        }
-                        $this->requireVersion($latest, $expectedSize, $expectedMtime);
-                        if ($preserveOriginalOwner && ! $this->samePublishedIdentity($existing, $latest, $sftp->getNegotiatedVersion())) {
+                        if ($this->replacementMode($sftp, $path, $expectedSize, $expectedMtime,
+                            $preserveOriginalOwner ? $existing : null) !== $publicationMode) {
                             throw new SshTargetConnectionException('source_changed');
                         }
+                        $this->admission->confirmReplacement($publicationLease);
                         $assertWriteAuthority();
                         $publicationAttempted = true;
                         $sftp->posix_rename($temporary, $path);
@@ -580,6 +588,8 @@ final readonly class SshFileRuntime
                             'temporary_cleanup_confirmed' => $cleanupConfirmed,
                         ],
                     ];
+                } finally {
+                    $this->admission->releaseReplacement($publicationLease);
                 }
 
                 return [
@@ -594,10 +604,10 @@ final readonly class SshFileRuntime
                     'publish_method' => $overwrite ? 'posix_replace' : 'exclusive_hardlink',
                     'overwrote' => $overwrite,
                 ];
-            }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, admitRemoteEffect: $admitRemoteEffect, replacement: $overwrite);
+            }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, admitRemoteEffect: $admitRemoteEffect);
     }
 
-    /** @param Closure(SFTP,string,SshTargetConfig,Closure():void,string):array<string,mixed> $operation
+    /** @param Closure(SFTP,string,SshTargetConfig,Closure():void,string,int):array<string,mixed> $operation
      * @param  list<GatewayPermission>  $additionalPermissions
      * @return array<string,mixed>
      */
@@ -605,11 +615,10 @@ final readonly class SshFileRuntime
         User $user, Target $target, GatewayPermission $permission,
         Closure $operation, ?int $deadlineNs = null, ?string $expectedTargetBinding = null,
         ?string $expectedCredentialDispatch = null, ?string $expectedExecution = null,
-        ?Closure $admitRemoteEffect = null, array $additionalPermissions = [], bool $replacement = false,
+        ?Closure $admitRemoteEffect = null, array $additionalPermissions = [],
     ): array {
         // This is an end-to-end budget, including admission and credential
         // lookups, not a fresh timeout for each SFTP packet or path operation.
-        // Replacement coordination scales with the actual deadline for long streams.
         $deadlineNs ??= hrtime(true) + 55_000_000_000;
         $this->ensureFileDeadline($deadlineNs);
         if ($target->connector_type !== 'ssh_direct') {
@@ -695,13 +704,40 @@ final readonly class SshFileRuntime
                     }
 
                     return $sftp->withTransferDeadline(
-                        $deadlineNs, fn (): array => $operation($sftp, $ip, $config, $guard, $fresh->transportKind()),
+                        $deadlineNs, fn (): array => $operation($sftp, $ip, $config, $guard, $fresh->transportKind(), $deadlineNs),
                     );
                 },
                 $deadlineNs,
                 $route, $relay, $guard,
             );
-        }, $deadlineNs, $replacement);
+        }, $deadlineNs);
+    }
+
+    /**
+     * Fresh metadata under the replacement fence. A content-only patch must
+     * preserve its original owner/group AND complete mode, not restore stale
+     * bits after a competing writer changed them. Ordinary replacements use
+     * the current destination's established 0777 permission contract.
+     * Neither this observation nor POSIX rename is remote CAS.
+     *
+     * @param  array<string,mixed>|null  $originalPatch
+     */
+    private function replacementMode(SFTP $sftp, string $path, ?int $expectedSize, ?int $expectedMtime, ?array $originalPatch = null): int
+    {
+        $latest = $sftp->lstat($path);
+        if (($latest['type'] ?? null) !== FileType::REGULAR) {
+            throw new SshTargetConnectionException('unsupported_file_type');
+        }
+        $this->requireVersion($latest, $expectedSize, $expectedMtime);
+        if (! is_int($latest['mode'] ?? null)) {
+            throw new SshTargetConnectionException('file_unavailable');
+        }
+        if ($originalPatch !== null && (! $this->samePublishedIdentity($originalPatch, $latest, $sftp->getNegotiatedVersion())
+            || ! self::publicationModeMatches($latest, $originalPatch['mode'] & 07777, true))) {
+            throw new SshTargetConnectionException('source_changed');
+        }
+
+        return $latest['mode'] & ($originalPatch === null ? 0777 : 07777);
     }
 
     /**

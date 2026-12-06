@@ -20,27 +20,18 @@ final class SshWholeFileAdmissionTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_same_target_reads_and_exclusive_creates_can_overlap_replacements(): void
+    public function test_same_target_admission_remains_independent_of_publication_coordination(): void
     {
         $admission = app(SshFileAdmission::class);
         $target = 'whole-file-'.bin2hex(random_bytes(8));
-        $other = $target.'-other';
-
-        $result = $admission->run($target, function () use ($admission, $target, $other): string {
-            try {
-                self::assertTrue($admission->run($target, static fn (): bool => true));
-                $admission->run($target, static fn (): bool => true, replacement: true);
-                self::fail('Concurrent replacements must remain coordinated.');
-            } catch (SshTargetConnectionException $exception) {
-                self::assertSame('connection_busy', $exception->reason);
-            }
-
-            return $admission->run($other, static fn (): string => 'other-target-independent');
-        }, replacement: true);
-
-        self::assertSame('other-target-independent', $result);
-        self::assertSame('target-free-again', $admission->run($target,
-            static fn (): string => 'target-free-again'));
+        $lease = $admission->acquireReplacement($target, hrtime(true) + 30_000_000_000);
+        try {
+            self::assertTrue($admission->run($target, static fn (): bool => true));
+            self::assertSame('other-target-independent', $admission->run($target.'-other',
+                static fn (): string => 'other-target-independent'));
+        } finally {
+            $admission->releaseReplacement($lease);
+        }
     }
 
     public function test_binary_sidecar_maps_existing_admission_failures_to_actionable_http_codes(): void

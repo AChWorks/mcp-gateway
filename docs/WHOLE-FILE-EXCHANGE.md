@@ -244,7 +244,7 @@ confirmed `OperationalSettings` service, not a duplicate config/ACL system:
 | Complete SSH object, both directions | `SSH_FILE_TRANSFER_MAX_BYTES=8388608` (8 MiB) | `ssh_transfer_max_kib` (256–4294967295 KiB; unsigned database/audit representation) | Exact pinned-SDK SFTP offset representation (2^53−1 bytes); actual disk/host/transport capacity remains independent |
 | SFTP+PHP synchronous operation | `SSH_FILE_TRANSFER_MAX_SECONDS=30` | `ssh_transfer_max_seconds` (5–3600 seconds) | 3600 seconds maximum in the SFTP stream primitive; 30-second default unchanged |
 | Transient in-memory spool | <=64 KiB before disk spill, 64 KiB SFTP write block | No new independent setting | Private `php://temp`, unlinked on close |
-| Per-Target SFTP admission | 30 file operations / 60 sec | Owner `ssh_file_operations_per_minute`, positive uint32 audit value | Atomic shared counter reservation; only replacements use a finite per-Target write-coordination lease (90 sec ordinarily; deadline + margin for long streams) |
+| Per-Target SFTP admission | 30 file operations / 60 sec | Owner `ssh_file_operations_per_minute`, positive uint32 audit value | Atomic shared counter reservation; replacement staging and verification overlap; a finite per-Target lease coordinates publication (remaining deadline + existing margin) |
 | OAuth/MCP framing | Existing separately validated limits | Separate WP settings | Separately Owner-configured 16–512 KiB MCP inline SFTP windows; separate configurable buffered HTTP budget, unchanged default |
 
 The configured maximum is **not** allocated on ordinary requests. One
@@ -258,7 +258,7 @@ host-level stalled socket reads/writes can be interrupted by PHP. Multi-GiB end-
 Other Target types and future transfer modes can have different measured
 profiles; these SSH bounds are **not a universal Gateway file-size limit**.
 
-An Owner-selected long replacement extends its finite write-coordination lease so another replacement cannot enter while it remains active. Reads and exclusive create-only transfers use independent sessions and the same atomic rate budget. ChatGPT signed-source HTTPS fetches remain capped to 120 seconds (or the smaller selected transfer deadline), while their shared temporary-capacity reservation spans the entire SSH transfer deadline. WordPress mode retains its existing independent 120-second maximum. Host/PHP/proxy/client deadlines still need separate qualification.
+Replacement transfers use independent sessions and unique private staging, just as reads and exclusive create-only transfers do. The shared rate budget is unchanged. Only replacement publication is coordinated per Target: wait within the original deadline, refresh destination metadata and expected-version checks, verify private staging, publish and confirm the result before releasing the lease. A failed or timed-out wait after staging is not a pre-dispatch rejection or safe-retry signal. See [the SSH connector contract](DIRECT-SSH-CONNECTOR.md) for the alias and external-writer limitations. ChatGPT signed-source HTTPS fetches remain capped to 120 seconds (or the smaller selected transfer deadline), while their shared temporary-capacity reservation spans the entire SSH transfer deadline. WordPress mode retains its existing independent 120-second maximum. Host/PHP/proxy/client deadlines still need separate qualification.
 
 The established synchronous process uses an aggregate monotonic deadline.
 A client that does not receive all `Content-Length` bytes within its own
