@@ -27,6 +27,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 final class RestApiConnectorTest extends TestCase
@@ -714,7 +716,12 @@ final class RestApiConnectorTest extends TestCase
         self::assertSame(6, $domainRequests);
     }
 
+    // The MariaDB group includes independent migration/race fixtures that
+    // rebuild and commit outside RefreshDatabase. Do not seed the parent
+    // process's migrated-schema cache before those fixtures run.
     #[Group('database-concurrency')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     public function test_expired_personal_rest_grant_refreshes_with_request_budget_beyond_legacy_snapshot_capacity(): void
     {
         config()->set([
