@@ -30,7 +30,7 @@ final class SshFileAdmissionTest extends TestCase
         self::assertSame('other', $service->run(Str::random(24), static fn (): string => 'other'));
     }
 
-    public function test_extended_transfer_lease_covers_original_deadline_without_changing_short_operations(): void
+    public function test_replacement_lease_covers_original_deadline_without_changing_short_operations(): void
     {
         $service = app(SshFileAdmission::class);
         foreach ([55 => 90, 56 => 146, 3600 => 3690] as $seconds => $expected) {
@@ -41,7 +41,7 @@ final class SshFileAdmissionTest extends TestCase
                 self::assertArrayHasKey($key, $locks);
 
                 return now()->diffInSeconds($locks[$key]['expiresAt']);
-            }, hrtime(true) + $seconds * 1_000_000_000);
+            }, hrtime(true) + $seconds * 1_000_000_000, replacement: true);
             self::assertEqualsWithDelta($expected, $actual, 2);
         }
         try {
@@ -88,25 +88,26 @@ final class SshFileAdmissionTest extends TestCase
         }
     }
 
-    public function test_reentry_and_lease_release_after_failure(): void
+    public function test_replacements_still_coordinate_but_reads_and_exclusive_creates_do_not_wait(): void
     {
         $service = app(SshFileAdmission::class);
         $id = Str::random(24);
         $service->run($id, static function () use ($service, $id): void {
+            self::assertSame('independent', $service->run($id, static fn (): string => 'independent'));
             try {
-                $service->run($id, static fn (): string => 'unexpected');
-                self::fail('Expected busy');
+                $service->run($id, static fn (): string => 'unexpected', replacement: true);
+                self::fail('Concurrent replacements retain coordination.');
             } catch (SshTargetConnectionException $exception) {
                 self::assertSame('connection_busy', $exception->reason);
             }
-        });
+        }, replacement: true);
         try {
             $service->run($id, static function (): never {
                 throw new RuntimeException('fixture-failure');
-            });
+            }, replacement: true);
         } catch (RuntimeException $exception) {
             self::assertSame('fixture-failure', $exception->getMessage());
         }
-        self::assertSame('recovered', $service->run($id, static fn (): string => 'recovered'));
+        self::assertSame('recovered', $service->run($id, static fn (): string => 'recovered', replacement: true));
     }
 }

@@ -68,6 +68,73 @@ final class AtomicFileRateLimiterTest extends TestCase
         }
     }
 
+    public function test_parallel_reservations_grant_exactly_the_existing_budget(): void
+    {
+        if (! function_exists('pcntl_fork') || ! function_exists('pcntl_waitpid')) {
+            $this->markTestSkipped('pcntl is required for multi-process rate-limit validation.');
+        }
+
+        $directory = sys_get_temp_dir().'/ssh-rate-reservation-'.Str::random(16);
+        File::ensureDirectoryExists($directory);
+        $previousFile = config('cache.stores.file');
+        $children = [];
+
+        try {
+            config()->set('cache.stores.file.path', $directory);
+            config()->set('cache.stores.file.lock_path', $directory);
+            Cache::purge('file');
+
+            $limiter = new AtomicFileRateLimiter(Cache::store('file'));
+            $key = 'ssh:target:reservation';
+            for ($i = 0; $i < 6; $i++) {
+                $pid = pcntl_fork();
+                self::assertNotSame(-1, $pid);
+                if ($pid === 0) {
+                    try {
+                        $granted = 0;
+                        for ($j = 0; $j < 4; $j++) {
+                            $retry = $limiter->reserve($key, 7, 60);
+                            if ($retry === null) {
+                                $granted++;
+                            } elseif ($retry < 1 || $retry > 60) {
+                                exit(10);
+                            }
+                        }
+                        exit($granted);
+                    } catch (\Throwable) {
+                        exit(11);
+                    }
+                }
+                $children[$pid] = $pid;
+            }
+
+            $granted = 0;
+            foreach ($children as $pid) {
+                self::assertSame($pid, pcntl_waitpid($pid, $status));
+                unset($children[$pid]);
+                self::assertTrue(pcntl_wifexited($status));
+                self::assertLessThanOrEqual(4, pcntl_wexitstatus($status));
+                $granted += pcntl_wexitstatus($status);
+            }
+            self::assertSame(7, $granted);
+            self::assertSame(7, $limiter->attempts($key));
+            self::assertNotNull($limiter->reserve($key, 7, 60));
+            self::assertNull($limiter->reserve($key, 8, 60));
+            self::assertSame(8, $limiter->attempts($key));
+            self::assertNull($limiter->reserve($key.':other-target', 7, 60));
+        } finally {
+            foreach ($children as $pid) {
+                if (function_exists('posix_kill')) {
+                    posix_kill($pid, SIGTERM);
+                }
+                pcntl_waitpid($pid, $status);
+            }
+            config()->set('cache.stores.file', $previousFile);
+            Cache::purge('file');
+            File::deleteDirectory($directory);
+        }
+    }
+
     public function test_file_lock_timeout_denies_hit_without_unprotected_fallback(): void
     {
         $directory = sys_get_temp_dir().'/oauth-file-rate-lock-timeout-'.Str::random(16);

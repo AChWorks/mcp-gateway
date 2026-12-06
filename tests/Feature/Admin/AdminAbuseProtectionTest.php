@@ -7,8 +7,11 @@ use App\Models\User;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Cache\RateLimiting\Unlimited;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Exceptions\ThrottleRequestsException;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
 final class AdminAbuseProtectionTest extends TestCase
@@ -141,6 +144,51 @@ final class AdminAbuseProtectionTest extends TestCase
             ->assertTooManyRequests()->assertHeader('Retry-After');
         $this->get('/admin')->assertOk();
         $this->post('/admin/logout')->assertRedirect('/admin/login');
+    }
+
+    public function test_unrelated_admin_resource_throttles_do_not_share_an_accidental_bucket(): void
+    {
+        $owner = $this->owner();
+        // Exercise the actual registered route parameters and Laravel
+        // middleware, without opening remote connections for this test.
+        $call = function (string $name) use ($owner): void {
+            $route = Route::getRoutes()->getByName($name);
+            self::assertNotNull($route);
+            $rules = array_values(array_filter($route->gatherMiddleware(),
+                static fn ($rule): bool => is_string($rule) && preg_match('/^throttle:[0-9]+,/', $rule) === 1));
+            self::assertCount(1, $rules);
+            $request = Request::create('/'.$route->uri(), 'POST');
+            $request->setUserResolver(static fn () => $owner);
+            $request->setRouteResolver(static fn () => $route);
+            $response = app(ThrottleRequests::class)->handle($request, static fn () => response('', 204),
+                ...explode(',', substr($rules[0], strlen('throttle:'))));
+            self::assertSame(204, $response->getStatusCode());
+        };
+        $denied = function (string $name) use ($call): void {
+            try {
+                $call($name);
+                self::fail('Expected the resource bucket to be exhausted.');
+            } catch (ThrottleRequestsException $e) {
+                self::assertSame(429, $e->getStatusCode());
+            }
+        };
+
+        for ($i = 0; $i < 10; $i++) {
+            $call('admin.targets.preflight');
+        }
+        $denied('admin.targets.preflight');
+        for ($i = 0; $i < 10; $i++) {
+            $call('admin.connection-relays.test');
+        }
+        $denied('admin.connection-relays.test');
+
+        for ($i = 0; $i < 20; $i++) {
+            $call('admin.targets.wordpress.bridge-info');
+            $call($i % 2 === 0 ? 'admin.targets.ssh-files.upload' : 'admin.targets.ssh-files.download');
+        }
+        $denied('admin.targets.wordpress.bridge-info');
+        $denied('admin.targets.ssh-files.upload');
+        $denied('admin.targets.ssh-files.download');
     }
 
     public function test_admin_browser_responses_are_private_unframeable_and_not_cached(): void

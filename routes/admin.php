@@ -68,12 +68,14 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
     Route::get('/targets', [TargetController::class, 'index'])->name('targets.index');
     Route::get('/targets/create', [TargetController::class, 'create'])->name('targets.create');
     Route::post('/targets', [TargetController::class, 'store'])->name('targets.store');
+    // Numeric Laravel throttles need explicit resource prefixes: without
+    // one, unrelated routes share the same authenticated-user counter.
     Route::post('/targets/preflight', [TargetController::class, 'preflight'])
-        ->middleware('throttle:10,1')->name('targets.preflight');
+        ->middleware('throttle:10,1,admin-target-preflight')->name('targets.preflight');
     Route::get('/targets/{target:target_id}', [TargetController::class, 'show'])->name('targets.show');
     Route::get('/targets/{target:target_id}/edit', [TargetController::class, 'edit'])->name('targets.edit');
     Route::post('/targets/{target}/wordpress/bridge-info', WordpressBridgeInfoController::class)
-        ->middleware('throttle:20,1')->name('targets.wordpress.bridge-info');
+        ->middleware('throttle:20,1,admin-wordpress-bridge-info')->name('targets.wordpress.bridge-info');
     Route::post('/targets/{target:target_id}/operations', [TargetOperationsController::class, 'update'])->name('targets.operations.update');
     Route::put('/targets/{target:target_id}', [TargetController::class, 'update'])->name('targets.update');
     Route::put('/targets/{target:target_id}/configuration', [TargetConfigurationController::class, 'update'])->name('targets.configuration.update');
@@ -104,9 +106,9 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
     // Explicit session+CSRF browser fallback, not a new OAuth/MCP transport.
     // The feature flag and exact user/Target SSH permission remain mandatory.
     Route::post('/targets/{target:target_id}/ssh-files/upload', [SshBrowserFileController::class, 'upload'])
-        ->middleware('throttle:20,1')->name('targets.ssh-files.upload');
+        ->middleware('throttle:20,1,admin-ssh-file-exchange')->name('targets.ssh-files.upload');
     Route::post('/targets/{target:target_id}/ssh-files/download', [SshBrowserFileController::class, 'download'])
-        ->middleware('throttle:20,1')->name('targets.ssh-files.download');
+        ->middleware('throttle:20,1,admin-ssh-file-exchange')->name('targets.ssh-files.download');
 
     Route::get('/users', [UserController::class, 'index'])->name('users.index');
     Route::get('/users/create', [UserController::class, 'create'])->name('users.create');
@@ -176,7 +178,7 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
     Route::post('/settings/connection-relays/{relay}/toggle', [ConnectionRelayController::class, 'toggle'])->name('connection-relays.toggle');
     Route::post('/settings/connection-relays/{relay}/prepare', [ConnectionRelayController::class, 'prepare'])->name('connection-relays.prepare');
     Route::post('/settings/connection-relays/{relay}/test', [ConnectionRelayController::class, 'test'])
-        ->middleware('throttle:10,1')->name('connection-relays.test');
+        ->middleware('throttle:10,1,admin-relay-test')->name('connection-relays.test');
 
     Route::get('/settings/reverse-ssh', [SshManagedReverseController::class, 'index'])
         ->name('reverse-ssh.index');

@@ -64,8 +64,8 @@ try {
         'wp-queue', 'capacity-wp-queue' => $queue(['target_ids' => [$state['wp_target']]], true),
         'status', 'wp-status', 'interrupt-status', 'cancel-status', 'foreign' => $call('target-batch-status', ['batch_id' => $id]),
         'cancel', 'capacity-wp-cancel' => $call('target-batch-cancel', ['batch_id' => $id]),
-        'busy', 'recovered' => $call('ssh-command-run', ['target_id' => $direct,
-            'command' => $mode === 'busy' ? 'touch '.escapeshellarg($dir.'/unexpected-busy') : 'printf lease-released']),
+        'parallel', 'recovered' => $call('ssh-command-run', ['target_id' => $direct,
+            'command' => $mode === 'parallel' ? 'printf independent-command' : 'printf next-command']),
         'wp', 'wp-denied' => $call('wordpress-ability-execute', ['target_id' => $state['wp_target'],
             'ability' => 'gateway-mixed-test/digest-read', 'input' => ['payload' => str_repeat('w', 262144)]]),
         'sftp' => $call('ssh-file-read', ['target_id' => $relay, 'path' => $dir.'/payload', 'length' => 524288]),
@@ -111,14 +111,15 @@ try {
             $check(($result['ok'] ?? true) === false && $error === 'batch_not_admitted', 'Foreign client read another client history.');
             $result = ['error_code' => $error];
             break;
-        case 'busy':
-            $check(($result['ok'] ?? true) === false && $error === 'connection_busy', 'Same-Target command was not rejected as busy: '.($error ?? 'unexpected success'));
-            $result = ['error_code' => $error];
+        case 'parallel':
+            $check(($result['ok'] ?? false) && ($result['result']['stdout'] ?? null) === 'independent-command'
+                && ($result['result']['exit_code'] ?? null) === 0, 'Independent same-Target command failed: '.($error ?? 'result mismatch'));
+            $result = ['status' => 'completed', 'independent_command' => true];
             break;
         case 'recovered':
-            $check(($result['ok'] ?? false) && ($result['result']['stdout'] ?? null) === 'lease-released'
-                && ($result['result']['exit_code'] ?? null) === 0, 'Normal lease did not release.');
-            $result = ['status' => 'completed', 'lease_released' => true];
+            $check(($result['ok'] ?? false) && ($result['result']['stdout'] ?? null) === 'next-command'
+                && ($result['result']['exit_code'] ?? null) === 0, 'Subsequent independent command failed.');
+            $result = ['status' => 'completed', 'subsequent_command' => true];
             break;
         case 'wp':
             $digest = hash('sha256', str_repeat('w', 262144));

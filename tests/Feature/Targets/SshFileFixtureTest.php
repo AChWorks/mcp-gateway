@@ -776,6 +776,96 @@ final class SshFileFixtureTest extends TestCase
         self::assertSame('0600', $after['result']['file']['mode']);
     }
 
+    public function test_native_independent_read_and_create_progress_during_stream_replacement(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('password');
+        $runtime = app(SshFileRuntime::class);
+        $path = $this->home().'/sftp-overlap-'.bin2hex(random_bytes(6));
+        $other = $path.'.independent';
+        $source = fopen('php://temp', 'w+b');
+        self::assertIsResource($source);
+        fwrite($source, 'replacement');
+        rewind($source);
+
+        try {
+            self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode('original'))['status']);
+            $checked = false;
+            $result = $runtime->uploadFromStream(
+                $owner, $target, $path, $source, 11, hash('sha256', 'replacement'),
+                1024, 30, $this->env('SSH_FIXTURE_PRIVATE_STAGING'), true,
+                verifyStaging: function () use ($owner, $target, $runtime, $path, $other, &$checked): void {
+                    if ($checked) {
+                        return;
+                    }
+                    $read = $runtime->read($owner, $target, $path);
+                    self::assertSame('original', base64_decode($read['data'], true));
+                    $created = $runtime->write($owner, $target, $other, base64_encode('independent'));
+                    self::assertSame('completed', $created['status']);
+                    try {
+                        $runtime->write($owner, $target, $path, base64_encode('conflict'), true);
+                        self::fail('Concurrent replacement was admitted.');
+                    } catch (SshTargetConnectionException $e) {
+                        self::assertSame('connection_busy', $e->reason);
+                    }
+                    $checked = true;
+                },
+            );
+            self::assertTrue($checked);
+            self::assertSame('completed', $result['status']);
+            self::assertSame('replacement', base64_decode($runtime->read($owner, $target, $path)['data'], true));
+            self::assertSame('independent', base64_decode($runtime->read($owner, $target, $other)['data'], true));
+        } finally {
+            fclose($source);
+            $cleanup = app(SshCommandRuntime::class)->run($owner, $target,
+                'rm -f -- '.escapeshellarg($path).' '.escapeshellarg($other));
+            self::assertSame(0, $cleanup['exit_code']);
+        }
+    }
+
+    public function test_native_competing_create_only_operations_never_overwrite_the_winner(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('password');
+        $runtime = app(SshFileRuntime::class);
+        $path = $this->home().'/sftp-exclusive-overlap-'.bin2hex(random_bytes(6));
+        $source = fopen('php://temp', 'w+b');
+        self::assertIsResource($source);
+        fwrite($source, 'loser');
+        rewind($source);
+
+        try {
+            $checks = 0;
+            $winner = null;
+            $loser = $runtime->uploadFromStream(
+                $owner, $target, $path, $source, 5, hash('sha256', 'loser'),
+                1024, 30, $this->env('SSH_FIXTURE_PRIVATE_STAGING'),
+                verifyStaging: function () use ($owner, $target, $runtime, $path, &$checks, &$winner): void {
+                    // First invocation is before the destination preflight.
+                    // Pause the stream at the second, prepublication check:
+                    // both real SFTP sessions have observed an absent
+                    // destination before the inner operation publishes.
+                    if (++$checks === 2) {
+                        $winner = $runtime->write($owner, $target, $path, base64_encode('winner'));
+                    }
+                },
+            );
+            self::assertSame(2, $checks);
+            self::assertIsArray($winner);
+            self::assertSame('completed', $winner['status']);
+            self::assertSame('exclusive_hardlink', $winner['publish_method']);
+            self::assertSame('outcome_unknown', $loser['status']);
+            self::assertFalse($loser['complete']);
+            self::assertTrue($loser['possible_remote_effect']);
+            self::assertTrue($loser['temporary_cleanup_confirmed']);
+            self::assertSame('winner', base64_decode($runtime->read($owner, $target, $path)['data'], true));
+        } finally {
+            fclose($source);
+            $cleanup = app(SshCommandRuntime::class)->run($owner, $target, 'rm -f -- '.escapeshellarg($path));
+            self::assertSame(0, $cleanup['exit_code']);
+        }
+    }
+
     public function test_streamed_transfer_rejects_wrong_digest_and_size_without_publishing(): void
     {
         $owner = $this->owner();

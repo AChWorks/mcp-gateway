@@ -3,26 +3,31 @@
 namespace App\Infrastructure\Connectors\SshDirect;
 
 use App\Application\Targets\SshTargetConnectionException;
-use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Cache\RateLimiter;
+use Throwable;
 
-/** One existing fixed-window policy, applied only under the corresponding Target lease. */
+/** Existing shared Target rate policy, independent of remote session lifetime. */
 final class SshOperationRate
 {
     public const WINDOW_SECONDS = 60;
 
     public static function admit(string $rateKey, int $limit): void
     {
-        if (RateLimiter::tooManyAttempts($rateKey, $limit)) {
-            // Use the actual remaining window rather than a fresh 60 seconds.
-            // Settings changes never reset existing counters or lease identity.
+        try {
+            $retryAfter = app(RateLimiter::class)->reserve($rateKey, $limit, self::WINDOW_SECONDS);
+        } catch (Throwable) {
+            // No remote dispatch has occurred; cache failure is not SSH
+            // contention and must never fall back to unmetered admission.
+            throw new SshTargetConnectionException('admission_unavailable');
+        }
+
+        if ($retryAfter !== null) {
             throw new SshTargetConnectionException('rate_limited', [
-                'retry_after_seconds' => RateLimiter::availableIn($rateKey),
+                'retry_after_seconds' => $retryAfter,
                 'failure_origin' => 'gateway_admission',
                 'failure_stage' => 'admission',
                 'request_not_sent' => true,
             ]);
         }
-
-        RateLimiter::hit($rateKey, self::WINDOW_SECONDS);
     }
 }

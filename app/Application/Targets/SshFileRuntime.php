@@ -594,7 +594,7 @@ final readonly class SshFileRuntime
                     'publish_method' => $overwrite ? 'posix_replace' : 'exclusive_hardlink',
                     'overwrote' => $overwrite,
                 ];
-            }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, admitRemoteEffect: $admitRemoteEffect);
+            }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, admitRemoteEffect: $admitRemoteEffect, replacement: $overwrite);
     }
 
     /** @param Closure(SFTP,string,SshTargetConfig,Closure():void,string):array<string,mixed> $operation
@@ -605,11 +605,11 @@ final readonly class SshFileRuntime
         User $user, Target $target, GatewayPermission $permission,
         Closure $operation, ?int $deadlineNs = null, ?string $expectedTargetBinding = null,
         ?string $expectedCredentialDispatch = null, ?string $expectedExecution = null,
-        ?Closure $admitRemoteEffect = null, array $additionalPermissions = [],
+        ?Closure $admitRemoteEffect = null, array $additionalPermissions = [], bool $replacement = false,
     ): array {
         // This is an end-to-end budget, including admission and credential
         // lookups, not a fresh timeout for each SFTP packet or path operation.
-        // The admission lease scales with the actual deadline for long streams.
+        // Replacement coordination scales with the actual deadline for long streams.
         $deadlineNs ??= hrtime(true) + 55_000_000_000;
         $this->ensureFileDeadline($deadlineNs);
         if ($target->connector_type !== 'ssh_direct') {
@@ -701,7 +701,7 @@ final readonly class SshFileRuntime
                 $deadlineNs,
                 $route, $relay, $guard,
             );
-        }, $deadlineNs);
+        }, $deadlineNs, $replacement);
     }
 
     /**
