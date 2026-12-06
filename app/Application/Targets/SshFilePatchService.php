@@ -79,6 +79,12 @@ final readonly class SshFilePatchService
             $user, $target, $path, base64_encode($after), true,
             $snapshot['size'], $snapshot['mtime'],
             preserveOriginalOwner: true,
+            expectedPatchSource: [
+                'sha256' => $beforeSha,
+                'mode' => $snapshot['mode'],
+                'uid' => $snapshot['uid'],
+                'gid' => $snapshot['gid'],
+            ],
         );
         if ($write['status'] !== 'completed') {
             // Even if staging cleanup succeeded, uncertain publication must

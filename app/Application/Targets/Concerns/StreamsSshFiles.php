@@ -153,7 +153,7 @@ trait StreamsSshFiles
 
         return $this->operate($user, $target, GatewayPermission::SshFileWrite,
             function (SFTP $sftp, string $ip, SshTargetConfig $config, Closure $assertWriteAuthority, string $routeMode) use (
-                $path, $source, $expectedBytes, $expectedSha256, $deadline, $privateStagingDir,
+                $target, $path, $source, $expectedBytes, $expectedSha256, $deadline, $privateStagingDir,
                 $overwrite, $expectedSize, $expectedMtime, $admitRemoteEffect, $additionalPermissions, $verifyStaging,
             ): array {
                 $sftp->disableStatCache();
@@ -209,6 +209,8 @@ trait StreamsSshFiles
                 $temporary = $privateStagingDir.'/.gateway-stream-'.bin2hex(random_bytes(16)).'.tmp';
                 $submittedBytes = 0;
                 $submittedDigest = hash_init('sha256');
+                $publicationLease = null;
+                $publicationAttempted = false;
 
                 try {
                     // CREATE a zero-byte candidate before accepting secrets.
@@ -296,6 +298,14 @@ trait StreamsSshFiles
                         throw new SshTargetConnectionException('write_unverified');
                     }
 
+                    // Private staging and full byte verification are independent.
+                    // Refresh destination metadata only once the publication
+                    // fence is acquired, using the same original deadline.
+                    if ($overwrite) {
+                        $publicationLease = $this->admission->acquireReplacement((string) $target->getKey(), $deadline);
+                        $publishedMode = $this->replacementMode($sftp, $path, $expectedSize, $expectedMtime);
+                    }
+
                     // Data is fully verified. Restore the intended final
                     // permissions only while still inside the 0700 directory.
                     // Create-only stays 0600; replacing a file preserves its
@@ -324,16 +334,17 @@ trait StreamsSshFiles
                         // Current permission, Target Pause and channel must
                         // all remain valid at the actual publication boundary.
                         $assertWriteAuthority();
+                        $publicationAttempted = true;
                         $sftp->hardlink($temporary, $path);
                     } else {
                         // Optional version checks are best-effort only. This
                         // atomic POSIX replacement is NOT compare-and-swap.
-                        $latest = $sftp->lstat($path);
-                        if (($latest['type'] ?? null) !== FileType::REGULAR) {
-                            throw new SshTargetConnectionException('unsupported_file_type');
+                        if ($this->replacementMode($sftp, $path, $expectedSize, $expectedMtime) !== $publishedMode) {
+                            throw new SshTargetConnectionException('source_changed');
                         }
-                        $this->requireVersion($latest, $expectedSize, $expectedMtime);
+                        $this->admission->confirmReplacement($publicationLease);
                         $assertWriteAuthority();
+                        $publicationAttempted = true;
                         $sftp->posix_rename($temporary, $path);
                     }
 
@@ -357,18 +368,36 @@ trait StreamsSshFiles
                         // Remote temp effects remain unknown on disconnect.
                     }
 
+                    $diagnostics = [];
+                    if ($overwrite || $admitRemoteEffect !== null || $additionalPermissions !== []) {
+                        try {
+                            $diagnostics = $this->writeStagingDiagnostics($exception);
+                        } catch (Throwable) {
+                            // Diagnostics must never reclassify an uncertain effect.
+                            $diagnostics = [
+                                'failure_origin' => 'unknown',
+                                'failure_stage' => 'operation',
+                                'provider_cause_unknown' => true,
+                                'effect_unconfirmed' => true,
+                                'retry_safe' => false,
+                            ];
+                        }
+                        $diagnostics['publication_attempted'] = $publicationAttempted;
+                        $diagnostics['temporary_cleanup_confirmed'] = $cleanup;
+                    }
+
                     return [
                         ...$this->context($ip, $config, $path, $routeMode),
                         'status' => 'outcome_unknown',
                         'complete' => false,
                         'possible_remote_effect' => true,
                         'temporary_cleanup_confirmed' => $cleanup,
-                        // Compound operation callers retain native evidence; the
-                        // public whole-file response contract stays unchanged.
-                        ...($admitRemoteEffect === null && $additionalPermissions === [] ? [] : [
-                            '__diagnostic_context' => $this->writeStagingDiagnostics($exception),
-                        ]),
+                        // In-process evidence for Activity or compound callers,
+                        // never a new public whole-file result field.
+                        ...($diagnostics === [] ? [] : ['__diagnostic_context' => $diagnostics]),
                     ];
+                } finally {
+                    $this->admission->releaseReplacement($publicationLease);
                 }
 
                 return [
@@ -383,7 +412,7 @@ trait StreamsSshFiles
                     'overwrote' => $overwrite,
                     'published_mode' => sprintf('%04o', $publishedMode),
                 ];
-            }, $deadline, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, expectedExecution: $expectedExecution, admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $additionalPermissions, replacement: $overwrite);
+            }, $deadline, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, expectedExecution: $expectedExecution, admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $additionalPermissions);
     }
 
     private function validateTransferLimit(int $maxBytes): void
@@ -416,7 +445,7 @@ trait StreamsSshFiles
         // Internal byte streams must be already staged regular local files
         // (including PHP's memory/temp wrappers). A socket, FIFO, HTTP body
         // or arbitrary stream wrapper may block indefinitely on fread/fwrite
-        // and silently outlive the Target admission lease. The future public
+        // and silently outlive the original operation deadline. The future public
         // data plane owns authenticated ingress, bounded staging and expiry.
         $info = stream_get_meta_data($stream);
         $stat = @fstat($stream);

@@ -138,8 +138,10 @@ final readonly class SshWholeFileTransfer
                 $metadata['overwrite'], $metadata['expected_size'] ?? null, $metadata['expected_mtime'] ?? null,
                 overallDeadlineNs: $deadline, expectedExecution: $expectedExecution,
             );
+            $diagnostics = $result['__diagnostic_context'] ?? [];
+            unset($result['__diagnostic_context']);
             $this->record($target, 'mcp-file-upload', ($result['status'] ?? '') === 'outcome_unknown' ? 'unknown' : 'success',
-                ($result['status'] ?? '') === 'outcome_unknown' ? 'outcome_unknown' : null);
+                ($result['status'] ?? '') === 'outcome_unknown' ? 'outcome_unknown' : null, $diagnostics);
 
             return $result;
         } catch (SshTargetConnectionException $exception) {

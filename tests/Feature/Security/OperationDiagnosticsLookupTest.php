@@ -16,7 +16,6 @@ use App\Support\OperationDiagnostics;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Cache\Repository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
@@ -526,23 +525,10 @@ final class OperationDiagnosticsLookupTest extends TestCase
             ->assertOk()->assertSee('/private/other-user.php');
     }
 
-    public function test_ssh_busy_and_admission_unavailable_fail_before_dispatch_with_exact_reference(): void
+    public function test_ssh_rate_cache_admission_unavailable_fails_before_dispatch_with_exact_reference(): void
     {
         $owner = $this->user('owner', 'all');
         $target = $this->target('ssh-admission-fixture', 'ssh_direct');
-        $recordId = (string) $target->getKey();
-        $fileKey = 'ssh-file:'.hash('sha256', $recordId);
-
-        // Only replacement coordination can refuse a native file operation.
-        $lock = Cache::lock($fileKey.':lease', 90);
-        self::assertTrue($lock->get());
-        try {
-            $this->assertSshAdmissionError($owner, app(SshFileMcpToolHandlers::class)
-                ->write($owner, $target->target_id, '/tmp/no-sftp-call', 'eA==', true), 'connection_busy');
-        } finally {
-            $lock->release();
-        }
-
         // A rate-cache failure is independently proven pre-dispatch, not a
         // remote connection failure. No unmetered fallback is permitted.
         RateLimiter::swap(new AtomicFileRateLimiter(new Repository(new class extends ArrayStore

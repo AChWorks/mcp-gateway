@@ -3,12 +3,14 @@
 namespace Tests\Feature\Targets;
 
 use App\Application\Access\AccessControl;
+use App\Application\Files\SshWholeFileTransfer;
 use App\Application\Files\SshWholeFileWire;
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshFileMcpToolHandlers;
 use App\Application\Mcp\TargetFileInputMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshCommandRuntime;
+use App\Application\Targets\SshFilePatchService;
 use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshPrivateArtifactWitness;
 use App\Application\Targets\SshTargetConnectionException;
@@ -21,6 +23,7 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
+use App\Infrastructure\Connectors\SshDirect\SshFileAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
@@ -802,12 +805,10 @@ final class SshFileFixtureTest extends TestCase
                     self::assertSame('original', base64_decode($read['data'], true));
                     $created = $runtime->write($owner, $target, $other, base64_encode('independent'));
                     self::assertSame('completed', $created['status']);
-                    try {
-                        $runtime->write($owner, $target, $path, base64_encode('conflict'), true);
-                        self::fail('Concurrent replacement was admitted.');
-                    } catch (SshTargetConnectionException $e) {
-                        self::assertSame('connection_busy', $e->reason);
-                    }
+                    // No precondition: both replacements may publish in
+                    // sequence, with the resumed outer operation winning.
+                    $inner = $runtime->write($owner, $target, $path, base64_encode('intermediate'), true);
+                    self::assertSame('completed', $inner['status']);
                     $checked = true;
                 },
             );
@@ -820,6 +821,301 @@ final class SshFileFixtureTest extends TestCase
             $cleanup = app(SshCommandRuntime::class)->run($owner, $target,
                 'rm -f -- '.escapeshellarg($path).' '.escapeshellarg($other));
             self::assertSame(0, $cleanup['exit_code']);
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function replacementOverlapCases(): array
+    {
+        return [
+            'different files' => ['distinct'],
+            'different directory entries of one inode' => ['hardlink'],
+            'same destination through a parent symlink' => ['alias'],
+        ];
+    }
+
+    #[DataProvider('replacementOverlapCases')]
+    public function test_native_replacement_staging_can_overlap_without_losing_alias_preconditions(string $case): void
+    {
+        $owner = $this->owner();
+        $otherOwner = $this->owner();
+        $target = $this->target('private_key', encrypted: false);
+        $runtime = app(SshFileRuntime::class);
+        $commands = app(SshCommandRuntime::class);
+        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())->firstOrFail();
+        $staging = $this->env('SSH_FIXTURE_PRIVATE_STAGING');
+        $root = $staging.'/publication-'.bin2hex(random_bytes(12));
+        $private = $root.'/stage';
+        $first = $root.'/real/a';
+        $second = $case === 'alias' ? $root.'/alias/a' : $root.'/real/b';
+        $original = 'original-a';
+        $winner = 'second-replacement-winner';
+        $payload = 'first-staged-replacement';
+        $stream = fopen('php://temp', 'w+b');
+        self::assertIsResource($stream);
+        fwrite($stream, $payload);
+        rewind($stream);
+
+        try {
+            $setup = $commands->run($owner, $target, 'mkdir -m 700 -- '.escapeshellarg($root).' '.escapeshellarg($root.'/real').' '.escapeshellarg($private)
+                .' && ln -s -- real '.escapeshellarg($root.'/alias'));
+            self::assertSame(0, $setup['exit_code'], json_encode($setup));
+            self::assertSame('completed', $runtime->write($owner, $target, $first, base64_encode($original))['status']);
+            if ($case === 'hardlink') {
+                $linked = $commands->run($owner, $target, 'ln -- '.escapeshellarg($first).' '.escapeshellarg($second));
+                self::assertSame(0, $linked['exit_code']);
+            } elseif ($case === 'distinct') {
+                self::assertSame('completed', $runtime->write($owner, $target, $second, base64_encode('original-b'))['status']);
+            }
+            $before = $runtime->stat($owner, $target, $first)['file'];
+            $checks = 0;
+            $attempted = false;
+            $inner = null;
+            $innerFailure = null;
+            DB::listen(static function (QueryExecuted $query) use (
+                &$checks, &$attempted, &$inner, &$innerFailure, $credential, $runtime, $otherOwner, $target, $second, $winner,
+            ): void {
+                if ($attempted || ! SftpAdmissionProbe::readsCredential($query, (string) $credential->getKey())
+                    || ++$checks !== SftpAdmissionProbe::PRE_PAYLOAD_FENCE) {
+                    return;
+                }
+                // First operation has already authenticated, preflighted the
+                // destination and created a verified private zero-byte stage.
+                // The second real SFTP session publishes before it resumes.
+                $attempted = true;
+                try {
+                    $inner = $runtime->write($otherOwner, $target, $second, base64_encode($winner), true);
+                } catch (SshTargetConnectionException $exception) {
+                    $innerFailure = $exception->reason;
+                }
+            });
+            $outer = app(SshWholeFileTransfer::class)->upload($owner, $target, $first, $stream, [
+                'size' => strlen($payload),
+                'sha256' => hash('sha256', $payload),
+                'private_staging_dir' => $private,
+                'overwrite' => true,
+                'expected_size' => $before['size'],
+                'expected_mtime' => $before['mtime'],
+            ], hrtime(true) + 30_000_000_000);
+            self::assertTrue($attempted);
+            self::assertNull($innerFailure, 'Independent staging must not reject the second replacement: '.$innerFailure);
+            self::assertSame('completed', $inner['status'] ?? null, json_encode($inner));
+            self::assertSame($case === 'alias' ? 'outcome_unknown' : 'completed', $outer['status'], json_encode($outer));
+            if ($case === 'alias') {
+                self::assertTrue($outer['temporary_cleanup_confirmed']);
+                self::assertArrayNotHasKey('__diagnostic_context', $outer);
+                $details = json_decode((string) DB::table('activity_events')
+                    ->where('operation', 'mcp-file-upload')->where('outcome', 'unknown')
+                    ->value('diagnostic_context'), true, flags: JSON_THROW_ON_ERROR);
+                self::assertSame('source_changed', $details['provider_error_code']);
+                self::assertFalse($details['publication_attempted']);
+                self::assertTrue($details['temporary_cleanup_confirmed']);
+                self::assertFalse($details['retry_safe']);
+            }
+            self::assertSame($winner, base64_decode($runtime->read($owner, $target, $second)['data'], true));
+            self::assertSame($case === 'alias' ? $winner : $payload, base64_decode($runtime->read($owner, $target, $first)['data'], true));
+            // No leaked staged payloads after either successful or refused publication.
+            $residue = $commands->run($owner, $target, 'find '.escapeshellarg($root)." \\( -name '.gateway-private-*' -o -name '.gateway-stream-*.tmp' \\) -print");
+            self::assertSame('', trim($residue['stdout']));
+        } finally {
+            fclose($stream);
+            $cleanup = $commands->run($owner, $target, 'rm -rf -- '.escapeshellarg($root));
+            self::assertSame(0, $cleanup['exit_code']);
+        }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function replacementMetadataCases(): array
+    {
+        return [
+            'ordinary inline replacement' => ['inline'],
+            'ordinary whole-file replacement' => ['stream'],
+            'content-only patch' => ['patch'],
+            'destination changed to a symlink' => ['symlink'],
+        ];
+    }
+
+    #[DataProvider('replacementMetadataCases')]
+    public function test_native_replacement_refreshes_metadata_after_independent_staging(string $case): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', encrypted: false);
+        $runtime = app(SshFileRuntime::class);
+        $commands = app(SshCommandRuntime::class);
+        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())->firstOrFail();
+        $root = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/metadata-'.bin2hex(random_bytes(12));
+        $private = $root.'/stage';
+        $path = $root.'/destination';
+        $original = 'original';
+        $payload = 'replacement';
+        $stream = fopen('php://temp', 'w+b');
+        self::assertIsResource($stream);
+        fwrite($stream, $payload);
+        rewind($stream);
+        try {
+            $setup = $commands->run($owner, $target, 'mkdir -m 700 -- '.escapeshellarg($root).' '.escapeshellarg($private));
+            self::assertSame(0, $setup['exit_code']);
+            self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode($original))['status']);
+            $setup = $commands->run($owner, $target, 'chmod 0644 -- '.escapeshellarg($path));
+            self::assertSame(0, $setup['exit_code']);
+            $before = $runtime->stat($owner, $target, $path)['file'];
+            $checks = 0;
+            $changed = false;
+            DB::listen(static function (QueryExecuted $query) use (
+                &$checks, &$changed, $credential, $commands, $owner, $target, $path, $case,
+            ): void {
+                if ($changed || ! SftpAdmissionProbe::readsCredential($query, (string) $credential->getKey())
+                    || ++$checks !== SftpAdmissionProbe::PRE_PAYLOAD_FENCE) {
+                    return;
+                }
+                $changed = true;
+                $command = $case === 'symlink'
+                    ? 'mv -- '.escapeshellarg($path).' '.escapeshellarg($path.'.original')
+                        .' && ln -s -- destination.original '.escapeshellarg($path)
+                    : 'chmod 0600 -- '.escapeshellarg($path);
+                self::assertSame(0, $commands->run($owner, $target, $command)['exit_code']);
+            });
+
+            if ($case === 'patch') {
+                try {
+                    $runtime->write($owner, $target, $path, base64_encode($payload), true,
+                        $before['size'], $before['mtime'], preserveOriginalOwner: true);
+                    self::fail('A content-only patch must not restore stale permission bits.');
+                } catch (SshTargetConnectionException $exception) {
+                    self::assertSame('source_changed', $exception->reason);
+                    self::assertFalse($exception->diagnostics['publication_attempted']);
+                    self::assertTrue($exception->diagnostics['temporary_cleanup_confirmed']);
+                }
+            } elseif ($case === 'stream') {
+                $result = $runtime->uploadFromStream($owner, $target, $path, $stream, strlen($payload),
+                    hash('sha256', $payload), 4096, 30, $private, true, $before['size'], $before['mtime']);
+                self::assertSame('completed', $result['status']);
+                self::assertSame('0600', $result['published_mode']);
+            } else {
+                $result = $runtime->write($owner, $target, $path, base64_encode($payload), true,
+                    $before['size'], $before['mtime']);
+                self::assertSame($case === 'symlink' ? 'outcome_unknown' : 'completed', $result['status']);
+                if ($case === 'symlink') {
+                    self::assertFalse($result['publication_attempted']);
+                    self::assertTrue($result['temporary_cleanup_confirmed']);
+                } else {
+                    self::assertSame('0600', $result['published_mode']);
+                }
+            }
+            self::assertTrue($changed);
+            $checkPath = $case === 'symlink' ? $path.'.original' : $path;
+            self::assertSame(in_array($case, ['patch', 'symlink'], true) ? $original : $payload,
+                base64_decode($runtime->read($owner, $target, $checkPath)['data'], true));
+            if ($case === 'symlink') {
+                self::assertSame(0, $commands->run($owner, $target, 'test -L '.escapeshellarg($path))['exit_code']);
+            } else {
+                self::assertSame('0600', $runtime->stat($owner, $target, $path)['file']['mode']);
+            }
+            $residue = $commands->run($owner, $target, 'find '.escapeshellarg($root)." \( -name '.gateway-private-*' -o -name '.gateway-stream-*.tmp' \) -print");
+            self::assertSame('', trim($residue['stdout']));
+        } finally {
+            fclose($stream);
+            self::assertSame(0, $commands->run($owner, $target, 'rm -rf -- '.escapeshellarg($root))['exit_code']);
+        }
+    }
+
+    public function test_native_content_patch_rechecks_sha_under_publication_coordination(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', encrypted: false);
+        $runtime = app(SshFileRuntime::class);
+        $commands = app(SshCommandRuntime::class);
+        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())->firstOrFail();
+        $root = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/patch-race-'.bin2hex(random_bytes(12));
+        $path = $root.'/destination';
+        $original = 'value=aaa';
+        $winner = 'value=bbb';
+        try {
+            self::assertSame(0, $commands->run($owner, $target, 'mkdir -m 700 -- '.escapeshellarg($root))['exit_code']);
+            self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode($original))['status']);
+            $before = $runtime->stat($owner, $target, $path)['file'];
+            $checks = 0;
+            $changed = false;
+            DB::listen(static function (QueryExecuted $query) use (
+                &$checks, &$changed, $credential, $runtime, $commands, $owner, $target, $path, $winner, $before,
+            ): void {
+                if ($changed || ! SftpAdmissionProbe::readsCredential($query, (string) $credential->getKey())) {
+                    return;
+                }
+                // Do not count the initial authorized patch snapshot.
+                $writing = false;
+                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                    if (($frame['class'] ?? null) === SshFileRuntime::class && ($frame['function'] ?? null) === 'write') {
+                        $writing = true;
+                        break;
+                    }
+                }
+                if (! $writing || ++$checks !== SftpAdmissionProbe::PRE_PAYLOAD_FENCE) {
+                    return;
+                }
+                $changed = true;
+                self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode($winner), true)['status']);
+                // Real SFTP v3 has second-resolution mtime; deliberately
+                // reproduce equal size/mtime after a different publication.
+                self::assertSame(0, $commands->run($owner, $target, 'touch -m -d @'.(int) $before['mtime'].' -- '.escapeshellarg($path))['exit_code']);
+            });
+            try {
+                app(SshFilePatchService::class)->patch($owner, $target, $path, 'aaa', 'ccc', true, hash('sha256', $original));
+                self::fail('A stale SHA-preconditioned patch must not replace the intervening Gateway publication.');
+            } catch (SshTargetConnectionException $exception) {
+                self::assertSame('source_changed', $exception->reason);
+                self::assertFalse($exception->diagnostics['publication_attempted']);
+                self::assertTrue($exception->diagnostics['temporary_cleanup_confirmed']);
+            }
+            self::assertTrue($changed);
+            self::assertSame($winner, base64_decode($runtime->read($owner, $target, $path)['data'], true));
+        } finally {
+            self::assertSame(0, $commands->run($owner, $target, 'rm -rf -- '.escapeshellarg($root))['exit_code']);
+        }
+    }
+
+    public function test_native_stream_publication_wait_expires_without_publishing_or_claiming_safe_retry(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', encrypted: false);
+        $runtime = app(SshFileRuntime::class);
+        $commands = app(SshCommandRuntime::class);
+        $admission = app(SshFileAdmission::class);
+        $root = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/wait-'.bin2hex(random_bytes(12));
+        $path = $root.'/destination';
+        $stream = fopen('php://temp', 'w+b');
+        self::assertIsResource($stream);
+        fwrite($stream, 'replacement');
+        rewind($stream);
+        $lease = null;
+        try {
+            self::assertSame(0, $commands->run($owner, $target, 'mkdir -m 700 -- '.escapeshellarg($root))['exit_code']);
+            self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode('original'))['status']);
+            $lease = $admission->acquireReplacement((string) $target->getKey(), hrtime(true) + 30_000_000_000);
+            $result = app(SshWholeFileTransfer::class)->upload($owner, $target, $path, $stream, [
+                'size' => 11,
+                'sha256' => hash('sha256', 'replacement'),
+                'private_staging_dir' => $root,
+                'overwrite' => true,
+            ], hrtime(true) + 5_000_000_000);
+            self::assertSame('outcome_unknown', $result['status']);
+            self::assertFalse($result['complete']);
+            self::assertArrayNotHasKey('__diagnostic_context', $result);
+            $details = json_decode((string) DB::table('activity_events')
+                ->where('operation', 'mcp-file-upload')->where('outcome', 'unknown')
+                ->value('diagnostic_context'), true, flags: JSON_THROW_ON_ERROR);
+            self::assertSame('transfer_timed_out', $details['provider_error_code']);
+            self::assertSame('prepublication', $details['failure_stage']);
+            self::assertFalse($details['publication_attempted']);
+            self::assertFalse($details['request_not_sent']);
+            self::assertFalse($details['retry_safe']);
+            self::assertSame($result['temporary_cleanup_confirmed'], $details['temporary_cleanup_confirmed']);
+            self::assertSame('original', base64_decode($runtime->read($owner, $target, $path)['data'], true));
+            $admission->confirmReplacement($lease);
+        } finally {
+            $admission->releaseReplacement($lease);
+            fclose($stream);
+            self::assertSame(0, $commands->run($owner, $target, 'rm -rf -- '.escapeshellarg($root))['exit_code']);
         }
     }
 
