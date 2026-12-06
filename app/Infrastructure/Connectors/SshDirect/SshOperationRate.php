@@ -18,7 +18,12 @@ final class SshOperationRate
         } catch (Throwable) {
             // No remote dispatch has occurred; cache failure is not SSH
             // contention and must never fall back to unmetered admission.
-            throw new SshTargetConnectionException('admission_unavailable');
+            throw new SshTargetConnectionException('admission_unavailable', [
+                'failure_origin' => 'gateway_admission',
+                'failure_stage' => 'admission',
+                'request_not_sent' => true,
+                'retry_safe' => true,
+            ]);
         }
 
         if ($retryAfter !== null) {
@@ -27,6 +32,7 @@ final class SshOperationRate
                 'failure_origin' => 'gateway_admission',
                 'failure_stage' => 'admission',
                 'request_not_sent' => true,
+                'retry_safe' => true,
             ]);
         }
     }

@@ -254,6 +254,98 @@ final readonly class SshFileRuntime
      */
     public function readForPatch(User $user, Target $target, string $path): array
     {
+        return $this->patchSnapshot($user, $target, $path);
+    }
+
+    /**
+     * A single logical Patch owns its snapshot, optional publication and
+     * independent readback. Only the first session reserves the shared rate
+     * unit. No continuation or rate exemption escapes this invocation.
+     *
+     * @param  Closure(array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed}):array{plan:array<string,mixed>,replacement:?string}  $prepare
+     * @return array<string,mixed>
+     */
+    public function patch(User $user, Target $target, string $path, Closure $prepare): array
+    {
+        $snapshot = $this->readForPatch($user, $target, $path);
+        $prepared = $prepare($snapshot);
+        $plan = $prepared['plan'];
+        $after = $prepared['replacement'];
+        if ($after === null) {
+            return [
+                'status' => 'preview',
+                'observed_at' => now('UTC')->toIso8601String(),
+                'complete' => true,
+                'remote_mutation' => false,
+                ...$plan,
+            ];
+        }
+
+        $afterSha = hash('sha256', $after);
+        $write = $this->writeInternal(
+            $user, $target, $path, base64_encode($after), true,
+            $snapshot['size'], $snapshot['mtime'],
+            preserveOriginalOwner: true,
+            expectedPatchSource: [
+                'sha256' => hash('sha256', $snapshot['content']),
+                'mode' => $snapshot['mode'],
+                'uid' => $snapshot['uid'],
+                'gid' => $snapshot['gid'],
+            ],
+            patchContinuation: true,
+        );
+        if ($write['status'] !== 'completed') {
+            // Even if staging cleanup succeeded, uncertain publication must
+            // never be retried or misreported as a confirmed rollback.
+            return [
+                'status' => 'outcome_unknown',
+                'complete' => false,
+                'possible_remote_effect' => true,
+                'next_step' => 'Inspect the exact remote file hash and service state; do not replay automatically.',
+                '__diagnostic_context' => $write['__diagnostic_context'] ?? [],
+                ...$plan,
+            ];
+        }
+
+        // Independent new SFTP session with fresh authority and its original
+        // per-stage deadline. Do not reserve a second logical operation.
+        try {
+            $readback = $this->patchSnapshot($user, $target, $path, patchContinuation: true);
+            $verified = hash_equals($afterSha, hash('sha256', $readback['content']))
+                && $readback['mode'] === $snapshot['mode']
+                && $readback['uid'] === $snapshot['uid']
+                && $readback['gid'] === $snapshot['gid'];
+        } catch (Throwable) {
+            $verified = false;
+        }
+        if (! $verified) {
+            return [
+                'status' => 'outcome_unknown',
+                'complete' => false,
+                'possible_remote_effect' => true,
+                'next_step' => 'The write was reported complete but independent readback/identity verification failed; inspect before any recovery.',
+                ...$plan,
+            ];
+        }
+
+        return [
+            'status' => 'completed',
+            'complete' => true,
+            'file_modified' => true,
+            'syntax_validated' => false,
+            'service_reloaded' => false,
+            'service_healthy' => null,
+            'published_sha256' => $afterSha,
+            'readback_verified' => true,
+            'owner_and_mode_verified' => true,
+            'observed_at' => now('UTC')->toIso8601String(),
+            ...$plan,
+        ];
+    }
+
+    /** @return array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed} */
+    private function patchSnapshot(User $user, Target $target, string $path, bool $patchContinuation = false): array
+    {
         $this->validatePath($path);
         $maxBytes = $this->settings->sshFileLimits()['write_bytes'];
 
@@ -262,7 +354,7 @@ final readonly class SshFileRuntime
                 $sftp->disableStatCache();
 
                 return $this->readPatchSnapshot($sftp, $path, $maxBytes);
-            });
+            }, patchContinuation: $patchContinuation);
     }
 
     /** @return array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed} */
@@ -324,6 +416,24 @@ final readonly class SshFileRuntime
         ?string $expectedTargetBinding = null, bool $preserveOriginalOwner = false,
         ?string $expectedCredentialDispatch = null, ?Closure $admitRemoteEffect = null,
         ?array $expectedPatchSource = null,
+    ): array {
+        return $this->writeInternal(
+            $user, $target, $path, $contentBase64, $overwrite, $expectedSize, $expectedMtime,
+            $expectedTargetBinding, $preserveOriginalOwner, $expectedCredentialDispatch,
+            $admitRemoteEffect, $expectedPatchSource,
+        );
+    }
+
+    /**
+     * @param  array{sha256:string,mode:string,uid:mixed,gid:mixed}|null  $expectedPatchSource
+     * @return array<string,mixed>
+     */
+    private function writeInternal(
+        User $user, Target $target, string $path, string $contentBase64,
+        bool $overwrite = false, ?int $expectedSize = null, ?int $expectedMtime = null,
+        ?string $expectedTargetBinding = null, bool $preserveOriginalOwner = false,
+        ?string $expectedCredentialDispatch = null, ?Closure $admitRemoteEffect = null,
+        ?array $expectedPatchSource = null, bool $patchContinuation = false,
     ): array {
         $this->validatePath($path);
         if ($path === '/' || str_ends_with($path, '/')
@@ -636,7 +746,8 @@ final readonly class SshFileRuntime
                     'overwrote' => $overwrite,
                 ];
             }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch,
-            admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $expectedPatchSource === null ? [] : [GatewayPermission::SshFileRead]);
+            admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $expectedPatchSource === null ? [] : [GatewayPermission::SshFileRead],
+            patchContinuation: $patchContinuation);
     }
 
     /** @param Closure(SFTP,string,SshTargetConfig,Closure():void,string,int):array<string,mixed> $operation
@@ -648,6 +759,7 @@ final readonly class SshFileRuntime
         Closure $operation, ?int $deadlineNs = null, ?string $expectedTargetBinding = null,
         ?string $expectedCredentialDispatch = null, ?string $expectedExecution = null,
         ?Closure $admitRemoteEffect = null, array $additionalPermissions = [],
+        bool $patchContinuation = false,
     ): array {
         // This is an end-to-end budget, including admission and credential
         // lookups, not a fresh timeout for each SFTP packet or path operation.
@@ -665,7 +777,7 @@ final readonly class SshFileRuntime
             throw new SshTargetConnectionException('target_not_found');
         }
 
-        return $this->admission->run((string) $target->getKey(), function () use (
+        $dispatch = function () use (
             $context, $user, $target, $operation, $deadlineNs, $expectedTargetBinding, $expectedCredentialDispatch, $expectedExecution, $admitRemoteEffect, $permissions,
         ): array {
             $this->ensureFileDeadline($deadlineNs);
@@ -744,7 +856,12 @@ final readonly class SshFileRuntime
                 $deadlineNs,
                 $route, $relay, $guard,
             );
-        }, $deadlineNs);
+        };
+
+        // Only the private publication/readback stages of patch() may use
+        // its already reserved rate unit. All other callers reserve normally.
+        // Every dispatch still passes the same fresh native authority checks.
+        return $patchContinuation ? $dispatch() : $this->admission->run((string) $target->getKey(), $dispatch, $deadlineNs);
     }
 
     /**

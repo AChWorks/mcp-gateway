@@ -31,108 +31,47 @@ final readonly class SshFilePatchService
             throw new SshTargetConnectionException('invalid_input');
         }
 
-        $snapshot = $this->snapshot($user, $target, $path);
-        $before = $snapshot['content'];
-        if (! mb_check_encoding($before, 'UTF-8') || str_contains($before, "\0")) {
-            throw new SshTargetConnectionException('unsupported_binary_file');
-        }
-        $beforeSha = hash('sha256', $before);
-        if ($expectedSha256 !== null && ! hash_equals($expectedSha256, $beforeSha)) {
-            throw new SshTargetConnectionException('source_changed');
-        }
-        if (substr_count($before, $find) !== 1) {
-            throw new SshTargetConnectionException('patch_match_not_unique');
-        }
+        return $this->files->patch($user, $target, $path,
+            function (array $snapshot) use ($path, $find, $replace, $apply, $expectedSha256): array {
+                $before = $snapshot['content'];
+                if (! mb_check_encoding($before, 'UTF-8') || str_contains($before, "\0")) {
+                    throw new SshTargetConnectionException('unsupported_binary_file');
+                }
+                $beforeSha = hash('sha256', $before);
+                if ($expectedSha256 !== null && ! hash_equals($expectedSha256, $beforeSha)) {
+                    throw new SshTargetConnectionException('source_changed');
+                }
+                if (substr_count($before, $find) !== 1) {
+                    throw new SshTargetConnectionException('patch_match_not_unique');
+                }
 
-        $offset = strpos($before, $find);
-        $after = substr_replace($before, $replace, $offset, strlen($find));
-        if (strlen($after) > $this->maxFileBytes()) {
-            throw new SshTargetConnectionException('inline_patch_window_exceeded');
-        }
-        $afterSha = hash('sha256', $after);
-        $plan = [
-            'path' => $path,
-            'source' => 'sftp',
-            'baseline_sha256' => $beforeSha,
-            'proposed_sha256' => $afterSha,
-            'source_size' => $snapshot['size'],
-            'source_mtime' => $snapshot['mtime'],
-            'source_mode' => $snapshot['mode'],
-            'source_uid' => $snapshot['uid'],
-            'source_gid' => $snapshot['gid'],
-            'owner_preservation' => 'must_match_or_reject',
-            'source_consistency' => 'sha256_preflight_plus_best_effort_size_mtime_not_atomic_cas',
-            'diff' => $this->diff($path, $before, $after),
-            'change_required' => ! hash_equals($beforeSha, $afterSha),
-        ];
-        if (! $apply || ! $plan['change_required']) {
-            return [
-                'status' => 'preview',
-                'observed_at' => now('UTC')->toIso8601String(),
-                'complete' => true,
-                'remote_mutation' => false,
-                ...$plan,
-            ];
-        }
+                $offset = strpos($before, $find);
+                $after = substr_replace($before, $replace, $offset, strlen($find));
+                if (strlen($after) > $this->maxFileBytes()) {
+                    throw new SshTargetConnectionException('inline_patch_window_exceeded');
+                }
+                $afterSha = hash('sha256', $after);
+                $plan = [
+                    'path' => $path,
+                    'source' => 'sftp',
+                    'baseline_sha256' => $beforeSha,
+                    'proposed_sha256' => $afterSha,
+                    'source_size' => $snapshot['size'],
+                    'source_mtime' => $snapshot['mtime'],
+                    'source_mode' => $snapshot['mode'],
+                    'source_uid' => $snapshot['uid'],
+                    'source_gid' => $snapshot['gid'],
+                    'owner_preservation' => 'must_match_or_reject',
+                    'source_consistency' => 'sha256_preflight_plus_best_effort_size_mtime_not_atomic_cas',
+                    'diff' => $this->diff($path, $before, $after),
+                    'change_required' => ! hash_equals($beforeSha, $afterSha),
+                ];
 
-        $write = $this->files->write(
-            $user, $target, $path, base64_encode($after), true,
-            $snapshot['size'], $snapshot['mtime'],
-            preserveOriginalOwner: true,
-            expectedPatchSource: [
-                'sha256' => $beforeSha,
-                'mode' => $snapshot['mode'],
-                'uid' => $snapshot['uid'],
-                'gid' => $snapshot['gid'],
-            ],
-        );
-        if ($write['status'] !== 'completed') {
-            // Even if staging cleanup succeeded, uncertain publication must
-            // never be retried or misreported as a confirmed rollback.
-            return [
-                'status' => 'outcome_unknown',
-                'complete' => false,
-                'possible_remote_effect' => true,
-                'next_step' => 'Inspect the exact remote file hash and service state; do not replay automatically.',
-                '__diagnostic_context' => $write['__diagnostic_context'] ?? [],
-                ...$plan,
-            ];
-        }
-
-        // Independent new SFTP session; verify AFTER publication, not just
-        // the writer's staging readback. No automatic replay on lost response.
-        try {
-            $readback = $this->snapshot($user, $target, $path);
-            $verified = hash_equals($afterSha, hash('sha256', $readback['content']))
-                && $readback['mode'] === $snapshot['mode']
-                && $readback['uid'] === $snapshot['uid']
-                && $readback['gid'] === $snapshot['gid'];
-        } catch (\Throwable) {
-            $verified = false;
-        }
-        if (! $verified) {
-            return [
-                'status' => 'outcome_unknown',
-                'complete' => false,
-                'possible_remote_effect' => true,
-                'next_step' => 'The write was reported complete but independent readback/identity verification failed; inspect before any recovery.',
-                ...$plan,
-            ];
-        }
-
-        return [
-            'status' => 'completed',
-            'complete' => true,
-            'file_modified' => true,
-            'syntax_validated' => false,
-            'service_reloaded' => false,
-            'service_healthy' => null,
-            'published_sha256' => $afterSha,
-            'readback_verified' => true,
-            'owner_and_mode_verified' => true,
-            'observed_at' => now('UTC')->toIso8601String(),
-            ...$plan,
-        ];
+                return [
+                    'plan' => $plan,
+                    'replacement' => $apply && $plan['change_required'] ? $after : null,
+                ];
+            });
     }
 
     /** @return array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed} */
