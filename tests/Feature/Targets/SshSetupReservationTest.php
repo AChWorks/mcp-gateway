@@ -375,8 +375,17 @@ final class SshSetupReservationTest extends TestCase
         }
     }
 
+    public static function databaseCacheLockTableCases(): array
+    {
+        return [
+            'existing default table with unset environment' => [null, 'cache_locks'],
+            'explicit custom lock table' => ['setup_fixture_locks', 'setup_fixture_locks'],
+        ];
+    }
+
     #[Group('database-concurrency')]
-    public function test_optional_database_cache_uses_actual_lock_column_width_not_a_global_ceiling(): void
+    #[DataProvider('databaseCacheLockTableCases')]
+    public function test_optional_database_cache_uses_actual_lock_column_width_not_a_global_ceiling(?string $configuredLockTable, string $lockTable): void
     {
         // Test-owned tables only, under the same independent database guard.
         Schema::create('setup_fixture_cache', static function (Blueprint $table): void {
@@ -384,7 +393,7 @@ final class SshSetupReservationTest extends TestCase
             $table->text('value');
             $table->integer('expiration');
         });
-        Schema::create('setup_fixture_locks', static function (Blueprint $table): void {
+        Schema::create($lockTable, static function (Blueprint $table): void {
             $table->string('key')->primary();
             $table->string('owner');
             $table->integer('expiration');
@@ -397,18 +406,35 @@ final class SshSetupReservationTest extends TestCase
             'cache.stores.database.connection' => DB::getDefaultConnection(),
             'cache.stores.database.lock_connection' => DB::getDefaultConnection(),
             'cache.stores.database.table' => 'setup_fixture_cache',
-            'cache.stores.database.lock_table' => 'setup_fixture_locks',
-            'ssh.setup.connect_seconds' => 60,
-            'ssh.setup.handshake_seconds' => 90,
+            'cache.stores.database.lock_table' => $configuredLockTable,
+            'ssh.setup.connect_seconds' => 5,
+            'ssh.setup.handshake_seconds' => 8,
             'ssh.verification.lease_seconds' => 30,
         ]);
         Cache::purge('database');
         $admission = new SshConnectionAdmission;
         $target = 'database-representation-fixture';
         try {
+            // Exercise the deployed default setup as well as the selected
+            // wider profile, using the actual resolved Laravel lock table.
+            Carbon::setTestNow(Carbon::parse('2026-12-06 21:00:00', 'UTC'));
+            self::assertSame($configuredLockTable, config('cache.stores.database.lock_table'));
+            self::assertSame('normal', $admission->run($target, static function () use ($lockTable): string {
+                self::assertSame(now()->getTimestamp() + 30, (int) DB::table($lockTable)->sole()->expiration);
+
+                return 'normal';
+            }));
+            self::assertSame(0, DB::table($lockTable)->count());
+            config()->set(['ssh.setup.connect_seconds' => 60, 'ssh.setup.handshake_seconds' => 90]);
+            self::assertSame('widened', $admission->run($target, static function () use ($lockTable): string {
+                self::assertSame(now()->getTimestamp() + 249, (int) DB::table($lockTable)->sole()->expiration);
+
+                return 'widened';
+            }));
+            self::assertSame(0, DB::table($lockTable)->count());
             Carbon::setTestNow(Carbon::createFromTimestampUTC(2147483647 - 249));
-            self::assertSame('exact', $admission->run($target, static function (): string {
-                self::assertSame(2147483647, (int) DB::table('setup_fixture_locks')->sole()->expiration);
+            self::assertSame('exact', $admission->run($target, static function () use ($lockTable): string {
+                self::assertSame(2147483647, (int) DB::table($lockTable)->sole()->expiration);
 
                 return 'exact';
             }));
@@ -423,24 +449,24 @@ final class SshSetupReservationTest extends TestCase
                     self::assertTrue($exception->diagnostics['request_not_sent']);
                 }
             } else {
-                self::assertSame('extended', $admission->run($target, static function (): string {
-                    self::assertSame(2147483648, (int) DB::table('setup_fixture_locks')->sole()->expiration);
+                self::assertSame('extended', $admission->run($target, static function () use ($lockTable): string {
+                    self::assertSame(2147483648, (int) DB::table($lockTable)->sole()->expiration);
 
                     return 'extended';
                 }));
             }
-            self::assertSame(0, DB::table('setup_fixture_locks')->count());
+            self::assertSame(0, DB::table($lockTable)->count());
             // A real wider configured column must not inherit a signed INT
             // limit. No production cache migration or schema change.
-            Schema::table('setup_fixture_locks', static function (Blueprint $table): void {
+            Schema::table($lockTable, static function (Blueprint $table): void {
                 $table->bigInteger('expiration')->change();
             });
-            self::assertSame('wide', $admission->run($target, static function (): string {
-                self::assertSame(2147483648, (int) DB::table('setup_fixture_locks')->sole()->expiration);
+            self::assertSame('wide', $admission->run($target, static function () use ($lockTable): string {
+                self::assertSame(2147483648, (int) DB::table($lockTable)->sole()->expiration);
 
                 return 'wide';
             }));
-            self::assertSame(0, DB::table('setup_fixture_locks')->count());
+            self::assertSame(0, DB::table($lockTable)->count());
         } finally {
             Carbon::setTestNow();
             Cache::purge('database');

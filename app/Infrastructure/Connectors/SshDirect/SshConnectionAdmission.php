@@ -111,7 +111,9 @@ final class SshConnectionAdmission
             // Laravel's usual signed INT schema or imposing it on all stores.
             $connection = $store->getLockConnection() ?? $store->getConnection();
             if ($connection instanceof MySqlConnection) {
-                $table = (string) config('cache.stores.'.Cache::getDefaultDriver().'.lock_table', 'cache_locks');
+                // Match Laravel CacheManager's NULL fallback as well as an
+                // absent key; the optional environment value may be unset.
+                $table = (string) (config('cache.stores.'.Cache::getDefaultDriver().'.lock_table') ?? 'cache_locks');
                 $type = strtolower($connection->getSchemaBuilder()->getColumnType($table, 'expiration', true));
                 if (preg_match('/^(tinyint|smallint|mediumint|int|integer|bigint)\b/', $type, $matches) === 1) {
                     $bits = match ($matches[1]) {
