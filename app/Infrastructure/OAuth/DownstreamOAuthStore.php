@@ -108,8 +108,14 @@ final class DownstreamOAuthStore
         return $credential;
     }
 
+    /**
+     * Claim rotating material before dispatch. Only providers with timed
+     * recovery need a persisted request-timeout snapshot (WordPress).
+     * Personal OAuth retains the claim until settlement or explicit recovery,
+     * independently of the request budget's representation.
+     */
     public static function beginRefresh(DownstreamOAuthGrantScope $scope, TargetCredential $credential,
-        int $generation, int $requestTimeoutSeconds): string
+        int $generation, ?int $requestTimeoutSeconds): string
     {
         self::requireTransaction();
         if (! self::currentCredential($scope, $credential, $generation) || $scope->revocationIntents()->exists()) {

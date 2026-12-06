@@ -15,15 +15,18 @@ use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
 use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
 use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 final class RestApiConnectorTest extends TestCase
@@ -709,6 +712,105 @@ final class RestApiConnectorTest extends TestCase
         self::assertNull(DownstreamOAuthProfile::forTarget($target));
         self::assertFalse($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
         self::assertSame(6, $domainRequests);
+    }
+
+    #[Group('database-concurrency')]
+    public function test_expired_personal_rest_grant_refreshes_with_request_budget_beyond_legacy_snapshot_capacity(): void
+    {
+        config()->set([
+            'bridge.client.redirect_uri' => 'https://gateway.example.test/oauth/targets/callback',
+            'api_http.rest_operation.connect_seconds' => 2,
+            'api_http.rest_operation.request_seconds' => 5,
+            'api_http.rest_operation.aggregate_seconds' => 180,
+        ]);
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'user_oauth']);
+        $oauth = app(GenericRestOAuth::class);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $issuer = 'https://auth.example.test/issuer';
+        $authorize = static fn () => true;
+        $oauth->configure($target, $authorize, $oauth->revision($target), $issuer, [
+            'issuer' => $issuer, 'authorization_endpoint' => 'https://auth.example.test/authorize',
+            'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'response_types_supported' => ['code'], 'code_challenge_methods_supported' => ['S256'],
+            'token_endpoint_auth_methods_supported' => ['none'],
+        ], 'personal-client', 'none', null, ['read'], null);
+        $target->refresh();
+        $binding = $oauth->binding($target, $owner, $authorize);
+        $url = $oauth->link($target, $owner, $authorize, 'fixture-session');
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $params);
+        $calls = [];
+        $timeouts = [];
+        $original = null;
+        Http::globalMiddleware(static function (callable $handler) use (&$timeouts): callable {
+            return static function ($request, array $options) use ($handler, &$timeouts) {
+                if ((string) $request->getUri() === 'https://auth.example.test/token') {
+                    $timeouts[] = [$options['connect_timeout'], $options['timeout']];
+                }
+
+                return $handler($request, $options);
+            };
+        });
+        Http::fake(function (Request $request) use ($binding, $params, &$original, &$calls) {
+            if ($request->url() === 'https://auth.example.test/token') {
+                if ($request['grant_type'] === 'authorization_code') {
+                    $calls[] = 'code';
+                    self::assertSame($params['code_challenge'], rtrim(strtr(base64_encode(hash('sha256', $request['code_verifier'], true)), '+/', '-_'), '='));
+
+                    return Http::response([
+                        'token_type' => 'Bearer', 'access_token' => 'expired-access', 'refresh_token' => 'old-refresh', 'expires_in' => 0,
+                    ]);
+                }
+                $calls[] = 'refresh';
+                self::assertSame('refresh_token', $request['grant_type']);
+                self::assertSame('old-refresh', $request['refresh_token']);
+                $intent = $binding->scope->refreshIntents()->sole();
+                self::assertSame($original->credential->id, $intent->credential_id);
+                self::assertSame(1, (int) $intent->generation);
+                self::assertSame(1, (int) $intent->attempts);
+                self::assertNull($intent->request_timeout_seconds, 'Personal refresh does not use the WordPress recovery-time snapshot.');
+
+                return Http::response([
+                    'token_type' => 'Bearer', 'access_token' => 'rotated-access', 'refresh_token' => 'rotated-refresh', 'expires_in' => 3600,
+                ]);
+            }
+            $calls[] = 'resource';
+            self::assertSame('https://api.example.test/v1/items', $request->url());
+            self::assertSame('POST', $request->method());
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer rotated-access'));
+            self::assertFalse($binding->scope->refreshIntents()->exists());
+
+            // A real authorization challenge must not replay this POST.
+            return Http::response(['error' => 'expired'], 401, ['WWW-Authenticate' => 'Bearer error="invalid_token"']);
+        });
+        $lifecycle->complete($binding, $params['state'], 'fixture-session', $binding->registration->redirectUri, 'fixture-code', $issuer, null);
+        $original = $lifecycle->current($binding);
+        self::assertNotNull($original);
+        self::assertSame(1, $original->generation);
+        self::assertFalse($original->tokens->accessUsable(CarbonImmutable::now()));
+        config()->set([
+            'api_http.rest_operation.request_seconds' => 65536,
+            'api_http.rest_operation.aggregate_seconds' => 3,
+        ]);
+        $result = app(RestApiOperations::class)->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertSame(['code', 'refresh', 'resource'], $calls, json_encode($result));
+        Http::assertSentCount(3);
+        self::assertCount(2, $timeouts);
+        self::assertGreaterThan(0, $timeouts[1][1]);
+        self::assertLessThanOrEqual(3, $timeouts[1][1]);
+        self::assertLessThanOrEqual(min(2, $timeouts[1][1]), $timeouts[1][0]);
+        self::assertFalse($result['ok']);
+        self::assertSame(401, $result['http_status']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        $settled = $lifecycle->current($oauth->binding($target, $owner, $authorize));
+        self::assertNotNull($settled);
+        self::assertSame($original->credential->id, $settled->credential->id);
+        self::assertSame(2, $settled->generation);
+        self::assertSame('rotated-access', $settled->tokens->accessToken());
+        self::assertSame('rotated-refresh', $settled->tokens->refreshToken());
+        self::assertTrue($settled->refreshRequired);
+        self::assertFalse($binding->scope->refreshIntents()->exists());
     }
 
     public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(): void

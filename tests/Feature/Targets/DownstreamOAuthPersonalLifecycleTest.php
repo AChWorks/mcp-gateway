@@ -273,7 +273,18 @@ final class DownstreamOAuthPersonalLifecycleTest extends TestCase
                 self::assertSame($reason, $exception->reason);
             }
         }
-        self::assertTrue($a->scope->refreshIntents()->exists());
+        $intent = $a->scope->refreshIntents()->sole();
+        self::assertNull($intent->request_timeout_seconds);
+        // Older personal claims may carry a numeric snapshot. Neither a
+        // NULL nor a legacy value permits timed replay or a second exchange.
+        $a->scope->refreshIntents()->where('id', $intent->id)->update(['request_timeout_seconds' => 15]);
+        try {
+            $lifecycle->ready($a);
+            self::fail('A legacy personal refresh snapshot cannot authorize replay.');
+        } catch (OutboundRequestException $exception) {
+            self::assertSame('oauth_refresh_pending', $exception->reason);
+        }
+        self::assertSame($intent->id, $a->scope->refreshIntents()->sole()->id);
         self::assertFalse($b->scope->refreshIntents()->exists());
         self::assertSame('access-b', $lifecycle->ready($b)->tokens->accessToken());
         self::assertSame('local_only', $lifecycle->disconnect($a));
