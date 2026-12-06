@@ -1685,6 +1685,35 @@ final class SshFileFixtureTest extends TestCase
         }
     }
 
+    public function test_inline_sftp_read_and_write_verify_delayed_data_within_existing_operation_deadline(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', (int) $this->env('SSH_FIXTURE_PORT_DELAY_READ'), encrypted: false);
+        $commands = app(SshCommandRuntime::class);
+        $runtime = app(SshFileRuntime::class);
+        $path = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/inline-slow-'.bin2hex(random_bytes(6));
+        $payload = "inline-delayed\x00\xff";
+        try {
+            $start = hrtime(true);
+            $write = $runtime->write($owner, $target, $path, base64_encode($payload));
+            self::assertSame('completed', $write['status'], json_encode($write));
+            $elapsed = (hrtime(true) - $start) / 1_000_000_000;
+            self::assertGreaterThan(12, $elapsed, 'Write verification must consume the real delayed READ DATA.');
+            self::assertLessThan(55, $elapsed);
+            $start = hrtime(true);
+            $read = $runtime->read($owner, $target, $path, 0, strlen($payload));
+            $elapsed = (hrtime(true) - $start) / 1_000_000_000;
+            self::assertSame('completed', $read['status']);
+            self::assertSame($payload, base64_decode($read['data'], true));
+            self::assertTrue($read['complete']);
+            self::assertGreaterThan(12, $elapsed);
+            self::assertLessThan(55, $elapsed);
+        } finally {
+            $cleanup = $commands->run($owner, $target, 'rm -f -- '.escapeshellarg($path));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
     /** @return array<string,array{bool,int}> */
     public static function streamedReplyDirections(): array
     {

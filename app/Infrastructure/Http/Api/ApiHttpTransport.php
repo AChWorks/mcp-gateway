@@ -14,7 +14,7 @@ use Closure;
  */
 final readonly class ApiHttpTransport
 {
-    public function __construct(private SafeHttpClient $http) {}
+    public function __construct(private SafeHttpClient $http, private ApiHttpBudgets $budgets) {}
 
     /**
      * @param  array<string, mixed>|ApiWireParameters  $query
@@ -171,7 +171,7 @@ final readonly class ApiHttpTransport
         // Body encoding changes only the payload. Every format has one
         // dispatch boundary with the same trusted destination and route.
         return $this->http->requestApi(
-            $method, $url, $trustedHeaders, $query,
+            $method, $url, $this->budgets->apiRequest(), $trustedHeaders, $query,
             rawBody: $rawBody, contentType: $rawType,
             formFields: $encodedFields, multipartParts: $multipartParts, relay: $relay, beforeDispatch: $beforeDispatch,
         );

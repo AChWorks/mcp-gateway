@@ -6,6 +6,7 @@ use App\Application\Targets\TargetCheckEvidence;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\OAuthEndpoint;
 use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
@@ -36,6 +37,7 @@ final readonly class GenericRestOAuth
 
     public function __construct(
         private RestTargetAuthority $authority,
+        private ApiHttpBudgets $budgets,
         private OutboundTargetPolicy $policy,
         private DownstreamOAuthDiscovery $discovery,
         private DownstreamOAuthLifecycle $lifecycle,
@@ -50,15 +52,7 @@ final readonly class GenericRestOAuth
 
     private function budget(): OutboundHttpBudget
     {
-        $connect = (int) config('bridge.http.connect_timeout_seconds');
-        $request = max($connect, (int) config('bridge.http.request_timeout_seconds'));
-        $duration = max($request, (int) config('generic_mcp.operation_timeout_seconds'));
-        $now = hrtime(true);
-        if ($duration < 1 || $duration > intdiv(PHP_INT_MAX - $now, 1000000000)) {
-            self::fail('invalid_configuration', 'The OAuth HTTP budget is invalid.');
-        }
-
-        return new OutboundHttpBudget($connect, $request, (int) config('bridge.http.max_response_bytes'), $now + $duration * 1000000000);
+        return $this->budgets->restOAuth();
     }
 
     /** @return array<string,mixed> */

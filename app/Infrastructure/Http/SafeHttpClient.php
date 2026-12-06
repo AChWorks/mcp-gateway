@@ -149,7 +149,7 @@ final class SafeHttpClient
      * @param  list<array{name:string,contents:string,filename?:string,headers?:array<string,string>}>|null  $multipartParts
      */
     public function requestApi(
-        string $method, string $url, array $headers = [], array|ApiWireParameters $query = [],
+        string $method, string $url, OutboundHttpBudget $budget, array $headers = [], array|ApiWireParameters $query = [],
         ?string $rawBody = null, ?string $contentType = null,
         ?array $formFields = null, ?array $multipartParts = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
     ): SafeHttpResponse {
@@ -166,9 +166,10 @@ final class SafeHttpClient
             : ($formFields !== null ? 'form' : ($rawBody !== null ? 'raw_body' : 'none'));
         $payload = $multipartParts ?? $formFields ?? $rawBody ?? [];
 
+        // The API connector supplies its existing response budget along
+        // with its time profile. send() still enforces the shared ceiling.
         return $this->send($method, $url, $headers, $payload, $format,
-            responseLimitBytes: min(self::bufferedResponseCeilingBytes(), max(1024, (int) config('bridge.http.api_response_max_bytes', 1048576))),
-            relay: $relay, query: $query, rawContentType: $contentType, beforeDispatch: $beforeDispatch);
+            relay: $relay, query: $query, rawContentType: $contentType, beforeDispatch: $beforeDispatch, budget: $budget);
     }
 
     /** @param array<string, string> $headers */

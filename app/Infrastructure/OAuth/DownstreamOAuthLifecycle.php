@@ -214,7 +214,11 @@ final readonly class DownstreamOAuthLifecycle
             if (! $grant->tokens->refreshUsable(CarbonImmutable::now())) {
                 self::fail('oauth_reconnect_required', 'The provider did not supply a usable refresh token. Reconnect your account.');
             }
-            $intent = DownstreamOAuthStore::beginRefresh($binding->scope, $grant->credential, $grant->generation, $binding->budget->requestSeconds);
+            // Personal OAuth has no elapsed-time recovery of an uncertain
+            // refresh. Persist the identity fence, not a WordPress-specific
+            // timeout snapshot. The binding's actual HTTP budget still
+            // controls the exchange below.
+            $intent = DownstreamOAuthStore::beginRefresh($binding->scope, $grant->credential, $grant->generation, requestTimeoutSeconds: null);
 
             return [$grant, new DownstreamOAuthRefreshIdentity($binding->scope, $binding->target, $grant->credential, $intent, $grant->generation)];
         });

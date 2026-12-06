@@ -79,14 +79,10 @@ final readonly class SshCommandRuntime
             throw new SshTargetConnectionException('invalid_input');
         }
 
-        // A finite FPM/LSAPI worker that cannot reach the selected timeout
-        // must fail before attempting a possibly effectful remote command.
-        // An unlimited CLI/worker (0) is allowed; proxy/client hop limits
-        // still require separately measured operator qualification.
-        $workerSeconds = (int) ini_get('max_execution_time');
-        if ($workerSeconds > 0 && $workerSeconds < $timeoutSeconds + 15) {
-            throw new SshTargetConnectionException('timeout_unsupported');
-        }
+        // PHP max_execution_time is not necessarily a wall-clock request
+        // deadline (e.g. Linux execution timers exclude blocking I/O). The
+        // host's actual termination policy remains in force; do not infer an
+        // unsent failure from a selected SSH deadline and that INI value.
 
         // Unlike native exec's execution-phase budget, staged scripts share
         // one absolute deadline from admission through preparation, upload,

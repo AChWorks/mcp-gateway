@@ -4,6 +4,7 @@ namespace Tests\Feature\GenericRest;
 
 use App\Application\Access\VerifiedExecutionContext;
 use App\Application\Discovery\CapabilityDiscovery;
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Targets\Target;
@@ -14,15 +15,20 @@ use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
+use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
 use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
 use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 final class RestApiConnectorTest extends TestCase
@@ -40,6 +46,131 @@ final class RestApiConnectorTest extends TestCase
             }
         });
         Http::preventStrayRequests();
+    }
+
+    public function test_connector_http_profiles_preserve_upgrade_fallback_and_detach_explicit_configuration(): void
+    {
+        config()->set([
+            'bridge.http.connect_timeout_seconds' => 2,
+            'bridge.http.request_timeout_seconds' => 7,
+            'generic_mcp.operation_timeout_seconds' => 90,
+            'api_http.api.connect_seconds' => null,
+            'api_http.api.request_seconds' => null,
+            'api_http.rest_operation.connect_seconds' => null,
+            'api_http.rest_operation.request_seconds' => null,
+            'api_http.rest_operation.aggregate_seconds' => null,
+        ]);
+        DB::table('operational_settings')->where('id', 1)->update([
+            'wp_connect_timeout_seconds' => 3, 'wp_request_timeout_seconds' => 21,
+        ]);
+        $this->app->forgetInstance(OperationalSettings::class);
+        [$target, $owner] = $this->fixture([
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/root.json',
+        ]);
+        $oauthTarget = app(GenericRestTargetAdapter::class)->register($this->input([
+            'target_id' => 'rest-oauth-budget-fixture', 'rest_auth_mode' => 'user_oauth',
+        ]), $owner);
+        $issuer = 'https://auth.example.test/issuer';
+        $timeouts = [];
+        Http::globalMiddleware(static function (callable $handler) use (&$timeouts): callable {
+            return static function ($request, array $options) use ($handler, &$timeouts) {
+                $timeouts[$request->getMethod().' '.(string) $request->getUri()][] = [$options['connect_timeout'], $options['timeout']];
+
+                return $handler($request, $options);
+            };
+        });
+        Http::fake(static fn (Request $request) => match ($request->url()) {
+            'https://spec.example.test/root.json' => Http::response([
+                'openapi' => '3.1.0', 'info' => ['title' => 'Budget', 'version' => '1'],
+                'paths' => ['/items' => ['$ref' => 'items.json']],
+            ]),
+            'https://spec.example.test/items.json' => Http::response(['get' => ['responses' => ['200' => ['description' => 'OK']]]]),
+            'https://auth.example.test/.well-known/oauth-authorization-server/issuer' => Http::response(['issuer' => $issuer]),
+            default => Http::response(['ok' => true]),
+        });
+        foreach ([[3, 21, 2, 7], [4, 11, 6, 17], [4, 11, 6, 17]] as $index => [$apiConnect, $apiRequest, $restConnect, $restRequest]) {
+            if ($index === 1) {
+                config()->set([
+                    'api_http.api.connect_seconds' => '4',
+                    'api_http.api.request_seconds' => '11',
+                    'api_http.rest_operation.connect_seconds' => '6',
+                    'api_http.rest_operation.request_seconds' => '17',
+                    'api_http.rest_operation.aggregate_seconds' => '42',
+                ]);
+            } elseif ($index === 2) {
+                config()->set([
+                    'bridge.http.connect_timeout_seconds' => 1,
+                    'bridge.http.request_timeout_seconds' => 3,
+                    'generic_mcp.operation_timeout_seconds' => 2,
+                ]);
+                DB::table('operational_settings')->where('id', 1)->update([
+                    'wp_connect_timeout_seconds' => 1, 'wp_request_timeout_seconds' => 2,
+                ]);
+                $this->app->forgetInstance(OperationalSettings::class);
+            }
+            $timeouts = [];
+            $ops = app(RestApiOperations::class);
+            self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
+            app(GenericRestTargetAdapter::class)->checkReachability($target->fresh());
+            $catalog = $ops->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/items');
+            self::assertTrue($catalog['ok'], json_encode($catalog));
+            self::assertSame(1, $catalog['total']);
+            self::assertSame($issuer, app(GenericRestOAuth::class)->discover($oauthTarget, static fn () => true, $issuer)['issuer']);
+            foreach ([
+                'GET https://api.example.test/v1/items' => [$apiConnect, $apiRequest],
+                'HEAD https://api.example.test/v1' => [$apiConnect, $apiRequest],
+                'GET https://spec.example.test/root.json' => [$restConnect, $restRequest],
+                'GET https://spec.example.test/items.json' => [$restConnect, $restRequest],
+                'GET https://auth.example.test/.well-known/oauth-authorization-server/issuer' => [$restConnect, $restRequest],
+            ] as $key => [$connect, $request]) {
+                self::assertCount(1, $timeouts[$key] ?? [], $key);
+                self::assertEqualsWithDelta($connect, $timeouts[$key][0][0], 0.01, $key);
+                self::assertLessThanOrEqual($request, $timeouts[$key][0][1], $key);
+                self::assertGreaterThan($request - 1, $timeouts[$key][0][1], $key);
+            }
+        }
+    }
+
+    public function test_rest_document_graph_consumes_one_explicit_aggregate_budget(): void
+    {
+        config()->set([
+            'api_http.rest_operation.connect_seconds' => 5,
+            'api_http.rest_operation.request_seconds' => 5,
+            'api_http.rest_operation.aggregate_seconds' => 2,
+        ]);
+        [$target, $owner] = $this->fixture([
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/root.json',
+        ]);
+        $timeouts = [];
+        Http::globalMiddleware(static function (callable $handler) use (&$timeouts): callable {
+            return static function ($request, array $options) use ($handler, &$timeouts) {
+                $timeouts[] = [$options['connect_timeout'], $options['timeout']];
+
+                return $handler($request, $options);
+            };
+        });
+        Http::fake(static function (Request $request) {
+            if (str_ends_with($request->url(), '/root.json')) {
+                usleep(650_000);
+
+                return Http::response([
+                    'openapi' => '3.1.0', 'info' => ['title' => 'Budget', 'version' => '1'],
+                    'paths' => ['/items' => ['$ref' => 'items.json']],
+                ]);
+            }
+
+            return Http::response(['get' => ['responses' => ['200' => ['description' => 'OK']]]]);
+        });
+        $result = app(RestApiOperations::class)->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/items');
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame(1, $result['total']);
+        self::assertCount(2, $timeouts);
+        self::assertLessThanOrEqual(2, $timeouts[0][1]);
+        self::assertLessThan($timeouts[0][1] - 0.6, $timeouts[1][1]);
+        foreach ($timeouts as [$connect, $request]) {
+            self::assertGreaterThan(0, $request);
+            self::assertLessThanOrEqual($request, $connect);
+        }
     }
 
     public function test_direct_request_without_catalog_preserves_wire_parameters_and_secret_binding(): void
@@ -583,6 +714,110 @@ final class RestApiConnectorTest extends TestCase
         self::assertNull(DownstreamOAuthProfile::forTarget($target));
         self::assertFalse($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
         self::assertSame(6, $domainRequests);
+    }
+
+    // The MariaDB group includes independent migration/race fixtures that
+    // rebuild and commit outside RefreshDatabase. Do not seed the parent
+    // process's migrated-schema cache before those fixtures run.
+    #[Group('database-concurrency')]
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
+    public function test_expired_personal_rest_grant_refreshes_with_request_budget_beyond_legacy_snapshot_capacity(): void
+    {
+        config()->set([
+            'bridge.client.redirect_uri' => 'https://gateway.example.test/oauth/targets/callback',
+            'api_http.rest_operation.connect_seconds' => 2,
+            'api_http.rest_operation.request_seconds' => 5,
+            'api_http.rest_operation.aggregate_seconds' => 180,
+        ]);
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'user_oauth']);
+        $oauth = app(GenericRestOAuth::class);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $issuer = 'https://auth.example.test/issuer';
+        $authorize = static fn () => true;
+        $oauth->configure($target, $authorize, $oauth->revision($target), $issuer, [
+            'issuer' => $issuer, 'authorization_endpoint' => 'https://auth.example.test/authorize',
+            'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['authorization_code', 'refresh_token'],
+            'response_types_supported' => ['code'], 'code_challenge_methods_supported' => ['S256'],
+            'token_endpoint_auth_methods_supported' => ['none'],
+        ], 'personal-client', 'none', null, ['read'], null);
+        $target->refresh();
+        $binding = $oauth->binding($target, $owner, $authorize);
+        $url = $oauth->link($target, $owner, $authorize, 'fixture-session');
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $params);
+        $calls = [];
+        $timeouts = [];
+        $original = null;
+        Http::globalMiddleware(static function (callable $handler) use (&$timeouts): callable {
+            return static function ($request, array $options) use ($handler, &$timeouts) {
+                if ((string) $request->getUri() === 'https://auth.example.test/token') {
+                    $timeouts[] = [$options['connect_timeout'], $options['timeout']];
+                }
+
+                return $handler($request, $options);
+            };
+        });
+        Http::fake(function (Request $request) use ($binding, $params, &$original, &$calls) {
+            if ($request->url() === 'https://auth.example.test/token') {
+                if ($request['grant_type'] === 'authorization_code') {
+                    $calls[] = 'code';
+                    self::assertSame($params['code_challenge'], rtrim(strtr(base64_encode(hash('sha256', $request['code_verifier'], true)), '+/', '-_'), '='));
+
+                    return Http::response([
+                        'token_type' => 'Bearer', 'access_token' => 'expired-access', 'refresh_token' => 'old-refresh', 'expires_in' => 0,
+                    ]);
+                }
+                $calls[] = 'refresh';
+                self::assertSame('refresh_token', $request['grant_type']);
+                self::assertSame('old-refresh', $request['refresh_token']);
+                $intent = $binding->scope->refreshIntents()->sole();
+                self::assertSame($original->credential->id, $intent->credential_id);
+                self::assertSame(1, (int) $intent->generation);
+                self::assertSame(1, (int) $intent->attempts);
+                self::assertNull($intent->request_timeout_seconds, 'Personal refresh does not use the WordPress recovery-time snapshot.');
+
+                return Http::response([
+                    'token_type' => 'Bearer', 'access_token' => 'rotated-access', 'refresh_token' => 'rotated-refresh', 'expires_in' => 3600,
+                ]);
+            }
+            $calls[] = 'resource';
+            self::assertSame('https://api.example.test/v1/items', $request->url());
+            self::assertSame('POST', $request->method());
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer rotated-access'));
+            self::assertFalse($binding->scope->refreshIntents()->exists());
+
+            // A real authorization challenge must not replay this POST.
+            return Http::response(['error' => 'expired'], 401, ['WWW-Authenticate' => 'Bearer error="invalid_token"']);
+        });
+        $lifecycle->complete($binding, $params['state'], 'fixture-session', $binding->registration->redirectUri, 'fixture-code', $issuer, null);
+        $original = $lifecycle->current($binding);
+        self::assertNotNull($original);
+        self::assertSame(1, $original->generation);
+        self::assertFalse($original->tokens->accessUsable(CarbonImmutable::now()));
+        config()->set([
+            'api_http.rest_operation.request_seconds' => 65536,
+            'api_http.rest_operation.aggregate_seconds' => 3,
+        ]);
+        $result = app(RestApiOperations::class)->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertSame(['code', 'refresh', 'resource'], $calls, json_encode($result));
+        Http::assertSentCount(3);
+        self::assertCount(2, $timeouts);
+        self::assertGreaterThan(0, $timeouts[1][1]);
+        self::assertLessThanOrEqual(3, $timeouts[1][1]);
+        self::assertLessThanOrEqual(min(2, $timeouts[1][1]), $timeouts[1][0]);
+        self::assertFalse($result['ok']);
+        self::assertSame(401, $result['http_status']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        $settled = $lifecycle->current($oauth->binding($target, $owner, $authorize));
+        self::assertNotNull($settled);
+        self::assertSame($original->credential->id, $settled->credential->id);
+        self::assertSame(2, $settled->generation);
+        self::assertSame('rotated-access', $settled->tokens->accessToken());
+        self::assertSame('rotated-refresh', $settled->tokens->refreshToken());
+        self::assertTrue($settled->refreshRequired);
+        self::assertFalse($binding->scope->refreshIntents()->exists());
     }
 
     public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(): void

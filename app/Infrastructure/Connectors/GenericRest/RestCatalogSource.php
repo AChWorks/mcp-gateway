@@ -4,10 +4,10 @@ namespace App\Infrastructure\Connectors\GenericRest;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\Api\ApiCredentialEcho;
+use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
-use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
@@ -17,7 +17,7 @@ use InvalidArgumentException;
 /** Registered optional source and separately bound document authentication. */
 final readonly class RestCatalogSource
 {
-    public function __construct(private SafeHttpClient $http, private OpenApiOperationCatalog $catalog) {}
+    public function __construct(private SafeHttpClient $http, private OpenApiOperationCatalog $catalog, private ApiHttpBudgets $budgets) {}
 
     /** @param Closure():void $guard
      * @param  list<string>  $apiSecrets
@@ -36,12 +36,7 @@ final readonly class RestCatalogSource
         }
         $authentication = RestAuthentication::fromBindings($docAuth['bindings'] ?? []);
         $secrets = ApiCredentialEcho::matchKeys([...$apiSecrets, ...$authentication->secrets()]);
-        $connect = (int) config('bridge.http.connect_timeout_seconds');
-        $timeout = max($connect, (int) config('bridge.http.request_timeout_seconds'));
-        // Reuse the installed outbound operation deadline, not one
-        // independent timeout per arbitrary reference graph edge.
-        $operation = max($timeout, (int) config('generic_mcp.operation_timeout_seconds'));
-        $budget = new OutboundHttpBudget($connect, $timeout, $remaining, hrtime(true) + $operation * 1_000_000_000);
+        $budget = $this->budgets->restCatalog($remaining);
         $read = function (string $uri) use ($config, $origin, $origins, $authentication, $guard, $relay, $budget, $secrets, &$remaining): ?string {
             $guard();
             if (hrtime(true) >= $budget->deadlineNs) {
