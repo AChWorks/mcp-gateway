@@ -359,7 +359,7 @@ Registered Generic MCP Targets use their own configurable budget, independent of
 
 | Key | Source default / optional example | Effect / operator note |
 | --- | --- | --- |
-| `GATEWAY_MCP_CONNECT_TIMEOUT_SECONDS` | 5 | Connection timeout (seconds) |
+| `GATEWAY_MCP_CONNECT_TIMEOUT_SECONDS` | 5 | Connection timeout (seconds), applied consistently to direct and relayed native SSH-backed MCP; the existing overall operation deadline still governs |
 | `GATEWAY_MCP_REQUEST_TIMEOUT_SECONDS` | 120 | Per-request timeout (seconds) |
 | `GATEWAY_MCP_OPERATION_TIMEOUT_SECONDS` | 180 | Entire synchronous discovery/operation budget (seconds) |
 | `GATEWAY_MCP_RESPONSE_MAX_BYTES` | 8388608 | Decoded response budget, subject to existing shared transport capacity |

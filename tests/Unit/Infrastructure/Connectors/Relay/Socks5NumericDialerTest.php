@@ -16,6 +16,7 @@ final class Socks5NumericDialerTest extends TestCase
             [49103, '1.1.1.1', 0, 5],
             [0, '1.1.1.1', 443, 5],
             [49103, '1.1.1.1', 443, 0],
+            [49103, '1.1.1.1', 443, PHP_INT_MAX],
         ] as $args) {
             try {
                 $dialer->connect(...$args);
@@ -34,6 +35,13 @@ final class Socks5NumericDialerTest extends TestCase
     public function test_ipv6_connect_sends_only_numeric_address_and_preserves_tunnel_stream(): void
     {
         $this->fixture('2001:db8::42', 8443, 4, 16);
+    }
+
+    public function test_configured_connection_budget_above_120_seconds_is_supported(): void
+    {
+        // The fixture completes immediately; the selected connection
+        // timeout is a budget, not a sleep or a fixed capacity ceiling.
+        $this->fixture('203.0.113.42', 443, 1, 4, 180);
     }
 
     public function test_socks5_reply_rejection_is_fail_closed(): void
@@ -128,7 +136,7 @@ final class Socks5NumericDialerTest extends TestCase
         fclose($server);
         $started = hrtime(true);
         try {
-            (new Socks5NumericDialer)->connect($port, '203.0.113.42', 443, 3, $started + 300_000_000);
+            (new Socks5NumericDialer)->connect($port, '203.0.113.42', 443, 180, $started + 300_000_000);
             self::fail('Partial relay greeting must not extend the admitted lifetime.');
         } catch (RuntimeException $exception) {
             self::assertSame('relay_handshake_failed', $exception->getMessage());
@@ -138,7 +146,7 @@ final class Socks5NumericDialerTest extends TestCase
         }
     }
 
-    private function fixture(string $destination, int $port, int $expectedType, int $ipLength): void
+    private function fixture(string $destination, int $port, int $expectedType, int $ipLength, int $timeoutSeconds = 3): void
     {
         if (! function_exists('pcntl_fork')) {
             $this->markTestSkipped('Bounded local socket fixture needs pcntl.');
@@ -150,7 +158,7 @@ final class Socks5NumericDialerTest extends TestCase
         $child = pcntl_fork();
         self::assertNotSame(-1, $child);
         if ($child === 0) {
-            $peer = stream_socket_accept($server, 3);
+            $peer = @stream_socket_accept($server, 3);
             if (! is_resource($peer)) {
                 exit(2);
             }
@@ -180,7 +188,7 @@ final class Socks5NumericDialerTest extends TestCase
         fclose($server);
 
         try {
-            $stream = (new Socks5NumericDialer)->connect($listenPort, $destination, $port, 3);
+            $stream = (new Socks5NumericDialer)->connect($listenPort, $destination, $port, $timeoutSeconds);
             self::assertIsResource($stream);
             fwrite($stream, 'PING');
             self::assertSame('PONG', fread($stream, 4));
