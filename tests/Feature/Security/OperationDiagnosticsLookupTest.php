@@ -6,6 +6,7 @@ use App\Application\Access\AccessControl;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshFileMcpToolHandlers;
+use App\Application\Mcp\SshOperatorMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
@@ -546,6 +547,10 @@ final class OperationDiagnosticsLookupTest extends TestCase
         $this->assertSshAdmissionError($owner,
             app(SshFileMcpToolHandlers::class)
                 ->stat($owner, $target->target_id, '/tmp/no-sftp-call'),
+            'admission_unavailable');
+        $this->assertSshAdmissionError($owner,
+            app(SshOperatorMcpToolHandlers::class)
+                ->patch($owner, $target->target_id, '/tmp/no-patch-call', 'before', 'after', true, hash('sha256', 'before')),
             'admission_unavailable');
     }
 

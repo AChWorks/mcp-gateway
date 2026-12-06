@@ -27,7 +27,12 @@ final readonly class SshFileAdmission
         } catch (SshTargetConnectionException $exception) {
             throw $exception;
         } catch (Throwable) {
-            throw new SshTargetConnectionException('admission_unavailable');
+            throw new SshTargetConnectionException('admission_unavailable', [
+                'failure_origin' => 'gateway_admission',
+                'failure_stage' => 'admission',
+                'request_not_sent' => true,
+                'retry_safe' => true,
+            ]);
         }
 
         return $operation();

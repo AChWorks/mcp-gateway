@@ -4,6 +4,7 @@ namespace Tests\Feature\Targets;
 
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Mcp\SshOperatorMcpToolHandlers;
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshFilePatchService;
 use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshTargetConnectionException;
@@ -11,10 +12,14 @@ use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
+use App\Infrastructure\Connectors\SshDirect\SshFileAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Models\User;
+use Closure;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 /** Actual OpenSSH, bound to an isolated loopback fixture on the disposable CI runner. */
@@ -383,6 +388,208 @@ PY;
         } finally {
             $this->command($owner, $normal, 'rm -f -- '.escapeshellarg($path));
         }
+    }
+
+    /** @return array<string,array{int,int,bool}> */
+    public static function patchRateCases(): array
+    {
+        return [
+            'default three remaining' => [30, 27, true],
+            'default two remaining' => [30, 28, true],
+            'default last unit' => [30, 29, true],
+            'default exhausted' => [30, 30, false],
+            'configured one' => [1, 0, true],
+            'configured two last unit' => [2, 1, true],
+        ];
+    }
+
+    #[DataProvider('patchRateCases')]
+    public function test_real_patch_consumes_one_shared_logical_rate_unit(int $limit, int $previous, bool $admitted): void
+    {
+        $owner = $this->owner();
+        $target = $this->patchRateTarget();
+        $path = '/tmp/gw-patch-rate-'.bin2hex(random_bytes(12));
+        $key = 'ssh-file:'.hash('sha256', (string) $target->getKey()).':rate';
+        $files = app(SshFileRuntime::class);
+        try {
+            self::assertSame('completed', $files->write($owner, $target, $path, base64_encode('value=before'))['status']);
+            RateLimiter::clear($key);
+            if ($limit !== 30) {
+                app(OperationalSettings::class)->save($owner, ['ssh_file_operations_per_minute' => $limit], 0);
+            }
+            $this->freezeTime();
+            for ($i = 0; $i < $previous; $i++) {
+                app(SshFileAdmission::class)->run((string) $target->getKey(), static fn () => true);
+            }
+
+            $dials = 0;
+            $competingDenied = false;
+            $this->observePatchDials(function () use (&$dials, &$competingDenied, $files, $owner, $target, $path, $limit, $previous): void {
+                $dials++;
+                if ($dials === 2 && $previous + 1 === $limit) {
+                    // An ordinary call on the same Target does NOT inherit
+                    // this patch's internal continuation, even mid-apply.
+                    try {
+                        $files->stat($owner, $target, $path);
+                        self::fail('Ordinary call exceeded its shared rate budget.');
+                    } catch (SshTargetConnectionException $exception) {
+                        self::assertSame('rate_limited', $exception->reason);
+                        $competingDenied = true;
+                    }
+                }
+            });
+            try {
+                $result = app(SshFilePatchService::class)->patch(
+                    $owner, $target, $path, 'before', 'after', true, hash('sha256', 'value=before'),
+                );
+                self::assertTrue($admitted);
+                self::assertSame('completed', $result['status']);
+                self::assertTrue($result['readback_verified']);
+                self::assertTrue($result['owner_and_mode_verified']);
+                self::assertSame(3, $dials);
+                self::assertSame($previous + 1, RateLimiter::attempts($key));
+                self::assertSame($previous + 1 === $limit, $competingDenied);
+            } catch (SshTargetConnectionException $exception) {
+                self::assertFalse($admitted, $exception->reason);
+                self::assertSame('rate_limited', $exception->reason);
+                self::assertTrue($exception->diagnostics['request_not_sent']);
+                self::assertSame(0, $dials);
+                self::assertSame($previous, RateLimiter::attempts($key));
+            }
+            self::assertSame($admitted ? 'value=after' : 'value=before',
+                $this->command($owner, $target, 'cat -- '.escapeshellarg($path))['stdout']);
+        } finally {
+            $this->travelBack();
+            RateLimiter::clear($key);
+            $this->command($owner, $target, 'rm -f -- '.escapeshellarg($path));
+        }
+    }
+
+    public function test_real_patch_preview_and_apply_each_reserve_and_do_not_leak_continuation(): void
+    {
+        $owner = $this->owner();
+        $target = $this->patchRateTarget();
+        $path = '/tmp/gw-patch-preview-'.bin2hex(random_bytes(12));
+        $key = 'ssh-file:'.hash('sha256', (string) $target->getKey()).':rate';
+        $files = app(SshFileRuntime::class);
+        try {
+            self::assertSame('completed', $files->write($owner, $target, $path, base64_encode('value=before'))['status']);
+            RateLimiter::clear($key);
+            app(OperationalSettings::class)->save($owner, ['ssh_file_operations_per_minute' => 2], 0);
+            $this->freezeTime();
+            $patch = app(SshFilePatchService::class);
+            $preview = $patch->patch($owner, $target, $path, 'before', 'after');
+            self::assertSame('preview', $preview['status']);
+            self::assertFalse($preview['remote_mutation']);
+            self::assertSame(1, RateLimiter::attempts($key));
+            $apply = $patch->patch($owner, $target, $path, 'before', 'after', true, $preview['baseline_sha256']);
+            self::assertSame('completed', $apply['status']);
+            self::assertSame(2, RateLimiter::attempts($key));
+            // Even a subsequent public write carrying the patch preconditions
+            // is still an ordinary separately admitted file operation.
+            foreach ([
+                fn () => $files->readForPatch($owner, $target, $path),
+                fn () => $files->write($owner, $target, $path, base64_encode('value=other'), true,
+                    strlen('value=after'), $preview['source_mtime'], preserveOriginalOwner: true,
+                    expectedPatchSource: [
+                        'sha256' => $apply['published_sha256'],
+                        'mode' => $preview['source_mode'],
+                        'uid' => $preview['source_uid'],
+                        'gid' => $preview['source_gid'],
+                    ]),
+                fn () => $patch->patch($owner, $target, $path, 'after', 'other'),
+            ] as $ordinary) {
+                try {
+                    $ordinary();
+                    self::fail('Continuation escaped its logical patch.');
+                } catch (SshTargetConnectionException $exception) {
+                    self::assertSame('rate_limited', $exception->reason);
+                }
+            }
+            self::assertSame('value=after', $this->command($owner, $target, 'cat -- '.escapeshellarg($path))['stdout']);
+        } finally {
+            $this->travelBack();
+            RateLimiter::clear($key);
+            $this->command($owner, $target, 'rm -f -- '.escapeshellarg($path));
+        }
+    }
+
+    public static function patchContinuationFailures(): array
+    {
+        return [
+            'pause before publication login' => [2, 'target_paused', 'value=before'],
+            'pause before readback login' => [3, 'outcome_unknown', 'value=after'],
+        ];
+    }
+
+    #[DataProvider('patchContinuationFailures')]
+    public function test_real_patch_continuation_rechecks_current_authority(int $pauseAt, string $expected, string $contents): void
+    {
+        $owner = $this->owner();
+        $target = $this->patchRateTarget();
+        $path = '/tmp/gw-patch-authority-'.bin2hex(random_bytes(12));
+        $key = 'ssh-file:'.hash('sha256', (string) $target->getKey()).':rate';
+        try {
+            self::assertSame('completed', app(SshFileRuntime::class)->write($owner, $target, $path, base64_encode('value=before'))['status']);
+            RateLimiter::clear($key);
+            app(OperationalSettings::class)->save($owner, ['ssh_file_operations_per_minute' => 1], 0);
+            $dials = 0;
+            $this->observePatchDials(function () use (&$dials, $target, $pauseAt): void {
+                if (++$dials === $pauseAt) {
+                    Target::query()->whereKey($target->getKey())->update(['operations_paused' => true]);
+                }
+            });
+            try {
+                $result = app(SshFilePatchService::class)->patch(
+                    $owner, $target, $path, 'before', 'after', true, hash('sha256', 'value=before'),
+                );
+                self::assertSame('outcome_unknown', $expected);
+                self::assertSame($expected, $result['status']);
+                self::assertFalse($result['complete']);
+                self::assertTrue($result['possible_remote_effect']);
+                self::assertArrayNotHasKey('readback_verified', $result);
+            } catch (SshTargetConnectionException $exception) {
+                self::assertSame('target_paused', $expected);
+                self::assertSame($expected, $exception->reason);
+            }
+            self::assertSame($pauseAt, $dials);
+            self::assertSame(1, RateLimiter::attempts($key));
+            Target::query()->whereKey($target->getKey())->update(['operations_paused' => false]);
+            self::assertSame($contents, $this->command($owner, $target, 'cat -- '.escapeshellarg($path))['stdout']);
+        } finally {
+            Target::query()->whereKey($target->getKey())->update(['operations_paused' => false]);
+            RateLimiter::clear($key);
+            $this->command($owner, $target, 'rm -f -- '.escapeshellarg($path));
+        }
+    }
+
+    private function observePatchDials(Closure $observe): void
+    {
+        $this->app->instance(SshDialAddressPolicy::class, new class($observe) implements SshDialAddressPolicy
+        {
+            public function __construct(private Closure $observe) {}
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                ($this->observe)();
+
+                return ['127.0.0.1'];
+            }
+        });
+    }
+
+    private function patchRateTarget(): Target
+    {
+        $hostKey = preg_split('/\s+/', trim((string) file_get_contents($this->env('SSH_FIXTURE_ED25519_HOST_PUB'))));
+        $target = app(SshTargetRegistration::class)->register(
+            'ssh-patch-rate', 'Disposable patch admission fixture', 'fixture.example.test',
+            (int) $this->env('SSH_FIXTURE_PORT_MODERN'), $this->env('SSH_FIXTURE_USER'),
+            implode(' ', array_slice($hostKey, 0, 2)), 'private_key',
+            (string) file_get_contents($this->env('SSH_FIXTURE_RSA_LOGIN_KEY_PLAIN')), null,
+        );
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+
+        return $target;
     }
 
     private function target(?int $port = null, string $id = 'ssh-operator-fixture'): Target

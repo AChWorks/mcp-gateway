@@ -1043,9 +1043,12 @@ final class SshFileFixtureTest extends TestCase
                     return;
                 }
                 // Do not count the initial authorized patch snapshot.
+                // Both ordinary writes and logical Patch publication use
+                // the same private native writer; the public write wrapper
+                // is no longer on the Patch continuation's call stack.
                 $writing = false;
                 foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
-                    if (($frame['class'] ?? null) === SshFileRuntime::class && ($frame['function'] ?? null) === 'write') {
+                    if (($frame['class'] ?? null) === SshFileRuntime::class && ($frame['function'] ?? null) === 'writeInternal') {
                         $writing = true;
                         break;
                     }
