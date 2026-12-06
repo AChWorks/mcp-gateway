@@ -276,7 +276,9 @@ finite deadline must discard the partial local download.
 | SFTP/remote mutation became uncertain after dispatch | HTTP 409 `outcome_unknown`, `possible_remote_effect=true`, `retry_safe=false` and `temporary_cleanup_confirmed` when known; **never auto-retry** |
 | SFTP or HTTP request exhausted finite budget | Timeout/bounded error; inspect remote effects after a write before retry |
 | Existing per-Target SFTP admission reached | HTTP 429 `rate_limited`; observed `Retry-After` and `error.retry_after_seconds` reflect the existing window; no automatic replay |
-| Concurrent same-Target SFTP replacement or unavailable admission backend | HTTP 409 `connection_busy` or HTTP 503 `admission_unavailable`; inspect/retry within a finite budget |
+| Initial SFTP admission backend unavailable | HTTP 503 `admission_unavailable` before remote SFTP dispatch; resolve the admission failure before an explicit new request |
+| Concurrent same-Target SFTP replacement publication | Independent private staging can proceed; wait for publication within the original operation deadline. Contention alone is not an immediate `connection_busy` rejection |
+| Replacement publication wait times out or its coordination backend fails after staging | HTTP 409 `outcome_unknown`, `possible_remote_effect=true`, `retry_safe=false` and `temporary_cleanup_confirmed` indicating confirmed or unconfirmed cleanup. Private remote staging may have occurred even if destination publication was not attempted; inspect before any explicit manual recovery |
 | Download interrupted *after* HTTP 200 begins | Client detects incomplete body/digest; discards local spool; no server-side persistent resumable handle |
 
 Application activity records capture sanitized operation, Target, outcome
