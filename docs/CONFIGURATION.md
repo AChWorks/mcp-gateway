@@ -211,7 +211,7 @@ These seven keys are deliberately **commented** in the source `.env.example`, ar
 | Key | Sample default | Effect / operator note |
 | --- | --- | --- |
 | `BATCH_MAX_PARALLELISM` | `4` concurrent children | Largest Owner-selectable concurrency value for an individual admitted Batch; no cap on selected Target count |
-| `BATCH_GLOBAL_ACTIVE` | `4` concurrent children | Gateway-wide per-Target dispatch pool across all workers and batches |
+| `BATCH_GLOBAL_ACTIVE` | `4` concurrent children | Gateway-wide active child dispatch pool across all workers and Batches (independent Batches may share a Target) |
 | `BATCH_USER_ACTIVE` | `2` concurrent children | Per-User dispatch capacity across all retained Batch records |
 | `BATCH_LEASE_MARGIN_SECONDS` | `90` seconds | Safety margin added to an operation's native timeout before an unconfirmed dispatch becomes `outcome_unknown`; must cover slow transport cleanup |
 | `BATCH_WORKER_MAX_CHILDREN` | `16` children per invocation | Default CLI work budget; zero-length queues finish early; `--once` claims at most one |
@@ -359,7 +359,7 @@ Registered Generic MCP Targets use their own configurable budget, independent of
 
 | Key | Source default / optional example | Effect / operator note |
 | --- | --- | --- |
-| `GATEWAY_MCP_CONNECT_TIMEOUT_SECONDS` | 5 | Connection timeout (seconds) |
+| `GATEWAY_MCP_CONNECT_TIMEOUT_SECONDS` | 5 | Connection timeout (seconds), applied consistently to direct and relayed native SSH-backed MCP; the existing overall operation deadline still governs |
 | `GATEWAY_MCP_REQUEST_TIMEOUT_SECONDS` | 120 | Per-request timeout (seconds) |
 | `GATEWAY_MCP_OPERATION_TIMEOUT_SECONDS` | 180 | Entire synchronous discovery/operation budget (seconds) |
 | `GATEWAY_MCP_RESPONSE_MAX_BYTES` | 8388608 | Decoded response budget, subject to existing shared transport capacity |

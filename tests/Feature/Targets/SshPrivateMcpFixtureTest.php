@@ -118,6 +118,11 @@ final class SshPrivateMcpFixtureTest extends TestCase
     #[DataProvider('stdioCases')]
     public function test_real_native_stdio_through_inherited_route_and_credentials(string $auth, string $route, string $transport, string $version): void
     {
+        if ($route === 'relay') {
+            // A larger selected connect budget must still respect the
+            // existing 30s absolute operation deadline in this fixture.
+            config()->set('generic_mcp.connect_timeout_seconds', 180);
+        }
         $parent = $this->parentTarget($auth, $route);
         $fields = ['target_id' => 'private-service', 'display_name' => 'Private service', 'mcp_transport' => $transport,
             'mcp_ssh_target' => $parent->target_id];

@@ -1195,65 +1195,108 @@ final class TargetBatchCoreTest extends TestCase
         self::assertNull(app(TargetBatchWorker::class)->workOnce());
     }
 
-    public function test_busy_first_target_does_not_starve_other_targets_in_the_same_batch(): void
+    public function test_independent_concurrent_batches_can_claim_the_same_target(): void
     {
         $user = $this->owner();
+        $other = $this->owner();
         $origin = $this->web($user);
+        $otherOrigin = $this->web($other);
         $targets = $this->targets(2);
         $core = app(TargetBatchCoordinator::class);
         $firstBatch = $this->create($user, $origin, [$targets[0]]);
         $ids = [$targets[0]->target_id, $targets[1]->target_id];
         $arguments = ['command' => 'uptime', 'timeout_seconds' => 10];
-        $preview = $core->preview($user, $origin, 'ssh.command.run', $ids,
+        $preview = $core->preview($other, $otherOrigin, 'ssh.command.run', $ids,
             $arguments, 'concurrent', false, 2);
-        $secondBatch = $core->create($user, $origin, (string) Str::uuid(),
+        $secondBatch = $core->create($other, $otherOrigin, (string) Str::uuid(),
             'ssh.command.run', $ids, $arguments, $preview['preview_token'],
             'concurrent', false, 2)['batch_id'];
 
         $nested = null;
         $fake = $this->fake;
-        $fake->onDispatch = static function () use (&$nested, $fake): void {
-            // Batch A has made a durable claim but not completed its remote
-            // effect. Another worker must progress Batch B's *free* child.
+        $fake->onDispatch = static function () use (&$nested, $fake, $firstBatch): void {
             $fake->onDispatch = null;
             $nested = app(TargetBatchWorker::class)->workOnce();
+            self::assertSame('dispatching', DB::table('target_batch_items')
+                ->where('batch_id', $firstBatch)->value('status'));
         };
         $outer = app(TargetBatchWorker::class)->workOnce();
-        self::assertSame($targets[1]->target_id, $nested['target_id'] ?? null);
+        self::assertSame($targets[0]->target_id, $nested['target_id'] ?? null);
         self::assertSame('completed', $nested['status'] ?? null);
         self::assertSame($targets[0]->target_id, $outer['target_id']);
         self::assertSame('completed', $core->status($user, $origin, $firstBatch)['status']);
 
         $last = app(TargetBatchWorker::class)->workOnce();
-        self::assertSame($targets[0]->target_id, $last['target_id']);
-        self::assertSame('completed', $core->status($user, $origin, $secondBatch)['status']);
-        self::assertCount(3, $fake->effects);
+        self::assertSame($targets[1]->target_id, $last['target_id']);
+        self::assertSame('completed', $core->status($other, $otherOrigin, $secondBatch)['status']);
+        self::assertSame([$targets[0]->target_id, $targets[0]->target_id, $targets[1]->target_id], $fake->effects);
+        self::assertSame(3, DB::table('target_batch_items')->distinct()->count('dispatch_attempt_id'));
         self::assertNull(app(TargetBatchWorker::class)->workOnce());
     }
 
-    public function test_rolling_batch_waits_for_busy_first_target_without_reordering(): void
+    public function test_rolling_order_is_local_to_each_batch_even_on_a_shared_target(): void
     {
         $user = $this->owner();
         $origin = $this->web($user);
         $targets = $this->targets(2);
         $firstBatch = $this->create($user, $origin, [$targets[0]]);
         $orderedBatch = $this->create($user, $origin, $targets);
-        $nested = 'not-called';
+        $nested = null;
+        $third = 'not-called';
         $fake = $this->fake;
-        $fake->onDispatch = static function () use (&$nested, $fake): void {
-            $fake->onDispatch = null;
+        $fake->onDispatch = static function () use (&$nested, &$third, $fake): void {
+            $fake->onDispatch = static function () use (&$third, $fake): void {
+                $fake->onDispatch = null;
+                $third = app(TargetBatchWorker::class)->workOnce();
+            };
             $nested = app(TargetBatchWorker::class)->workOnce();
         };
         $outer = app(TargetBatchWorker::class)->workOnce();
-        self::assertNull($nested, 'Rolling order cannot skip a temporarily busy first Target.');
+        self::assertSame($targets[0]->target_id, $nested['target_id'] ?? null);
+        self::assertNull($third, 'Rolling still admits only one child of its own parent.');
         self::assertSame($targets[0]->target_id, $outer['target_id']);
         self::assertSame('completed', app(TargetBatchCoordinator::class)
             ->status($user, $origin, $firstBatch)['status']);
-        self::assertSame($targets[0]->target_id, app(TargetBatchWorker::class)->workOnce()['target_id']);
         self::assertSame($targets[1]->target_id, app(TargetBatchWorker::class)->workOnce()['target_id']);
         self::assertSame('completed', app(TargetBatchCoordinator::class)
             ->status($user, $origin, $orderedBatch)['status']);
         self::assertSame([$targets[0]->target_id, $targets[0]->target_id, $targets[1]->target_id], $fake->effects);
+        self::assertNull(app(TargetBatchWorker::class)->workOnce());
+    }
+
+    public function test_same_target_overlap_still_respects_shared_user_and_global_capacity(): void
+    {
+        $user = $this->owner();
+        $other = $this->owner();
+        $origin = $this->web($user);
+        $otherOrigin = $this->web($other);
+        $targets = $this->targets(1);
+        config()->set('batch.global_active', 2);
+        config()->set('batch.user_active', 1);
+        $first = $this->create($user, $origin, $targets);
+        $sameActor = $this->create($user, $origin, $targets);
+        $differentActor = $this->create($other, $otherOrigin, $targets);
+        $fake = $this->fake;
+        $nested = null;
+        $third = 'not-called';
+        $fake->onDispatch = static function () use (&$nested, &$third, $fake, $sameActor): void {
+            $fake->onDispatch = static function () use (&$third, $fake, $sameActor): void {
+                $fake->onDispatch = null;
+                self::assertSame('queued', DB::table('target_batch_items')->where('batch_id', $sameActor)->value('status'));
+                $third = app(TargetBatchWorker::class)->workOnce();
+            };
+            $nested = app(TargetBatchWorker::class)->workOnce();
+        };
+        self::assertSame('completed', app(TargetBatchWorker::class)->workOnce()['status']);
+        self::assertSame('completed', $nested['status'] ?? null);
+        self::assertNull($third);
+        $core = app(TargetBatchCoordinator::class);
+        self::assertSame('completed', $core->status($other, $otherOrigin, $differentActor)['status']);
+        self::assertSame('completed', $core->status($user, $origin, $first)['status']);
+        self::assertSame('queued', $core->status($user, $origin, $sameActor)['status']);
+        self::assertSame('completed', app(TargetBatchWorker::class)->workOnce()['status']);
+        self::assertSame('completed', $core->status($user, $origin, $sameActor)['status']);
+        self::assertCount(3, $fake->effects);
     }
 
     public function test_worker_scans_beyond_one_bounded_page_of_in_flight_batches(): void

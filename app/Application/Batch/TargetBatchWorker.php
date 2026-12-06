@@ -18,7 +18,7 @@ use Throwable;
  * Database-coordinated worker. Claim is durable before any remote operation;
  * a retired claim is blocked only when no effect admission is proven;
  * otherwise retain an honest unknown outcome, NEVER an auto replay.
- * Multiple CLI worker processes can claim different Targets concurrently.
+ * Multiple CLI worker processes can claim independently authorized children concurrently.
  */
 final readonly class TargetBatchWorker
 {
@@ -154,31 +154,18 @@ final readonly class TargetBatchWorker
                         if ($userActive >= $limits['user_active']) {
                             return null;
                         }
-                        // Concurrent Batches may bypass a busy child to use
-                        // independent available Targets. Rolling is different:
-                        // preserve the exact selected order and wait until the
-                        // first queued Target is free before continuing.
-                        $itemQuery = DB::table('target_batch_items as queued')
-                            ->where('queued.batch_id', $batch->id)
-                            ->where('queued.status', 'queued');
-                        if ($batch->execution_mode !== 'rolling') {
-                            $itemQuery->whereNotExists(static function ($query): void {
-                                $query->selectRaw('1')->from('target_batch_items as active')
-                                    ->whereColumn('active.target_record_id', 'queued.target_record_id')
-                                    ->whereIn('active.status', ['dispatching', 'cancel_requested']);
-                            });
-                        }
-                        $item = $itemQuery->orderBy('queued.position')->lockForUpdate()->first([
-                            'queued.id', 'queued.target_record_id', 'queued.target_id_snapshot', 'queued.target_binding_hash',
-                        ]);
-                        if ($item !== null && $batch->execution_mode === 'rolling'
-                            && DB::table('target_batch_items')->where('target_record_id', $item->target_record_id)
-                                ->whereIn('status', ['dispatching', 'cancel_requested'])->exists()) {
-                            return null;
-                        }
+                        // Scheduling is parent-local: rolling admits one
+                        // child in selected order, concurrent admits up to
+                        // its selected parallelism. Another parent's active
+                        // Target is not a conflict. Native providers retain
+                        // their actual resource/authority/effect fences.
+                        $item = DB::table('target_batch_items')
+                            ->where('batch_id', $batch->id)
+                            ->where('status', 'queued')
+                            ->orderBy('position')->lockForUpdate()->first([
+                                'id', 'target_record_id', 'target_id_snapshot', 'target_binding_hash',
+                            ]);
                         if ($item === null) {
-                            // This may be a genuinely finished Batch OR one with
-                            // queued work temporarily blocked by other active Batches.
                             $this->journal->aggregate($batch->id);
 
                             return null;

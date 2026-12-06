@@ -127,7 +127,8 @@ final class TargetBatchMariaDbConcurrencyTest extends TestCase
         }
         Artisan::call('migrate:fresh', ['--force' => true]);
         Schema::create('batch_fixture_effects', static function (Blueprint $table): void {
-            $table->string('target_id', 64)->primary();
+            $table->id();
+            $table->string('target_id', 64)->index();
             $table->unsignedBigInteger('pid');
             $table->timestamp('created_at');
         });
@@ -552,7 +553,95 @@ final class TargetBatchMariaDbConcurrencyTest extends TestCase
         }
     }
 
-    public function test_two_independent_workers_never_claim_or_dispatch_same_target_twice(): void
+    public function test_independent_actors_can_dispatch_same_target_in_distinct_batches(): void
+    {
+        $users = [];
+        foreach (['first', 'second'] as $label) {
+            $users[] = User::query()->create([
+                'name' => $label, 'email' => $label.'-overlap@example.test',
+                'password' => 'FixturePassword!234', 'role' => 'owner',
+                'target_scope_mode' => 'all', 'access_enabled' => true,
+            ]);
+        }
+        $pin = 'ssh-ed25519 '.base64_encode(pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat('X', 32));
+        $target = app(SshTargetRegistration::class)->register(
+            'same-target-race', 'Shared fixture Target', 'same-target.example.test',
+            22, 'batchuser', $pin, 'password', 'fixture-secret', null,
+        );
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+        $core = app(TargetBatchCoordinator::class);
+        $origins = [];
+        $batches = [];
+        $args = ['command' => 'fixture-read', 'timeout_seconds' => 10];
+        foreach ($users as $user) {
+            $request = Request::create('/admin/target-batches', 'POST');
+            $request->setUserResolver(static fn (): User => $user);
+            $origin = app(DeferredBatchAuthority::class)->captureWeb($user, $request);
+            $preview = $core->preview($user, $origin, 'ssh.command.run', [$target->target_id], $args);
+            $origins[] = $origin;
+            $batches[] = $core->create($user, $origin, (string) Str::uuid(), 'ssh.command.run',
+                [$target->target_id], $args, $preview['preview_token'])['batch_id'];
+        }
+        config()->set('batch.global_active', 2);
+        config()->set('batch.user_active', 1);
+        $barrier = storage_path('framework/testing/batch-same-target-'.bin2hex(random_bytes(8)));
+        RaceTestBatchProvider::$lateResultBarrier = $barrier;
+        DB::disconnect();
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            RaceTestBatchProvider::$lateResultBarrier = null;
+            throw new RuntimeException('Could not fork independent Batch worker.');
+        }
+        if ($pid === 0) {
+            try {
+                DB::reconnect();
+                $worked = app(TargetBatchWorker::class)->workOnce();
+                file_put_contents($barrier.'-result', json_encode($worked, JSON_THROW_ON_ERROR));
+                DB::disconnect();
+                exit(0);
+            } catch (\Throwable $exception) {
+                file_put_contents($barrier.'-error', $exception::class);
+                exit(3);
+            }
+        }
+        RaceTestBatchProvider::$lateResultBarrier = null;
+        try {
+            DB::reconnect();
+            $deadline = microtime(true) + 8;
+            while (! is_file($barrier.'-dispatched') && microtime(true) < $deadline) {
+                usleep(10000);
+            }
+            self::assertFileExists($barrier.'-dispatched');
+            self::assertSame('dispatching', DB::table('target_batch_items')->where('batch_id', $batches[0])->value('status'));
+            $second = app(TargetBatchWorker::class)->workOnce();
+            self::assertSame('completed', $second['status'] ?? null);
+            self::assertSame($target->target_id, $second['target_id']);
+            self::assertSame('dispatching', DB::table('target_batch_items')->where('batch_id', $batches[0])->value('status'));
+            self::assertSame('completed', $core->status($users[1], $origins[1], $batches[1])['status']);
+            self::assertNull(app(TargetBatchWorker::class)->workOnce());
+            self::assertSame(2, DB::table('batch_fixture_effects')->where('target_id', $target->target_id)->count());
+            self::assertSame(2, DB::table('batch_fixture_effects')->distinct()->count('pid'));
+            touch($barrier.'-release');
+            self::assertSame($pid, pcntl_waitpid($pid, $status));
+            $pid = null;
+            self::assertTrue(pcntl_wifexited($status));
+            self::assertSame(0, pcntl_wexitstatus($status));
+            self::assertSame('completed', $core->status($users[0], $origins[0], $batches[0])['status']);
+            self::assertSame(2, DB::table('target_batch_items')->distinct()->count('dispatch_attempt_id'));
+            self::assertNull(app(TargetBatchWorker::class)->workOnce());
+            self::assertSame(2, DB::table('batch_fixture_effects')->count());
+        } finally {
+            touch($barrier.'-release');
+            if ($pid !== null) {
+                pcntl_waitpid($pid, $status);
+            }
+            foreach (glob($barrier.'-*') ?: [] as $path) {
+                @unlink($path);
+            }
+        }
+    }
+
+    public function test_two_independent_workers_never_claim_or_dispatch_the_same_batch_child_twice(): void
     {
         $user = User::query()->create([
             'name' => 'MariaDB Race', 'email' => 'batch-concurrency@example.test',
@@ -639,6 +728,7 @@ final class TargetBatchMariaDbConcurrencyTest extends TestCase
             self::assertSame('completed', $result['status']);
             self::assertSame(12, $result['counts']['completed']);
             self::assertSame(12, DB::table('batch_fixture_effects')->count());
+            self::assertSame(12, DB::table('batch_fixture_effects')->distinct()->count('target_id'));
             self::assertSame(2, DB::table('batch_fixture_effects')->distinct()->count('pid'));
             self::assertSame(12, DB::table('target_batch_items')
                 ->where('batch_id', $id)->whereNotNull('dispatch_attempt_id')->count());

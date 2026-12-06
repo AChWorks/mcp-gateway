@@ -109,6 +109,31 @@ PY
   touch "$evidence/sample-stop"
   wait "$sampler"
 
+  # Two independent authenticated client identities submit their own Batch
+  # on exactly the same registered Target. Their original Owner still has
+  # the unchanged user budget of two; both effects must progress together.
+  echo 'Stage: independent Batches sharing one registered SSH Target'
+  "${sdk_concurrent[@]}" same-target-queue >"$evidence/same-target-queue.json"
+  "${sdk_concurrent[@]}" same-target-peer-queue >"$evidence/same-target-peer-queue.json"
+  local same_id peer_id
+  same_id="$(concurrent_id "$evidence/same-target-queue.json")"
+  peer_id="$(concurrent_id "$evidence/same-target-peer-queue.json")"
+  [[ "$same_id" != "$peer_id" ]]
+  "${worker_concurrent[@]}" >"$evidence/same-target-worker.log" 2>&1 &
+  local same_worker=$!
+  "${worker_concurrent[@]}" >"$evidence/same-target-peer-worker.log" 2>&1 &
+  local peer_worker=$!
+  concurrent_wait_markers 'overlap.*' 2
+  [[ "$("${sql_concurrent[@]}" -e "SELECT COUNT(*) FROM target_batch_items WHERE batch_id IN ('$same_id','$peer_id') AND status='dispatching' AND effect_admitted=1")" == 2 ]]
+  [[ "$("${sql_concurrent[@]}" -e "SELECT COUNT(DISTINCT target_record_id) FROM target_batch_items WHERE batch_id IN ('$same_id','$peer_id')")" == 1 ]]
+  [[ "$("${sql_concurrent[@]}" -e "SELECT COUNT(DISTINCT dispatch_attempt_id) FROM target_batch_items WHERE batch_id IN ('$same_id','$peer_id')")" == 2 ]]
+  runuser -u "$MIXED_SSH_USER" -- touch "$remote/overlap-release"
+  wait "$same_worker"; wait "$peer_worker"
+  "${sdk_concurrent[@]}" same-target-status "$same_id" >"$evidence/same-target-status.json"
+  "${sdk_concurrent[@]}" same-target-peer-status "$peer_id" >"$evidence/same-target-peer-status.json"
+  "${worker_concurrent[@]}" >"$evidence/same-target-idle.log" 2>&1
+  [[ "$(concurrent_count_markers 'overlap.*')" == 2 ]]
+
   # A separate real dispatch is interrupted after the native command proves
   # its effect. No deliberate wait for the production lease timeout: expire
   # only this owned row to model elapsed lease time, and restart the worker.
@@ -144,7 +169,8 @@ PY
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 names = ["queue", "parallel", "wp", "wp-denied", "sftp", "foreign", "cancel", "wp-status",
-         "status", "recovered", "cancel-status", "capacity-wp-cancel", "interrupt-status", "processes"]
+         "status", "recovered", "cancel-status", "capacity-wp-cancel", "same-target-status",
+         "same-target-peer-status", "interrupt-status", "processes"]
 data = {name: json.loads((p / (name + ".json")).read_text()) for name in names}
 data["db_status_samples"] = {
     name: {k: None if v == "NULL" else int(v) for k, v in (line.split("\t") for line in
@@ -163,6 +189,7 @@ data.update({
     "interrupted_remote_marker_count_after_restart": 1,
     "remaining_pending_batch_children": 0, "remote_fixture_files_removed": True,
     "same_target_command_completed_during_ssh_barrier": True,
+    "independent_batches_shared_one_target_with_two_admitted_attempts": True,
 })
 print(json.dumps(data, indent=2))
 PY

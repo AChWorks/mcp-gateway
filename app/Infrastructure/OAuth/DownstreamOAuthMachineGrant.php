@@ -38,56 +38,118 @@ final readonly class DownstreamOAuthMachineGrant
             return $existing;
         }
 
-        // A client_credentials exchange can issue an additional token, but
-        // never replays an API operation. Serialize acquisition per Target.
-        $lock = Cache::lock('oauth-machine:'.$scope->targetRecordId, max($budget->requestSeconds, (int) ceil((($budget->deadlineNs ?? hrtime(true)) - hrtime(true)) / 1e9)) + 1);
-        if (! $lock->get()) {
-            throw new OutboundRequestException('oauth_token_acquisition_pending', 'A service token acquisition is already in progress.', [], true);
+        // Wait only within the original acquisition budget, not a new
+        // budget for each competing worker. The resource API request has
+        // not been dispatched and retains its separate transport budget.
+        $startedNs = hrtime(true);
+        if ($budget->requestSeconds > intdiv(PHP_INT_MAX - $startedNs, 1_000_000_000)) {
+            throw new OutboundRequestException('runtime', 'Outbound request timeout configuration is invalid.', [], true);
+        }
+        if ($budget->deadlineNs === null) {
+            $budget = new OutboundHttpBudget($budget->connectSeconds, $budget->requestSeconds,
+                $budget->responseBytes, $startedNs + $budget->requestSeconds * 1_000_000_000);
+        }
+        $deadline = $budget->deadlineNs;
+        $waited = false;
+        while (true) {
+            $remaining = self::remaining($deadline, $waited);
+            // Preserve single-flight acquisition per Target. A finite lease
+            // covers settlement as well as acquisition. Keep the existing
+            // request-duration floor for the lease; it never extends this
+            // caller's acquisition deadline.
+            $leaseSeconds = max($budget->requestSeconds, intdiv($remaining - 1, 1_000_000_000) + 1) + 1;
+            $lock = Cache::lock('oauth-machine:'.$scope->targetRecordId, $leaseSeconds);
+            if ($lock->get()) {
+                break;
+            }
+            $waited = true;
+
+            // The holder may have committed before releasing its lock.
+            // Reuse only a usable, matching committed grant, with current
+            // authority rechecked before returning it to the caller.
+            $existing = $this->current($scope, $binding);
+            if ($existing !== null && $existing->tokens->accessUsable(CarbonImmutable::now())) {
+                $guard();
+                self::remaining($deadline, true);
+
+                return $existing;
+            }
+
+            // Match Laravel's normal lock polling cadence, shortened at
+            // the deadline. No new usage ceiling or additional service.
+            usleep(min(250_000, max(1, intdiv(self::remaining($deadline, true), 1000))));
         }
         try {
             $guard();
+            self::remaining($deadline, $waited);
             $existing = $this->current($scope, $binding);
             if ($existing !== null && $existing->tokens->accessUsable(CarbonImmutable::now())) {
-                return $existing;
+                $grant = $existing;
+            } else {
+                $endpoint = OAuthEndpoint::fromUrl($profile['token_endpoint']);
+                $scopes = OAuthScopeSet::fromList($profile['scopes'] ?? []);
+                $dispatch = static function () use ($guard, $lock): void {
+                    $guard();
+                    if (! $lock instanceof Lock || ! $lock->isOwnedByCurrentProcess()) {
+                        throw new OutboundRequestException('oauth_profile_changed', 'The service token acquisition was superseded.', [], true);
+                    }
+                };
+                $beforeDispatch = static function () use ($dispatch, $deadline, $waited): void {
+                    $dispatch();
+                    self::remaining($deadline, $waited);
+                };
+                $response = $this->exchange->postForm($endpoint, [
+                    'grant_type' => 'client_credentials',
+                    ...($scopes === [] ? [] : ['scope' => implode(' ', $scopes)]),
+                    ...(($profile['resource_indicator'] ?? null) === null ? [] : ['resource' => $profile['resource_indicator']]),
+                ], fn () => DownstreamOAuthClientAuthentication::build($profile['auth_method'], $profile['client_id'],
+                    $profile['client_secret'] ?? null, $profile['issuer'], $profile['assertion_audience'], $endpoint, $this->signer),
+                    $relay, $beforeDispatch, 'Service client authentication is unavailable.', 'Service token destination is unavailable.', $budget);
+                $tokens = DownstreamOAuthTokenResponse::parse($response, $scopes);
+                // A service grant is reacquired, never treated as a personal
+                // refresh flow. RFC 6749 says refresh should not be returned.
+                $material = $tokens->material();
+                $material['refresh_token'] = null;
+                $material['refresh_expires_at'] = null;
+                $tokens = DownstreamOAuthTokens::fromMaterial($material);
+
+                $grant = DB::transaction(function () use ($target, $scope, $binding, $resource, $profile, $tokens, $dispatch): DownstreamOAuthGrant {
+                    Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
+                    $dispatch();
+                    $scope->credentials(self::PURPOSE)->delete();
+                    $credential = DownstreamOAuthStore::createCredential($scope, self::PURPOSE,
+                        $this->vault->seal($scope, ['binding_hash' => $binding, 'tokens' => $tokens->material()]), [
+                            'client_id' => $profile['client_id'], 'resource_url' => $resource,
+                            'binding_hash' => $binding, ...$tokens->expiryMetadata(),
+                        ]);
+
+                    return new DownstreamOAuthGrant($credential, $tokens, 1, false, false, []);
+                });
             }
-            $endpoint = OAuthEndpoint::fromUrl($profile['token_endpoint']);
-            $scopes = OAuthScopeSet::fromList($profile['scopes'] ?? []);
-            $dispatch = static function () use ($guard, $lock): void {
-                $guard();
-                if (! $lock instanceof Lock || ! $lock->isOwnedByCurrentProcess()) {
-                    throw new OutboundRequestException('oauth_profile_changed', 'The service token acquisition was superseded.', [], true);
-                }
-            };
-            $response = $this->exchange->postForm($endpoint, [
-                'grant_type' => 'client_credentials',
-                ...($scopes === [] ? [] : ['scope' => implode(' ', $scopes)]),
-                ...(($profile['resource_indicator'] ?? null) === null ? [] : ['resource' => $profile['resource_indicator']]),
-            ], fn () => DownstreamOAuthClientAuthentication::build($profile['auth_method'], $profile['client_id'],
-                $profile['client_secret'] ?? null, $profile['issuer'], $profile['assertion_audience'], $endpoint, $this->signer),
-                $relay, $dispatch, 'Service client authentication is unavailable.', 'Service token destination is unavailable.', $budget);
-            $tokens = DownstreamOAuthTokenResponse::parse($response, $scopes);
-            // A service grant is reacquired, never treated as a personal
-            // refresh flow. RFC 6749 says refresh should not be returned.
-            $material = $tokens->material();
-            $material['refresh_token'] = null;
-            $material['refresh_expires_at'] = null;
-            $tokens = DownstreamOAuthTokens::fromMaterial($material);
-
-            return DB::transaction(function () use ($target, $scope, $binding, $resource, $profile, $tokens, $dispatch): DownstreamOAuthGrant {
-                Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
-                $dispatch();
-                $scope->credentials(self::PURPOSE)->delete();
-                $credential = DownstreamOAuthStore::createCredential($scope, self::PURPOSE,
-                    $this->vault->seal($scope, ['binding_hash' => $binding, 'tokens' => $tokens->material()]), [
-                        'client_id' => $profile['client_id'], 'resource_url' => $resource,
-                        'binding_hash' => $binding, ...$tokens->expiryMetadata(),
-                    ]);
-
-                return new DownstreamOAuthGrant($credential, $tokens, 1, false, false, []);
-            });
         } finally {
             $lock->release();
         }
+        // A received token can be retained for other requests even if
+        // this caller's acquisition budget elapsed during settlement or
+        // lock release. Never continue to a resource dispatch on timeout.
+        self::remaining($deadline, $waited);
+
+        return $grant;
+    }
+
+    private static function remaining(int $deadline, bool $waited): int
+    {
+        $now = hrtime(true);
+        if ($deadline <= $now) {
+            throw new OutboundRequestException(
+                $waited ? 'oauth_token_acquisition_pending' : 'network_failure',
+                'The service token acquisition deadline elapsed before the API request.',
+                ['failure_origin' => 'gateway_admission', 'failure_stage' => 'deadline_before_dispatch'],
+                true,
+            );
+        }
+
+        return $deadline - $now;
     }
 
     private function current(DownstreamOAuthGrantScope $scope, string $binding): ?DownstreamOAuthGrant

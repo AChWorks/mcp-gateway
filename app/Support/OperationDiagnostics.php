@@ -542,6 +542,7 @@ final class OperationDiagnostics
             'oauth_scope_required' => __('The provider requires additional authorization scopes for this operation.'),
             'oauth_refresh_pending', 'oauth_registration_unconfirmed', 'oauth_callback_pending' => __('A previous OAuth operation has an unconfirmed outcome. Gateway will not automatically replay it.'),
             'oauth_provider_required', 'oauth_profile_changed' => __('The registered Target needs a current reviewed provider configuration.'),
+            'oauth_token_acquisition_pending' => __('The service token acquisition budget elapsed before the API request was sent.'),
             'invalid_client' => __('OAuth client authentication failed. Inspect the recorded authentication stage and reason.'),
             'oauth_client_metadata_unavailable' => __('The OAuth client metadata or signing keys could not be obtained reliably.'),
             'request_failed' => self::hasOAuthClientFailureContext($details, $operation)
@@ -608,6 +609,7 @@ final class OperationDiagnostics
             'oauth_registration_unconfirmed' => __('Check the provider for the existing client registration. Recover its details instead of replaying an uncertain registration.'),
             'oauth_refresh_pending', 'oauth_callback_pending' => __('Check Your connection. Start a new explicit authorization when needed; do not repeat an uncertain remote operation.'),
             'oauth_provider_required', 'oauth_profile_changed' => __('Ask an authorized Target administrator to discover and review the current provider configuration.'),
+            'oauth_token_acquisition_pending' => __('Check the Target service credential and provider response time. No API operation was sent; a new authorized request may be attempted when the service token is available.'),
             'invalid_client' => self::oauthClientNextStep($details),
             'oauth_client_metadata_unavailable' => __('Check the Gateway host network and HTTPS response from the approved ChatGPT client metadata and JWKS URLs. Do not weaken cryptographic client authentication.'),
             'request_failed' => self::hasOAuthClientFailureContext($details, $operation)

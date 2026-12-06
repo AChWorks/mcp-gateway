@@ -22,16 +22,20 @@ final class Socks5NumericDialer
         int $timeoutSeconds = 5, ?int $overallDeadlineNs = null,
     ): mixed {
         $packed = @inet_pton($destinationIp);
+        $startedNs = hrtime(true);
         if ($loopbackPort < 1024 || $loopbackPort > 65535
             || $destinationPort < 1 || $destinationPort > 65535
-            || $timeoutSeconds < 1 || $timeoutSeconds > 120
+            || $timeoutSeconds < 1
+            || $timeoutSeconds > intdiv(PHP_INT_MAX - $startedNs, 1_000_000_000)
             || $packed === false || ! in_array(strlen($packed), [4, 16], true)) {
             throw new RuntimeException('relay_endpoint_invalid');
         }
 
         // One absolute handshake budget. A peer that trickles bytes must not
         // extend the deadline by receiving a fresh timeout on every read.
-        $deadlineNs = min(hrtime(true) + ($timeoutSeconds * 1_000_000_000), $overallDeadlineNs ?? PHP_INT_MAX);
+        // Respect the caller-selected budget; the only upper validation
+        // bound here is safe representation of the monotonic deadline.
+        $deadlineNs = min($startedNs + ($timeoutSeconds * 1_000_000_000), $overallDeadlineNs ?? PHP_INT_MAX);
         $remaining = $deadlineNs - hrtime(true);
         if ($remaining <= 0) {
             throw new RuntimeException('relay_handshake_failed');
