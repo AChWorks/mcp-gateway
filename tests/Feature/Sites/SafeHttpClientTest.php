@@ -6,6 +6,7 @@ use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
 use GuzzleHttp\Exception\NetworkTimeoutException as GuzzleNetworkTimeoutException;
@@ -584,6 +585,105 @@ final class SafeHttpClientTest extends TestCase
             self::assertTrue($exception->preDispatch);
         }
         Http::assertNothingSent();
+    }
+
+    public function test_unrepresentable_remaining_http_budget_is_an_unsent_deadline_failure(): void
+    {
+        Http::fake(fn () => self::fail('A request with less than one representable millisecond must not be sent.'));
+        $deadline = hrtime(true) + 500_000_000;
+        $guardCalls = 0;
+        try {
+            app(SafeHttpClient::class)->postJson('https://wp.example.test/mcp', ['mutation' => true],
+                budget: new OutboundHttpBudget(1, 1, 1024, $deadline),
+                beforeDispatch: static function () use ($deadline, &$guardCalls): void {
+                    $guardCalls++;
+                    while (($remaining = $deadline - hrtime(true)) > 2_000_000) {
+                        usleep((int) min(20_000, intdiv($remaining - 1_000_000, 1000)));
+                    }
+                    while (hrtime(true) < $deadline - 900_000) {
+                        // Enter the installed cURL handler's sub-ms boundary.
+                    }
+                });
+            self::fail('The exhausted representable deadline was ignored.');
+        } catch (OutboundRequestException $exception) {
+            self::assertSame('network_failure', $exception->reason);
+            self::assertSame('deadline_before_dispatch', $exception->details['failure_stage']);
+            self::assertTrue($exception->preDispatch);
+        }
+        self::assertSame(1, $guardCalls);
+        Http::assertNothingSent();
+    }
+
+    public function test_request_serialization_consumes_the_original_deadline_before_dispatch(): void
+    {
+        Http::fake(fn () => self::fail('No HTTP request may escape an expired preparation deadline.'));
+        $payload = new class implements \JsonSerializable
+        {
+            public bool $serialized = false;
+
+            public function jsonSerialize(): string
+            {
+                $this->serialized = true;
+                usleep(350_000);
+
+                return 'prepared';
+            }
+        };
+        $deadline = hrtime(true) + 300_000_000;
+        $guardCalls = 0;
+        try {
+            app(SafeHttpClient::class)->postJson('https://wp.example.test/mcp', ['payload' => $payload],
+                budget: new OutboundHttpBudget(1, 1, 1024, $deadline),
+                beforeDispatch: static function () use (&$guardCalls): void {
+                    $guardCalls++;
+                });
+            self::fail('The original preparation deadline was ignored.');
+        } catch (OutboundRequestException $exception) {
+            self::assertSame('network_failure', $exception->reason);
+            self::assertSame('deadline_before_dispatch', $exception->details['failure_stage']);
+            self::assertTrue($exception->preDispatch);
+        }
+        self::assertTrue($payload->serialized);
+        self::assertSame(0, $guardCalls, 'Expired preparation must not admit a new remote effect.');
+        Http::assertNothingSent();
+    }
+
+    public function test_prepared_payload_and_final_authority_share_the_remaining_http_budget(): void
+    {
+        $factory = new CapturingHttpFactory;
+        Http::swap($factory);
+        $factory->preventStrayRequests();
+        $factory->fake(fn () => Factory::response(['ok' => true], 200));
+        $payload = new class implements \JsonSerializable
+        {
+            public bool $serialized = false;
+
+            public function jsonSerialize(): string
+            {
+                $this->serialized = true;
+                usleep(120_000);
+
+                return 'prepared';
+            }
+        };
+        $guardCalls = 0;
+        $result = app(SafeHttpClient::class)->postJson('https://wp.example.test/mcp', ['payload' => $payload],
+            budget: new OutboundHttpBudget(1, 1, 1024, hrtime(true) + 1_000_000_000),
+            beforeDispatch: static function () use ($payload, &$guardCalls): void {
+                self::assertTrue($payload->serialized, 'Final authority must see the fully prepared request.');
+                $guardCalls++;
+                usleep(120_000);
+            });
+
+        self::assertSame(200, $result->status);
+        self::assertSame(1, $guardCalls);
+        $remaining = $factory->lastOptions[RequestOptions::TIMEOUT];
+        $connect = $factory->lastOptions[RequestOptions::CONNECT_TIMEOUT];
+        self::assertGreaterThanOrEqual(0.001, $remaining);
+        self::assertLessThan(0.85, $remaining);
+        self::assertGreaterThanOrEqual(0.001, $connect);
+        self::assertLessThanOrEqual($remaining, $connect);
+        $factory->assertSentCount(1);
     }
 
     private function restoreEnvironmentVariable(string $name, string|false $value): void
