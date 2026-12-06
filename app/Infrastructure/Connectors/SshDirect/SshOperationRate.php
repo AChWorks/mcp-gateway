@@ -3,7 +3,6 @@
 namespace App\Infrastructure\Connectors\SshDirect;
 
 use App\Application\Targets\SshTargetConnectionException;
-use App\Support\AtomicFileRateLimiter;
 use Illuminate\Cache\RateLimiter;
 use Throwable;
 
@@ -15,11 +14,7 @@ final class SshOperationRate
     public static function admit(string $rateKey, int $limit): void
     {
         try {
-            $limiter = app(RateLimiter::class);
-            if (! $limiter instanceof AtomicFileRateLimiter) {
-                throw new SshTargetConnectionException('admission_unavailable');
-            }
-            $retryAfter = $limiter->reserve($rateKey, $limit, self::WINDOW_SECONDS);
+            $retryAfter = app(RateLimiter::class)->reserve($rateKey, $limit, self::WINDOW_SECONDS);
         } catch (Throwable) {
             // No remote dispatch has occurred; cache failure is not SSH
             // contention and must never fall back to unmetered admission.
