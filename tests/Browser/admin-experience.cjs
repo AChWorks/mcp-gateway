@@ -4,7 +4,7 @@
 // No production accounts, real downstream request, payload or credential logging.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const { assertSharedControlGeometry } = require('./admin-render-evidence.cjs');
+const { assertSharedControlGeometry, controlBoxes } = require('./admin-render-evidence.cjs');
 const { readFileSync, mkdirSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -195,18 +195,18 @@ async function designSystem(browser) {
             observations++;
         };
         const pair = async (a, b, wide) => {
-            const x = await page.locator(a).boundingBox(), y = await page.locator(b).boundingBox();
+            const [x, y] = await controlBoxes(page, [a, b]);
             assert.ok(x && y, 'Expected visible controls: ' + a + ', ' + b);
             if (wide) {
                 assert.ok(Math.abs(x.y - y.y) <= 2 && x.x + x.width < y.x
-                    && Math.abs(x.width - y.width) <= 2, 'Balanced control row: ' + a + ', ' + b);
+                    && Math.abs(x.width - y.width) <= 2, 'Balanced control row: ' + a + ', ' + b + ' ' + JSON.stringify({wide, x, y}));
             } else {
-                assert.ok(y.y >= x.y + x.height - 1, 'Stacked controls: ' + a + ', ' + b);
+                assert.ok(y.y >= x.y + x.height - 1, 'Stacked controls: ' + a + ', ' + b + ' ' + JSON.stringify({wide, x, y}));
             }
         };
         const full = async (a, container) => {
-            const x = await page.locator(a).boundingBox(), y = await page.locator(container).boundingBox();
-            assert.ok(x && y && Math.abs(x.width - y.width) <= 2, 'Full-span control: ' + a);
+            const [x, y] = await controlBoxes(page, [a, container]);
+            assert.ok(x && y && Math.abs(x.width - y.width) <= 2, 'Full-span control: ' + a + ' ' + JSON.stringify({x, y}));
         };
         for (const [width, dark] of [[390, true], [768, false], [1440, false], [1440, true]]) {
             await page.setViewportSize({width, height: 900});

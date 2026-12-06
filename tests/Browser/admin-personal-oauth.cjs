@@ -3,9 +3,46 @@
 const assert = require('node:assert/strict');
 const {chromium}=require('playwright');
 const { captureAdmin } = require('./admin-render-evidence.cjs');
+const { confirmOwnerPassword } = require('./admin-form-actions.cjs');
 const base=process.env.GATEWAY_BROWSER_BASE_URL;
 if(!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base||'')) throw Error('Local fixture only');
 const pass=x=>console.log('PASS: '+x);
+async function saveProvider(page, target, variant) {
+  const expected = new URL(target).pathname;
+  const approve = expected+'/oauth-provider/approve';
+  let posts = 0;
+  const observe = request => {
+    if (request.method()==='POST' && new URL(request.url()).pathname===approve) posts++;
+  };
+  page.on('request', observe);
+  try {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.request().method()==='POST'
+        && new URL(response.url()).pathname===approve),
+      page.getByRole('button',{name:'Save provider configuration'}).click(),
+    ]);
+    const destination = response.headers().location;
+    const redirectedPath = destination ? new URL(destination, base).pathname : null;
+    assert.ok([302,303].includes(response.status()) && redirectedPath===expected,
+      'Provider save did not redirect to Target: '+JSON.stringify({variant,status:response.status(),redirectedPath}));
+    await page.waitForURL(url=>url.pathname===expected);
+    assert.equal(posts,1,'Exactly one provider approval POST');
+  } catch (error) {
+    // Safe diagnostics: request count, path and visible guard/validation state,
+    // never credential values, headers, review IDs or response content.
+    const state = await page.evaluate(() => ({
+      path:location.pathname, ready:document.readyState,
+      approvalPresent:!!document.querySelector('[data-admin-owner-approval-input]'),
+      approvalChecked:!!document.querySelector('[data-admin-owner-approval-input]:checked'),
+      visibleFieldErrors:[...document.querySelectorAll('.field-error')].filter(el=>el.getClientRects().length).length,
+    })).catch(()=>null);
+    console.error('Provider save observation: '+JSON.stringify({variant,posts,state}));
+    throw error;
+  } finally {
+    page.off('request',observe);
+  }
+}
+
 (async()=>{
   const browser=await chromium.launch({headless:true});
   try {
@@ -54,11 +91,8 @@ const pass=x=>console.log('PASS: '+x);
           await captureAdmin(pp, 'mcp-' + variant + '-provider-review', (width === 1440 && theme === 'light') || (width === 390 && theme === 'dark'));
         }
       }
-      await pp.locator('#oauth-provider-password').fill('isolated-browser-password');
-      const confirm=pp.locator('[data-admin-owner-approval-input]');
-      if(await confirm.count()) await confirm.check();
-      await pp.getByRole('button',{name:'Save provider configuration'}).click();
-      await pp.waitForURL(url=>url.pathname===new URL(target).pathname);
+      await confirmOwnerPassword(pp, '#oauth-provider-password', variant);
+      await saveProvider(pp, target, variant);
       await pp.getByRole('button',{name:'Link account',exact:true}).click();
       await pp.waitForURL(url=>url.pathname===new URL(target+'/oauth-account').pathname);
       await pp.getByText('Connected',{exact:true}).waitFor();
@@ -89,10 +123,8 @@ const pass=x=>console.log('PASS: '+x);
       await pp.locator('#oauth-issuer').selectOption('https://provider.browser.test/alternative');
       await pp.getByRole('button',{name:'Review provider',exact:true}).click();
       await pp.waitForFunction(()=>document.querySelector('[aria-labelledby=provider-review-title]')?.innerText.includes('https://provider.browser.test/alternative/authorize'));
-      await pp.locator('#oauth-provider-password').fill('isolated-browser-password');
-      if(await pp.locator('[data-admin-owner-approval-input]').count()) await pp.locator('[data-admin-owner-approval-input]').check();
-      await pp.getByRole('button',{name:'Save provider configuration'}).click();
-      await pp.waitForURL(url=>url.pathname===new URL(target).pathname);
+      await confirmOwnerPassword(pp, '#oauth-provider-password', variant);
+      await saveProvider(pp, target, variant);
       await pp.goto(target+'/oauth-provider');
       assert.ok((await pp.locator('[aria-labelledby=provider-title]').innerText()).includes('https://provider.browser.test/alternative'));
 
