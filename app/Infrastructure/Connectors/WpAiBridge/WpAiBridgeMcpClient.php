@@ -8,6 +8,7 @@ use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Domain\Access\AbilityExecutionClass;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
+use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
@@ -98,8 +99,20 @@ final readonly class WpAiBridgeMcpClient
         ?OperationTiming $timing = null,
         ?callable $verifyContract = null,
         ?Closure $admitRemoteEffect = null,
+        ?int $deadlineNs = null,
     ): mixed {
+        // Credential readiness/recovery has its own existing grant lifecycle.
+        // A compound file operation must not begin that work after expiry, or
+        // admit another MCP request when readiness has consumed its deadline.
+        $this->assertOperationRemaining($deadlineNs);
         $routing = $this->routingContext($target, $timing, $authorize, $admitRemoteEffect);
+        $this->assertOperationRemaining($deadlineNs);
+        $budget = null;
+        if ($deadlineNs !== null) {
+            $timeouts = $this->settings->httpTimeoutsSeconds();
+            $budget = new OutboundHttpBudget($timeouts['connect'], $timeouts['request'],
+                max(1024, $this->settings->responseLimitBytes(false)), $deadlineNs);
+        }
 
         return $this->withConnection($routing, $correlationId, $authorize, function (OutboundMcpConnection $connection) use ($target, $routing, $ability, $input, $authorize, $authorizeClass, $verifyContract, $timing, $admitRemoteEffect): mixed {
             $classifiedAt = $timing?->stamp() ?? 0;
@@ -128,7 +141,7 @@ final readonly class WpAiBridgeMcpClient
             } finally {
                 $timing?->finish('mcp_execute_ms', $dispatchedAt);
             }
-        }, $timing, $admitRemoteEffect);
+        }, $timing, $admitRemoteEffect, $budget);
     }
 
     /**
@@ -216,10 +229,11 @@ final readonly class WpAiBridgeMcpClient
      * @param  Closure():bool  $authorize
      * @param  callable(OutboundMcpConnection):mixed  $operation
      */
-    private function withConnection(array $routing, string $correlationId, Closure $authorize, callable $operation, ?OperationTiming $timing = null, ?Closure $admitRemoteEffect = null): mixed
+    private function withConnection(array $routing, string $correlationId, Closure $authorize, callable $operation, ?OperationTiming $timing = null, ?Closure $admitRemoteEffect = null, ?OutboundHttpBudget $budget = null): mixed
     {
         $endpoint = new OutboundMcpConnection(
             $routing['resource_url'], 'Bearer '.$routing['access_token'], $correlationId, $routing['relay'],
+            httpBudget: $budget,
         );
         // Protocol observation is not a credential or operation grant.
         $scope = implode(':', [
@@ -270,6 +284,17 @@ final readonly class WpAiBridgeMcpClient
                 ]);
             }
         };
+    }
+
+    private function assertOperationRemaining(?int $deadlineNs): void
+    {
+        if ($deadlineNs !== null && hrtime(true) >= $deadlineNs) {
+            throw new WpAiBridgeMcpException('file_transfer_timed_out', 'The compound WordPress operation exceeded its deadline.', null, [
+                'failure_origin' => 'gateway_admission',
+                'failure_stage' => 'deadline_before_dispatch',
+                'request_not_sent' => true,
+            ]);
+        }
     }
 
     /** @param RoutingSnapshot $routing */

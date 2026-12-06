@@ -127,7 +127,7 @@ final readonly class WordpressTargetOperations
      * @param  array<string, mixed>  $input
      * @return array<string, mixed>
      */
-    public function execute(User $user, string $target_id, string $ability, array $input, bool $readonlyOnly = false, bool $requiresAiAccess = false, ?Closure $beforeRemoteEffect = null, ?WordpressExecutionScope $scope = null, ?Closure $admitRemoteEffect = null, ?WordpressOperationEvidence $evidence = null): array
+    public function execute(User $user, string $target_id, string $ability, array $input, bool $readonlyOnly = false, bool $requiresAiAccess = false, ?Closure $beforeRemoteEffect = null, ?WordpressExecutionScope $scope = null, ?Closure $admitRemoteEffect = null, ?WordpressOperationEvidence $evidence = null, ?int $deadlineNs = null): array
     {
         $operation = 'wordpress-ability-execute';
         $reference = $evidence->reference ?? CorrelationId::current();
@@ -220,6 +220,7 @@ final readonly class WordpressTargetOperations
                 $authorize,
                 $timing,
                 admitRemoteEffect: $admitRemoteEffect,
+                deadlineNs: $deadlineNs,
             );
         } catch (WpAiBridgeTargetConnectionException|WpAiBridgeMcpException $exception) {
             return $this->failed($operation, $target, $exception->reason, 'WordPress Ability could not complete safely.', [

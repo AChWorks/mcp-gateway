@@ -73,7 +73,7 @@ final readonly class TargetFileInputMcpToolHandlers
         $budget = $this->ssh->limits();
         $deadline = hrtime(true) + $budget['max_seconds'] * 1_000_000_000;
         try {
-            $download = $this->ingress->download($file, $budget['max_bytes'], $budget['max_seconds'], 'ssh', function () use ($admitted): void {
+            $download = $this->ingress->download($file, $budget['max_bytes'], $budget['max_seconds'], 'ssh', $deadline, function () use ($admitted): void {
                 try {
                     $admitted['guard']();
                 } catch (SshTargetConnectionException $exception) {

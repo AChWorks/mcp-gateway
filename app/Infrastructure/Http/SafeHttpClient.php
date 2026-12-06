@@ -103,13 +103,20 @@ final class SafeHttpClient
      *
      * @param  resource  $sink
      */
-    public function streamChatgptFile(string $url, int $maxBytes, mixed $sink, int $timeoutSeconds, ?Closure $beforeDispatch = null): SafeHttpResponse
+    public function streamChatgptFile(string $url, int $maxBytes, mixed $sink, int $timeoutSeconds, ?Closure $beforeDispatch = null, ?int $deadlineNs = null): SafeHttpResponse
     {
         if (! is_resource($sink) || $maxBytes < 1 || $timeoutSeconds < 1) {
             throw new OutboundRequestException('file_staging_unavailable', 'Private file staging is unavailable.');
         }
 
-        return $this->send('GET', $url, [], [], 'none', $maxBytes, null, true, $sink, $timeoutSeconds, beforeDispatch: $beforeDispatch);
+        // Preserve the existing source request/connect profile while
+        // inheriting the compound caller's monotonic deadline (if supplied).
+        $budget = new OutboundHttpBudget(
+            min($this->settings->httpTimeoutsSeconds()['connect'], $timeoutSeconds),
+            $timeoutSeconds, $maxBytes, $deadlineNs,
+        );
+
+        return $this->send('GET', $url, [], [], 'none', $maxBytes, null, true, $sink, beforeDispatch: $beforeDispatch, budget: $budget);
     }
 
     /**
@@ -175,7 +182,7 @@ final class SafeHttpClient
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
      * @param  array<string,mixed>|ApiWireParameters  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?int $fileTimeoutSeconds = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null): SafeHttpResponse
     {
         // Existing connector calls retain their operational settings exactly.
         // A new connector supplies its own budget instead of inheriting WP policy.
@@ -184,7 +191,7 @@ final class SafeHttpClient
             'request' => $budget->requestSeconds,
         ];
         $connectTimeout = $network['connect'];
-        $requestTimeout = $fileTimeoutSeconds ?? $network['request'];
+        $requestTimeout = $network['request'];
         $startedNs = hrtime(true);
         if ($requestTimeout > intdiv(PHP_INT_MAX - $startedNs, 1_000_000_000)) {
             throw new OutboundRequestException('runtime', 'Outbound request timeout configuration is invalid.', [], true);

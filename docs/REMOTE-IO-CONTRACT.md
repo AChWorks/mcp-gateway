@@ -189,8 +189,20 @@ Its deadline covers signed download **and** provider private staging; the
 provider may impose a stricter quota or expiry. The separate SSH mode reuses
 the existing Owner Admin-configurable `ssh_transfer_max_kib` and
 `ssh_transfer_max_seconds`, with the exact SDK SFTP offset representation as the intrinsic byte boundary and 3600 seconds as the existing synchronous deadline boundary. The signed-file HTTPS fetch retains an independent maximum of 120 seconds; the SSH-mode capacity reservation spans the full chosen overall deadline plus cleanup grace. This does not extend WordPress signed-file deadlines.
-SSH's overall file-input deadline covers signed download and SFTP write,
-not two independent full time budgets. **Every signed file download
+Both modes establish one monotonic transfer deadline after the existing
+Target/permission preflight. Capacity admission, DNS, the final source
+authority check, signed download and local verification consume that
+same remaining budget; a reservation that outlives the deadline is released
+without fetching the source. WordPress private staging passes the original
+deadline through MCP negotiation, classification, begin/append/verify and
+best-effort session close, with each wire request also bounded by its existing
+WordPress connect/request profile. Credential readiness begun before expiry
+retains its existing separately bounded OAuth refresh and exact recovery
+contract; readiness that exhausts the file deadline cannot dispatch another
+staging request. This is not hard cancellation of arbitrary blocking local
+work, provider execution or credential settlement. No source, transfer,
+capacity or provider numeric ceiling changes.
+**Every signed file download
 must first acquire a short-lived, database-serialized global temporary-storage
 and concurrent-transfer reservation.** The shared defaults are four concurrent
 admissions, at most two WordPress and two SSH, with 128 MiB of aggregate
