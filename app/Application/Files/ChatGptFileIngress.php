@@ -119,16 +119,18 @@ final readonly class ChatGptFileIngress
      *
      * @throws OutboundRequestException
      */
-    public function download(array $file, int $maxBytes, int $timeoutSeconds, string $mode, ?Closure $beforeDispatch = null): array
+    public function download(array $file, int $maxBytes, int $timeoutSeconds, string $mode, int $deadlineNs, ?Closure $beforeDispatch = null): array
     {
         if (! self::validFile($file) || $maxBytes < 1 || $timeoutSeconds < 1) {
             throw new OutboundRequestException('invalid_file_input', 'A supported ChatGPT file input is required.');
         }
+        self::assertRemaining($deadlineNs);
         // One admission spans *both* signed download and the subsequent
         // Target operation. A rejected lease must never fetch the signed URL.
         $lease = $this->capacity->reserve($mode, $maxBytes, $timeoutSeconds);
         $stream = null;
         try {
+            self::assertRemaining($deadlineNs);
             $stream = fopen('php://temp/maxmemory:65536', 'w+b');
             if ($stream === false) {
                 throw new OutboundRequestException('file_staging_unavailable', 'Private file staging is unavailable.');
@@ -136,7 +138,8 @@ final readonly class ChatGptFileIngress
             // The signed-source GET keeps its short-lived HTTPS budget even when
             // the subsequent SSH transfer has a longer Owner-selected deadline.
             $this->http->streamChatgptFile($file['download_url'], $maxBytes, $stream,
-                $mode === 'ssh' ? min(120, $timeoutSeconds) : $timeoutSeconds, $beforeDispatch);
+                $mode === 'ssh' ? min(120, $timeoutSeconds) : $timeoutSeconds, $beforeDispatch, $deadlineNs);
+            self::assertRemaining($deadlineNs);
             $stat = fstat($stream);
             if (! is_array($stat) || $stat['size'] < 0
                 || $stat['size'] > $maxBytes || fseek($stream, 0) !== 0) {
@@ -146,6 +149,8 @@ final readonly class ChatGptFileIngress
             if (hash_update_stream($digest, $stream) < 0 || fseek($stream, 0) !== 0) {
                 throw new OutboundRequestException('file_staging_unavailable', 'The private file could not be verified.');
             }
+
+            self::assertRemaining($deadlineNs);
 
             return [
                 'stream' => $stream, 'bytes' => $stat['size'],
@@ -158,6 +163,13 @@ final readonly class ChatGptFileIngress
             $lease->release();
 
             throw $exception;
+        }
+    }
+
+    private static function assertRemaining(int $deadlineNs): void
+    {
+        if (hrtime(true) >= $deadlineNs) {
+            throw new OutboundRequestException('file_transfer_timed_out', 'The file-input transfer exceeded its deadline.');
         }
     }
 }

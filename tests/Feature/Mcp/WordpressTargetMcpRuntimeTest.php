@@ -35,6 +35,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class WordpressTargetMcpRuntimeTest extends TestCase
@@ -1141,6 +1142,122 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         $updatedSsh = collect($updatedDocument['result']['tools'])->firstWhere('name', 'ssh-command-run');
         self::assertSame(65536, $updatedSsh['inputSchema']['properties']['command']['maxLength']);
         self::assertSame(30, $updatedSsh['inputSchema']['properties']['timeout_seconds']['maximum']);
+    }
+
+    public function test_wordpress_source_admission_consumes_the_original_transfer_deadline(): void
+    {
+        $owner = $this->user('owner');
+        $this->pair('alpha');
+        config()->set('bridge.file_input.max_seconds', 1);
+        $this->chatFilePayload = 'must-not-fetch';
+        $delayed = false;
+        DB::listen(static function (QueryExecuted $query) use (&$delayed): void {
+            if (! $delayed && str_contains($query->sql, 'chatgpt_file_admission_guard')) {
+                $delayed = true;
+                usleep(1_100_000);
+            }
+        });
+
+        $result = app(WordpressFileInputMcpToolHandlers::class)->receive($owner, 'alpha', [
+            'download_url' => 'https://files.oaiusercontent.com/private/source?sig=opaque',
+            'file_id' => 'fixture',
+        ]);
+
+        self::assertTrue($delayed);
+        self::assertSame('file_transfer_timed_out', $result['error']['code'] ?? null);
+        Http::assertNotSent(static fn (Request $request) => parse_url($request->url(), PHP_URL_HOST) === 'files.oaiusercontent.com');
+        self::assertSame(['limits'], $this->syntheticTransferActions);
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
+    }
+
+    /** @return array<string,array{bool}> */
+    public static function fileDeadlineProtocols(): array
+    {
+        return ['legacy' => [false], 'modern' => [true]];
+    }
+
+    #[DataProvider('fileDeadlineProtocols')]
+    public function test_wordpress_private_staging_wire_requests_inherit_the_file_deadline(bool $modern): void
+    {
+        $this->modernPeer = $modern;
+        $owner = $this->user('owner');
+        $this->pair('alpha');
+        config(['bridge.file_input.max_seconds' => 5, 'bridge.http.request_timeout_seconds' => 15]);
+        $this->chatFilePayload = 'bounded-file';
+        $sourceStarted = false;
+        $preflightTimeouts = [];
+        $stagingTimeouts = [];
+        Http::globalMiddleware(static function (callable $handler) use (&$sourceStarted, &$preflightTimeouts, &$stagingTimeouts): callable {
+            return static function ($request, array $options) use ($handler, &$sourceStarted, &$preflightTimeouts, &$stagingTimeouts) {
+                if ($request->getUri()->getHost() === 'files.oaiusercontent.com') {
+                    $sourceStarted = true;
+                } elseif ($sourceStarted) {
+                    $stagingTimeouts[] = [$options['timeout'], $options['connect_timeout']];
+                } else {
+                    $preflightTimeouts[] = $options['timeout'];
+                }
+
+                return $handler($request, $options);
+            };
+        });
+
+        $result = app(WordpressFileInputMcpToolHandlers::class)->receive($owner, 'alpha', [
+            'download_url' => 'https://files.oaiusercontent.com/private/source?sig=opaque',
+            'file_id' => 'fixture',
+        ]);
+
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame(['limits', 'begin', 'append', 'verify'], $this->syntheticTransferActions);
+        self::assertNotEmpty($preflightTimeouts);
+        self::assertGreaterThan(5, max($preflightTimeouts), 'Preflight retains its established per-request profile.');
+        self::assertNotEmpty($stagingTimeouts);
+        foreach ($stagingTimeouts as [$request, $connect]) {
+            self::assertGreaterThan(0, $request);
+            self::assertLessThanOrEqual(5, $request, 'No MCP negotiation, classification, staging or close may restart the file deadline.');
+            self::assertGreaterThan(0, $connect);
+            self::assertLessThanOrEqual($request, $connect);
+        }
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
+    }
+
+    #[DataProvider('fileDeadlineProtocols')]
+    public function test_wordpress_catalog_consuming_the_file_deadline_cannot_dispatch_begin(bool $modern): void
+    {
+        $this->modernPeer = $modern;
+        $owner = $this->user('owner');
+        $this->pair('alpha');
+        config()->set('bridge.file_input.max_seconds', 2);
+        $this->chatFilePayload = 'bounded-file';
+        $sourceStarted = false;
+        $delayed = false;
+        Http::globalMiddleware(static function (callable $handler) use (&$sourceStarted, &$delayed): callable {
+            return static function ($request, array $options) use ($handler, &$sourceStarted, &$delayed) {
+                if ($request->getUri()->getHost() === 'files.oaiusercontent.com') {
+                    $sourceStarted = true;
+                } elseif ($sourceStarted && ! $delayed && $request->getMethod() === 'POST') {
+                    $payload = json_decode((string) $request->getBody(), true);
+                    $arguments = $payload['params']['arguments'] ?? [];
+                    if (($arguments['ability_name'] ?? null) === 'wp-ai-bridge/abilities-read'
+                        && ($arguments['parameters']['name'] ?? null) === 'wp-ai-bridge/private-transfer') {
+                        $delayed = true;
+                        usleep(2_100_000);
+                    }
+                }
+
+                return $handler($request, $options);
+            };
+        });
+
+        $result = app(WordpressFileInputMcpToolHandlers::class)->receive($owner, 'alpha', [
+            'download_url' => 'https://files.oaiusercontent.com/private/source?sig=opaque',
+            'file_id' => 'fixture',
+        ]);
+
+        self::assertTrue($delayed, 'The private staging classification must be reached.');
+        self::assertFalse($result['ok']);
+        self::assertSame(['limits'], $this->syntheticTransferActions);
+        self::assertFalse($result['error']['retry_safe']);
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
     }
 
     public function test_chatgpt_file_input_stages_complete_exact_bytes_without_native_media_effect(): void

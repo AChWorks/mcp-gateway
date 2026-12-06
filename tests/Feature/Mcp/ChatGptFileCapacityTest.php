@@ -3,6 +3,7 @@
 namespace Tests\Feature\Mcp;
 
 use App\Application\Files\ChatGptFileCapacity;
+use App\Application\Files\ChatGptFileCapacityLease;
 use App\Application\Files\ChatGptFileIngress;
 use App\Application\Files\VerifiedTransferSpool;
 use App\Infrastructure\Http\DnsResolver;
@@ -39,6 +40,62 @@ final class ChatGptFileCapacityTest extends TestCase
         Http::preventStrayRequests();
     }
 
+    /** @return array{stream:resource,bytes:int,sha256:string,capacity_lease:ChatGptFileCapacityLease} */
+    private function download(int $maxBytes, int $timeoutSeconds, string $mode, ?int $deadlineNs = null): array
+    {
+        return app(ChatGptFileIngress::class)->download(self::FILE, $maxBytes, $timeoutSeconds, $mode,
+            $deadlineNs ?? hrtime(true) + $timeoutSeconds * 1_000_000_000);
+    }
+
+    public function test_signed_get_uses_only_the_remaining_original_deadline_in_both_modes(): void
+    {
+        $timeouts = [];
+        Http::globalMiddleware(static function (callable $handler) use (&$timeouts): callable {
+            return static function ($request, array $options) use ($handler, &$timeouts) {
+                $timeouts[] = [$options['timeout'], $options['connect_timeout']];
+
+                return $handler($request, $options);
+            };
+        });
+        Http::fake(static fn () => Http::response('bounded', 200, ['Content-Length' => '7']));
+        foreach (['ssh', 'wordpress'] as $mode) {
+            // Model an already partly consumed original 30-second operation.
+            $received = $this->download(1048576, 30, $mode, hrtime(true) + 5_000_000_000);
+            try {
+                self::assertSame(7, $received['bytes']);
+                [$request, $connect] = end($timeouts);
+                self::assertGreaterThan(0, $request);
+                self::assertLessThanOrEqual(5, $request);
+                self::assertGreaterThan(0, $connect);
+                self::assertLessThanOrEqual($request, $connect);
+            } finally {
+                fclose($received['stream']);
+                $received['capacity_lease']->release();
+            }
+        }
+        self::assertCount(2, $timeouts);
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
+    }
+
+    public function test_late_successful_source_response_cannot_escape_the_original_deadline(): void
+    {
+        Http::fake(static function () {
+            // The synthetic handler deliberately ignores the supplied HTTP
+            // timeout; the application must still discard a late receipt.
+            usleep(1_100_000);
+
+            return Http::response('late', 200, ['Content-Length' => '4']);
+        });
+        try {
+            $this->download(1048576, 1, 'wordpress');
+            self::fail('A late source receipt cannot authorize provider staging.');
+        } catch (OutboundRequestException $exception) {
+            self::assertSame('file_transfer_timed_out', $exception->reason);
+        }
+        Http::assertSentCount(1);
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
+    }
+
     public function test_held_concurrent_slots_reject_before_signed_get_and_release_after_success(): void
     {
         config()->set('bridge.file_input.capacity.max_active', 2);
@@ -50,7 +107,7 @@ final class ChatGptFileCapacityTest extends TestCase
         self::assertSame(2, DB::table('chatgpt_file_admission_leases')->count());
         self::assertSame(2097152, (int) DB::table('chatgpt_file_admission_leases')->sum('reserved_bytes'));
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 1048576, 30, 'wordpress');
+            $this->download(1048576, 30, 'wordpress');
             self::fail('No third capacity lease or signed GET is allowed.');
         } catch (OutboundRequestException $error) {
             self::assertSame('file_capacity_exceeded', $error->reason);
@@ -62,7 +119,7 @@ final class ChatGptFileCapacityTest extends TestCase
         Http::fake(static fn (Request $request) => Http::response("BINARY\x00\xff", 200, [
             'Content-Length' => '8',
         ]));
-        $download = app(ChatGptFileIngress::class)->download(self::FILE, 1048576, 30, 'wordpress');
+        $download = $this->download(1048576, 30, 'wordpress');
         self::assertSame(8, $download['bytes']);
         self::assertSame(hash('sha256', "BINARY\x00\xff"), $download['sha256']);
         self::assertSame(2, DB::table('chatgpt_file_admission_leases')->count());
@@ -91,7 +148,7 @@ final class ChatGptFileCapacityTest extends TestCase
         // 700 KB WordPress + 2 x 700 KB SSH > 2 MiB total,
         // although both transfers individually meet their mode byte ceilings.
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 700000, 30, 'ssh');
+            $this->download(700000, 30, 'ssh');
             self::fail('No admission for two physical SSH spools above remaining space.');
         } catch (OutboundRequestException $error) {
             self::assertSame('file_capacity_exceeded', $error->reason);
@@ -120,7 +177,7 @@ final class ChatGptFileCapacityTest extends TestCase
         Http::fake(static fn (Request $request) => Http::response($payload, 200, [
             'Content-Length' => (string) strlen($payload),
         ]));
-        $received = app(ChatGptFileIngress::class)->download(self::FILE, $max, 30, 'wordpress');
+        $received = $this->download($max, 30, 'wordpress');
         try {
             self::assertSame(strlen($payload), $received['bytes']);
             self::assertSame(hash('sha256', $payload), $received['sha256']);
@@ -130,7 +187,7 @@ final class ChatGptFileCapacityTest extends TestCase
             self::assertSame(strlen($payload), array_sum($actual));
 
             try {
-                app(ChatGptFileIngress::class)->download(self::FILE, 1, 30, 'wordpress');
+                $this->download(1, 30, 'wordpress');
                 self::fail('The ledger may not oversubscribe the source buffer once capacity is reserved.');
             } catch (OutboundRequestException $error) {
                 self::assertSame('file_capacity_exceeded', $error->reason);
@@ -156,7 +213,7 @@ final class ChatGptFileCapacityTest extends TestCase
         Http::fake(static fn (Request $request) => Http::response($payload, 200, [
             'Content-Length' => (string) strlen($payload),
         ]));
-        $received = app(ChatGptFileIngress::class)->download(self::FILE, $max, 30, 'ssh');
+        $received = $this->download($max, 30, 'ssh');
         $verification = null;
         try {
             self::assertSame(2 * $max, (int) DB::table('chatgpt_file_admission_leases')->sum('reserved_bytes'));
@@ -172,7 +229,7 @@ final class ChatGptFileCapacityTest extends TestCase
             self::assertLessThanOrEqual(2 * $max, array_sum($actual));
 
             try {
-                app(ChatGptFileIngress::class)->download(self::FILE, 100000, 30, 'wordpress');
+                $this->download(100000, 30, 'wordpress');
                 self::fail('The shared disk budget must reject the third simultaneous spool.');
             } catch (OutboundRequestException $error) {
                 self::assertSame('file_capacity_exceeded', $error->reason);
@@ -198,7 +255,7 @@ final class ChatGptFileCapacityTest extends TestCase
             'Content-Length' => (string) (strlen($payload) + 1),
         ]));
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 500000, 30, 'wordpress');
+            $this->download(500000, 30, 'wordpress');
             self::fail('The incomplete signed file may never be committed to a Target.');
         } catch (OutboundRequestException $error) {
             self::assertSame('file_download_incomplete', $error->reason);
@@ -212,7 +269,7 @@ final class ChatGptFileCapacityTest extends TestCase
         $capacity = app(ChatGptFileCapacity::class);
         Http::fake(static fn (Request $request) => Http::response('signed link expired', 403));
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 1048576, 30, 'wordpress');
+            $this->download(1048576, 30, 'wordpress');
             self::fail('Expired source should be rejected.');
         } catch (OutboundRequestException $error) {
             self::assertNotSame('file_capacity_exceeded', $error->reason);
@@ -223,7 +280,7 @@ final class ChatGptFileCapacityTest extends TestCase
             throw new ConnectionException('Simulated fixture transport timeout before response.');
         });
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 1048576, 30, 'ssh');
+            $this->download(1048576, 30, 'ssh');
             self::fail('The transport timeout must never leave capacity allocated.');
         } catch (OutboundRequestException $error) {
             self::assertNotSame('file_capacity_exceeded', $error->reason);
@@ -256,7 +313,7 @@ final class ChatGptFileCapacityTest extends TestCase
 
         DB::table('chatgpt_file_admission_guard')->where('id', 1)->delete();
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 1048576, 30, 'wordpress');
+            $this->download(1048576, 30, 'wordpress');
             self::fail('A missing admission migration must fail closed.');
         } catch (OutboundRequestException $error) {
             self::assertSame('file_capacity_unavailable', $error->reason);
@@ -294,7 +351,7 @@ final class ChatGptFileCapacityTest extends TestCase
             };
         });
         Http::fake(static fn (Request $request) => Http::response('bounded', 200, ['Content-Length' => '7']));
-        $received = app(ChatGptFileIngress::class)->download(self::FILE, 1048576, 3600, 'ssh');
+        $received = $this->download(1048576, 3600, 'ssh');
         try {
             self::assertSame(7, $received['bytes']);
             Http::assertSentCount(1);
@@ -380,7 +437,7 @@ final class ChatGptFileCapacityTest extends TestCase
         self::assertSame(2, $capacity->limits()['ssh_max_active']);
 
         try {
-            app(ChatGptFileIngress::class)->download(self::FILE, 600000, 30, 'ssh');
+            $this->download(600000, 30, 'ssh');
             self::fail('One SSH transfer requires 2x the source maximum on local disk.');
         } catch (OutboundRequestException $error) {
             self::assertSame('file_capacity_exceeded', $error->reason);

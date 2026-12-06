@@ -87,7 +87,7 @@ final readonly class WordpressFileInputMcpToolHandlers
         $budget = $this->settings->chatgptWordpressFileLimits();
         $deadline = hrtime(true) + $budget['max_seconds'] * 1_000_000_000;
         try {
-            $download = $this->ingress->download($file, $budget['max_bytes'], $budget['max_seconds'], 'wordpress',
+            $download = $this->ingress->download($file, $budget['max_bytes'], $budget['max_seconds'], 'wordpress', $deadline,
                 function () use ($user, $scope): void {
                     if (! $this->wordpress->fileSourceAuthorized($user, $scope)) {
                         throw new OutboundRequestException('forbidden', 'File source authorization changed.', [], true);
@@ -129,7 +129,7 @@ final readonly class WordpressFileInputMcpToolHandlers
         }
         $begin = $this->wordpress->execute($user, $target_id, 'wp-ai-bridge/private-transfer', [
             'action' => 'begin', 'purpose' => 'media', 'total_bytes' => $bytes, 'sha256' => $sha256,
-        ], requiresAiAccess: true, scope: $scope);
+        ], requiresAiAccess: true, scope: $scope, deadlineNs: $deadline);
         if (($begin['ok'] ?? false) !== true || ! is_array($begin['result'] ?? null)) {
             return self::downstream('begin', $begin, null);
         }
@@ -164,7 +164,7 @@ final readonly class WordpressFileInputMcpToolHandlers
             $append = $this->wordpress->execute($user, $target_id, 'wp-ai-bridge/private-transfer', [
                 'action' => 'append', 'transfer_id' => $transferId, 'offset' => $offset,
                 'content_base64' => base64_encode($part),
-            ], requiresAiAccess: true, scope: $scope);
+            ], requiresAiAccess: true, scope: $scope, deadlineNs: $deadline);
             if (($append['ok'] ?? false) !== true) {
                 return self::downstream('append', $append, $transferId);
             }
@@ -186,7 +186,7 @@ final readonly class WordpressFileInputMcpToolHandlers
         }
         $verify = $this->wordpress->execute($user, $target_id, 'wp-ai-bridge/private-transfer', [
             'action' => 'verify', 'transfer_id' => $transferId,
-        ], requiresAiAccess: true, scope: $scope);
+        ], requiresAiAccess: true, scope: $scope, deadlineNs: $deadline);
         if (($verify['ok'] ?? false) !== true) {
             return self::downstream('verify', $verify, $transferId);
         }

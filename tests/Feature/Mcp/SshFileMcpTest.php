@@ -27,6 +27,7 @@ use App\Infrastructure\Http\DnsResolver;
 use App\Models\User;
 use App\Support\OperationDiagnostics;
 use Closure;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
@@ -406,6 +407,43 @@ final class SshFileMcpTest extends TestCase
         $revoked = $handler->receive($owner, $target->target_id, $file, 'ssh_sftp_upload', $destination);
         self::assertSame('target_not_found', $revoked['error']['code']);
         Http::assertNothingSent();
+    }
+
+    public function test_chatgpt_ssh_source_admission_consumes_the_original_transfer_deadline(): void
+    {
+        config(['ssh.file_transfer.enabled' => true, 'ssh.file_transfer.max_seconds' => 1]);
+        $owner = $this->user('owner');
+        $target = $this->target();
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return ['1.1.1.1'];
+            }
+        });
+        Http::preventStrayRequests();
+        Http::fake(static fn () => Http::response('must-not-fetch', 200));
+        $delayed = false;
+        DB::listen(static function (QueryExecuted $query) use (&$delayed): void {
+            if (! $delayed && str_contains($query->sql, 'chatgpt_file_admission_guard')) {
+                $delayed = true;
+                usleep(1_100_000);
+            }
+        });
+
+        $result = app(TargetFileInputMcpToolHandlers::class)->receive($owner, $target->target_id, [
+            'download_url' => 'https://files.oaiusercontent.com/private/fixture?sig=opaque',
+            'file_id' => 'fixture',
+        ], 'ssh_sftp_upload', [
+            'path' => '/home/deploy/test.bin',
+            'private_staging_dir' => '/home/deploy/.private',
+        ]);
+
+        self::assertTrue($delayed, 'The actual capacity admission must consume the synthetic deadline.');
+        self::assertSame('file_transfer_timed_out', $result['error']['code'] ?? null);
+        Http::assertNothingSent();
+        self::assertSame(0, DB::table('chatgpt_file_admission_leases')->count());
     }
 
     public function test_chatgpt_signed_source_cannot_be_fetched_after_ssh_grant_changes_during_dns(): void
