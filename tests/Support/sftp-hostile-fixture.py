@@ -4,7 +4,8 @@
 No network access or arbitrary shell interaction. 'oversize' advertises an
 oversized SFTP frame following an ordinary VERSION handshake. 'delay-write'
 proxies the real local OpenSSH sftp-server but holds WRITE STATUS responses
-after the remote operation has already been dispatched. 'unexpected-ids' proxies
+after the remote operation has already been dispatched. 'delay-read' holds the
+first actual READ DATA response for 13 seconds. 'unexpected-ids' proxies
 metadata/open but injects many legal-length responses with unissued IDs after
 its first READ, reproducing phpseclib's private requestBuffer growth.
 """
@@ -68,15 +69,17 @@ def oversized():
         return
 
 
-def delayed_status():
+def delayed_response(read=False):
     server = subprocess.Popen(
         ["/usr/lib/openssh/sftp-server"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         bufsize=0,
     )
-    writes = set()
+    requests = set()
     lock = threading.Lock()
     marker = os.path.expanduser("~/.mcp-sftp-delay-write-observed")
+    request_type, response_type = (5, 103) if read else (6, 101)
+    delay_once = False
 
     def forward_requests():
         try:
@@ -84,11 +87,12 @@ def delayed_status():
                 packet = read_frame(sys.stdin.buffer)
                 if packet is None:
                     break
-                if len(packet) >= 9 and packet[4] == 6:  # SSH_FXP_WRITE
+                if len(packet) >= 9 and packet[4] == request_type:
                     with lock:
-                        writes.add(packet[5:9])
-                    with open(marker, "wb") as event:
-                        event.write(b"write-received")
+                        requests.add(packet[5:9])
+                    if not read:
+                        with open(marker, "wb") as event:
+                            event.write(b"write-received")
                 write_frame(server.stdin, packet)
         except (BrokenPipeError, OSError):
             pass
@@ -105,14 +109,15 @@ def delayed_status():
             packet = read_frame(server.stdout)
             if packet is None:
                 break
-            if len(packet) >= 9 and packet[4] == 101:  # SSH_FXP_STATUS
+            if len(packet) >= 9 and packet[4] == response_type:
                 with lock:
-                    delayed = packet[5:9] in writes
-                if delayed:
-                    # Exceeds the per-request deadline, but remains far below
-                    # the 90-second lock lease when transport is implemented
-                    # correctly. An unbounded STATUS drain violates the test.
-                    time.sleep(12)
+                    delayed = packet[5:9] in requests
+                if delayed and (not read or not delay_once):
+                    # READ DATA deliberately exceeds the legacy 12s wait.
+                    # WRITE STATUS retains the original fault for the short
+                    # absolute-deadline and unknown-effect regression.
+                    time.sleep(13 if read else 12)
+                    delay_once = True
             write_frame(sys.stdout.buffer, packet)
     except (BrokenPipeError, OSError):
         pass
@@ -236,12 +241,14 @@ def observe_first_write():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("oversize", "delay-write", "unexpected-ids", "watch-first-write"):
+    if len(sys.argv) != 2 or sys.argv[1] not in ("oversize", "delay-write", "delay-read", "unexpected-ids", "watch-first-write"):
         sys.exit(2)
     if sys.argv[1] == "oversize":
         oversized()
     elif sys.argv[1] == "delay-write":
-        delayed_status()
+        delayed_response()
+    elif sys.argv[1] == "delay-read":
+        delayed_response(read=True)
     elif sys.argv[1] == "unexpected-ids":
         unexpected_ids()
     else:

@@ -651,6 +651,9 @@ final readonly class SshFileRuntime
     ): array {
         // This is an end-to-end budget, including admission and credential
         // lookups, not a fresh timeout for each SFTP packet or path operation.
+        // Stream callers already own a finite operation deadline. The old
+        // inline response wait must not silently shorten that selection.
+        $callerOwnsDeadline = $deadlineNs !== null;
         $deadlineNs ??= hrtime(true) + 55_000_000_000;
         $this->ensureFileDeadline($deadlineNs);
         if ($target->connector_type !== 'ssh_direct') {
@@ -664,7 +667,7 @@ final readonly class SshFileRuntime
         }
 
         return $this->admission->run((string) $target->getKey(), function () use (
-            $context, $user, $target, $operation, $deadlineNs, $expectedTargetBinding, $expectedCredentialDispatch, $expectedExecution, $admitRemoteEffect, $permissions,
+            $context, $user, $target, $operation, $deadlineNs, $expectedTargetBinding, $expectedCredentialDispatch, $expectedExecution, $admitRemoteEffect, $permissions, $callerOwnsDeadline,
         ): array {
             $this->ensureFileDeadline($deadlineNs);
             $fresh = Target::query()->whereKey($target->getKey())->first();
@@ -725,14 +728,18 @@ final readonly class SshFileRuntime
                 $config->endpoint(), $pin, $config->auth_method,
                 $material['secret'], $material['passphrase'],
                 function (SFTP $sftp, string $ip) use (
-                    $guard, $config, $operation, $deadlineNs, $fresh,
+                    $guard, $config, $operation, $deadlineNs, $fresh, $callerOwnsDeadline,
                 ): array {
                     $guard();
                     $this->ensureFileDeadline($deadlineNs);
-                    $sftp->setTimeout(12);
-
                     if (! $sftp instanceof SshSubsystemOnlySftp) {
                         throw new SshTargetConnectionException('sftp_unavailable');
+                    }
+
+                    if ($callerOwnsDeadline) {
+                        $sftp->useRemainingTransferTimeout();
+                    } else {
+                        $sftp->setTimeout(12);
                     }
 
                     return $sftp->withTransferDeadline(

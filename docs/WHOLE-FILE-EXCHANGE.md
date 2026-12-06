@@ -261,6 +261,16 @@ profiles; these SSH bounds are **not a universal Gateway file-size limit**.
 Replacement transfers use independent sessions and unique private staging, just as reads and exclusive create-only transfers do. The shared rate budget is unchanged. Only replacement publication is coordinated per Target: wait within the original deadline, refresh destination metadata and expected-version checks, verify private staging, publish and confirm the result before releasing the lease. A failed or timed-out wait after staging is not a pre-dispatch rejection or safe-retry signal. See [the SSH connector contract](DIRECT-SSH-CONNECTOR.md) for the alias and external-writer limitations. ChatGPT signed-source HTTPS fetches remain capped to 120 seconds (or the smaller selected transfer deadline), while their shared temporary-capacity reservation spans the entire SSH transfer deadline. WordPress mode retains its existing independent 120-second maximum. Host/PHP/proxy/client deadlines still need separate qualification.
 
 The established synchronous process uses an aggregate monotonic deadline.
+The authenticated streamed SFTP data phase (including metadata, write
+status, readback, publication and cleanup) may use the remaining selected
+operation budget rather than inheriting the legacy inline 12-second response
+wait. The socket and channel still enforce the original absolute deadline,
+even when the SDK resets its response timeout. The existing TCP connect,
+SSH handshake/login and inline SFTP budgets remain unchanged. A stalled
+authenticated stream can now occupy its worker until its configured
+remaining transfer deadline; size the existing worker/deadline/rate budgets
+accordingly. The same rule applies when synchronous scripts or larger Job
+scripts reuse the streamed SFTP primitive under their existing budgets.
 A client that does not receive all `Content-Length` bytes within its own
 finite deadline must discard the partial local download.
 

@@ -1685,6 +1685,74 @@ final class SshFileFixtureTest extends TestCase
         }
     }
 
+    /** @return array<string,array{bool,int}> */
+    public static function streamedReplyDirections(): array
+    {
+        return ['download' => [false, 30], 'upload-readback' => [true, 30], 'download-expired' => [false, 5]];
+    }
+
+    #[DataProvider('streamedReplyDirections')]
+    public function test_streamed_sftp_accepts_real_delayed_data_within_original_deadline(bool $upload, int $seconds): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', (int) $this->env('SSH_FIXTURE_PORT_DELAY_READ'), encrypted: false);
+        $commands = app(SshCommandRuntime::class);
+        $runtime = app(SshFileRuntime::class);
+        $stage = $this->env('SSH_FIXTURE_PRIVATE_STAGING');
+        $path = $stage.'/slow-data-'.bin2hex(random_bytes(6));
+        $payload = "delayed-native-data\x00\xff";
+        $hash = hash('sha256', $payload);
+        $stream = fopen('php://temp', 'w+b');
+        self::assertIsResource($stream);
+        try {
+            if ($upload) {
+                fwrite($stream, $payload);
+                rewind($stream);
+            } else {
+                $made = $commands->run($owner, $target, 'umask 077; printf %s '.escapeshellarg(base64_encode($payload))
+                    .' | base64 -d > '.escapeshellarg($path));
+                self::assertSame(0, $made['exit_code'], json_encode($made));
+            }
+            $started = hrtime(true);
+            try {
+                $result = $upload
+                    ? $runtime->uploadFromStream($owner, $target, $path, $stream, strlen($payload), $hash, 4096, $seconds, $stage)
+                    : $runtime->downloadToStream($owner, $target, $path, $stream, 4096, $seconds, $hash);
+            } catch (SshTargetConnectionException $exception) {
+                if ($seconds !== 5) {
+                    throw $exception;
+                }
+                self::assertSame('transfer_timed_out', $exception->reason);
+                $elapsed = (hrtime(true) - $started) / 1_000_000_000;
+                self::assertGreaterThan(4, $elapsed);
+                self::assertLessThan(12, $elapsed);
+                rewind($stream);
+                self::assertSame('', stream_get_contents($stream));
+
+                return;
+            }
+            self::assertSame(30, $seconds, 'A delayed response must not become a successful receipt after the original deadline.');
+            $elapsed = (hrtime(true) - $started) / 1_000_000_000;
+            self::assertSame('completed', $result['status'], json_encode($result));
+            self::assertTrue($result['complete']);
+            self::assertSame($hash, $result['sha256']);
+            self::assertGreaterThan(12, $elapsed, 'The real READ DATA must exceed the obsolete per-packet timeout.');
+            self::assertLessThan(30, $elapsed);
+            if ($upload) {
+                $verified = $commands->run($owner, $target, 'sha256sum -- '.escapeshellarg($path));
+                self::assertSame(0, $verified['exit_code'], json_encode($verified));
+                self::assertStringStartsWith($hash, $verified['stdout']);
+            } else {
+                rewind($stream);
+                self::assertSame($payload, stream_get_contents($stream));
+            }
+        } finally {
+            fclose($stream);
+            $cleanup = $commands->run($owner, $target, 'rm -f -- '.escapeshellarg($path));
+            self::assertSame(0, $cleanup['exit_code'], json_encode($cleanup));
+        }
+    }
+
     public function test_delayed_sftp_write_status_obeys_end_to_end_stream_deadline(): void
     {
         $owner = $this->owner();
