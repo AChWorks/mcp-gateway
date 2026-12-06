@@ -28,6 +28,8 @@ interface TargetBatchOperationProvider
      * the shared scheduler cannot know native SSH/HTTP/other timeouts.
      *
      * @param  array<string,mixed>  $arguments
+     *
+     * @throws BatchReservationException When a known provider configuration cannot establish a reservation.
      */
     public function remoteTimeoutSeconds(array $arguments): int;
 

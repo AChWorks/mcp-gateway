@@ -12,6 +12,12 @@ return [
     // Separate total capture policy for each newly admitted Job stream.
     // Read windows remain governed by the existing operational settings.
     'job_output_capture_bytes' => env('SSH_JOB_OUTPUT_CAPTURE_BYTES', 1048576),
+    // Standalone verification and ordinary exec only. Existing aggregate
+    // operations use their own original remaining deadline instead.
+    'setup' => [
+        'connect_seconds' => env('SSH_SETUP_CONNECT_TIMEOUT_SECONDS', 5),
+        'handshake_seconds' => env('SSH_SETUP_HANDSHAKE_TIMEOUT_SECONDS', 8),
+    ],
     'verification' => [
         // Per Target. Values are clamped in SshConnectionAdmission so zero or
         // extreme environment values cannot disable or unbound protection.

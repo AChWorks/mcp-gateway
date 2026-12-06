@@ -1136,6 +1136,36 @@ final class TargetBatchCoreTest extends TestCase
         self::assertEqualsWithDelta(225, $seconds, 0.1);
     }
 
+    public function test_unrepresentable_preclaim_reservation_settles_only_child_and_rotates_parent(): void
+    {
+        config()->set('batch.global_active', 1);
+        config()->set('batch.user_active', 1);
+        $user = $this->owner();
+        $origin = $this->web($user);
+        $targets = $this->targets(3);
+        $older = $this->create($user, $origin, [$targets[0], $targets[1]]);
+        $newer = $this->create($user, $origin, [$targets[2]]);
+        $this->fake->remoteSeconds = PHP_INT_MAX;
+        $worker = app(TargetBatchWorker::class);
+        $result = $worker->workOnce();
+        self::assertSame($targets[0]->target_id, $result['target_id']);
+        self::assertSame('blocked', $result['status']);
+        self::assertSame('admission_unavailable', $result['error_code']);
+        $child = DB::table('target_batch_items')->where('batch_id', $older)->where('status', 'blocked')->sole();
+        self::assertNull($child->dispatch_attempt_id);
+        self::assertNull($child->lease_expires_at);
+        self::assertFalse((bool) $child->effect_admitted);
+        self::assertSame([], $this->fake->effects);
+
+        $this->fake->remoteSeconds = 10;
+        self::assertSame($targets[2]->target_id, $worker->workOnce()['target_id']);
+        self::assertSame($targets[1]->target_id, $worker->workOnce()['target_id']);
+        self::assertSame([$targets[2]->target_id, $targets[1]->target_id], $this->fake->effects);
+        self::assertNull($worker->workOnce());
+        self::assertSame('completed', app(TargetBatchCoordinator::class)->status($user, $origin, $newer)['status']);
+        self::assertSame('partial', app(TargetBatchCoordinator::class)->status($user, $origin, $older)['status']);
+    }
+
     public function test_newer_independent_batch_gets_a_turn_before_old_backlog_drains(): void
     {
         config()->set('batch.global_active', 1);

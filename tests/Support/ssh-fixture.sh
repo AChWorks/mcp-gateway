@@ -180,6 +180,13 @@ start_daemon() {
   local allow_password=yes
   local host_key_prefix=host
   local keys_file=.ssh/authorized_keys
+  local login_grace=15
+  if [[ "$name" == "modern" ]]; then
+    # Delayed setup qualification spends 9s on identification/KEX and 9s
+    # on login. Only this disposable daemon needs a longer host lifetime;
+    # the client-selected deadlines and negative cases remain unchanged.
+    login_grace=30
+  fi
   if [[ "${name}" == "reverse-control" ]]; then
     allow_forwarding=remote
     allow_password=no
@@ -222,7 +229,7 @@ AllowTcpForwarding ${allow_forwarding}
 GatewayPorts no
 PermitTunnel no
 X11Forwarding no
-LoginGraceTime 15
+LoginGraceTime $login_grace
 MaxAuthTries 3
 LogLevel VERBOSE
 EOF_CONFIG
