@@ -342,6 +342,7 @@ start_daemon no-sftp "${ports[5]}"
 # Controlled malicious SFTP endpoints for boundary tests; only loopback.
 start_daemon oversize "${ports[6]}" "Subsystem sftp /usr/bin/python3 /home/${fixture_user}/.mcp-hostile-sftp.py oversize"
 start_daemon delay-write "${ports[7]}" "Subsystem sftp /usr/bin/python3 /home/${fixture_user}/.mcp-hostile-sftp.py delay-write"
+start_daemon delay-read 46261 "Subsystem sftp /usr/bin/python3 /home/${fixture_user}/.mcp-hostile-sftp.py delay-read"
 start_daemon unexpected-ids "${ports[8]}" "Subsystem sftp /usr/bin/python3 /home/${fixture_user}/.mcp-hostile-sftp.py unexpected-ids"
 start_daemon watch-first-write "${ports[9]}" "Subsystem sftp /usr/bin/python3 /home/${fixture_user}/.mcp-hostile-sftp.py watch-first-write"
 start_daemon elevated-sftp "${ports[10]}" "Subsystem sftp /usr/bin/sudo -n /usr/lib/openssh/sftp-server"
@@ -520,6 +521,7 @@ SSH_FIXTURE_PORT_WEAK_MAC=${ports[4]}
 SSH_FIXTURE_PORT_NO_SFTP=${ports[5]}
 SSH_FIXTURE_PORT_OVERSIZE=${ports[6]}
 SSH_FIXTURE_PORT_DELAY_WRITE=${ports[7]}
+SSH_FIXTURE_PORT_DELAY_READ=46261
 SSH_FIXTURE_PORT_UNEXPECTED_IDS=${ports[8]}
 SSH_FIXTURE_PORT_WATCH_FIRST_WRITE=${ports[9]}
 SSH_FIXTURE_PORT_ELEVATED_SFTP=${ports[10]}

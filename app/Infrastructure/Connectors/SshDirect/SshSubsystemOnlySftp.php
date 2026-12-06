@@ -58,6 +58,26 @@ final class SshSubsystemOnlySftp extends SFTP
         $this->transferDeadlineNs = $deadlineNs;
     }
 
+    /**
+     * Enter the authenticated streamed data phase under its existing absolute
+     * deadline. The SDK resets its integer timeout per response; the channel
+     * and socket fences continue to enforce the original remaining time.
+     * Do not carry the shorter handshake socket timeout into the first write.
+     */
+    public function useRemainingTransferTimeout(): void
+    {
+        $remaining = ($this->transferDeadlineNs ?? 0) - hrtime(true);
+        if ($remaining <= 0) {
+            throw new SshTargetConnectionException('transfer_timed_out');
+        }
+
+        $seconds = (int) ceil($remaining / 1_000_000_000);
+        $this->setTimeout($seconds);
+        if (! is_resource($this->fsock) || ! stream_set_timeout($this->fsock, $seconds)) {
+            throw new SshTargetConnectionException('transfer_unavailable');
+        }
+    }
+
     /** @param Closure():mixed $action */
     public function withTransferDeadline(int $deadlineNs, Closure $action): mixed
     {
