@@ -63,18 +63,17 @@ PY
   concurrent_db_sample db-overlap
   # Calls arrive through three independently authenticated MCP principals:
   # original Owner/acceptance, same Owner/capacity, and scoped operator.
-  # The busy SSH command must not execute; SFTP is separately admitted even
-  # while the relay Target's command is active. WP is real HTTPS/OAuth.
-  "${sdk_concurrent[@]}" busy >"$evidence/busy.json" &
-  local busy_pid=$!
+  # An independent same-Target command, SFTP and real HTTPS/OAuth WP
+  # must all complete while both original commands remain active.
+  "${sdk_concurrent[@]}" parallel >"$evidence/parallel.json" &
+  local parallel_pid=$!
   "${sdk_concurrent[@]}" wp >"$evidence/wp.json" &
   local wp_pid=$!
   "${sdk_concurrent[@]}" sftp >"$evidence/sftp.json" &
   local file_pid=$!
-  wait "$busy_pid"; wait "$wp_pid"; wait "$file_pid"
+  wait "$parallel_pid"; wait "$wp_pid"; wait "$file_pid"
   # All completed while both remote commands were still held by the barrier.
   [[ "$("${sql_concurrent[@]}" -e "SELECT COUNT(*) FROM target_batch_items WHERE batch_id='$batch_id' AND status='dispatching' AND effect_admitted=1")" == 2 ]]
-  [[ ! -e "$remote/unexpected-busy" ]]
   "${sdk_concurrent[@]}" wp-denied >"$evidence/wp-denied.json"
   "${sdk_concurrent[@]}" foreign "$batch_id" >"$evidence/foreign.json"
   "${sdk_concurrent[@]}" cancel-queue >"$evidence/cancel-queue.json"
@@ -113,7 +112,6 @@ PY
   # A separate real dispatch is interrupted after the native command proves
   # its effect. No deliberate wait for the production lease timeout: expire
   # only this owned row to model elapsed lease time, and restart the worker.
-  # The native cache lease may legitimately survive the killed process.
   echo "Stage: admitted native effect, worker interruption and no replay"
   "${sdk_concurrent[@]}" interrupt-queue >"$evidence/interrupt-queue.json"
   local interrupt_id
@@ -145,7 +143,7 @@ PY
   python3 - "$evidence" "$started_ns" "$completed_ns" >"$MIXED_EVIDENCE/concurrent.json" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
-names = ["queue", "busy", "wp", "wp-denied", "sftp", "foreign", "cancel", "wp-status",
+names = ["queue", "parallel", "wp", "wp-denied", "sftp", "foreign", "cancel", "wp-status",
          "status", "recovered", "cancel-status", "capacity-wp-cancel", "interrupt-status", "processes"]
 data = {name: json.loads((p / (name + ".json")).read_text()) for name in names}
 data["db_status_samples"] = {
@@ -164,7 +162,7 @@ data.update({
     "interrupted_lease_expiry": "exact admitted DB row aged by fixture after worker kill; not elapsed production TTL",
     "interrupted_remote_marker_count_after_restart": 1,
     "remaining_pending_batch_children": 0, "remote_fixture_files_removed": True,
-    "killed_command_cache_lease": "finite crash-recovery lease may remain until expiry; isolated fixture discarded",
+    "same_target_command_completed_during_ssh_barrier": True,
 })
 print(json.dumps(data, indent=2))
 PY

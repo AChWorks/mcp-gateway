@@ -531,7 +531,7 @@ validate the exact installed release and nominated host/profile, then:
   a larger setting is not allocated up-front.
 - Measure **aggregate concurrent ingress staging** before remote SFTP
   admission: each accepted request may consume temporary disk even if
-  another operation holds the per-Target SFTP lease. Exercise one and
+  a replacement holds the per-Target SFTP write-coordination lease. Exercise one and
   multiple simultaneously active uploads/downloads at actual accepted
   object sizes and slow-client rates, with disk pressure, cleanup and
   meaningful margin for application/update/OAuth state. Add earlier

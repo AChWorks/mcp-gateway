@@ -143,7 +143,7 @@ final readonly class SshCommandRuntime
                 }
             };
 
-            // Each exec uses a fresh pinned session: the locked SSH2 library
+            // Each exec uses a fresh pinned session: the pinned SSH2 library
             // retains its last exit_status across exec() calls. Never accept
             // a control command's exit as evidence that the script completed.
             $execute = function (string $text, ?Closure $onAttempt = null) use (
@@ -170,7 +170,7 @@ final readonly class SshCommandRuntime
             $binding = SshTargetBinding::executionFingerprint($fresh, $config, $credential);
             // The verified streaming engine owns its normal SFTP admission,
             // integrity and publication. Compose command + write authority
-            // into its native guard; do not acquire the command lock again.
+            // into its native guard; command and SFTP rate budgets are independent.
             $upload = function (string $directory, mixed $source, int $bytes, string $sha256, Closure $verifyStaging) use (
                 $user, $fresh, $binding, $deadline, $timeoutSeconds, $limits,
             ): array {

@@ -125,7 +125,7 @@ The ordinary installed runner starts two independent real Batch workers
 against one installed MariaDB. Each SSH child creates a unique marker using
 its registered Direct or Relay route, then waits at a bounded barrier.
 While both effects are admitted, separate authenticated SDK sessions test
-same-Target Busy/no effect, a genuine 256 KiB WordPress native digest Ability
+successful independent same-Target command completion before either Batch barrier is released, a genuine 256 KiB WordPress native digest Ability
 under the second Owner client, the expected Unclassified denial for the
 scoped Operator (released Bridge catalog marks it native_abilities),
 a byte-exact 512 KiB SFTP read, independent client history and a real

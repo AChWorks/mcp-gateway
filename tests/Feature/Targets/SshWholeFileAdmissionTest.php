@@ -20,7 +20,7 @@ final class SshWholeFileAdmissionTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_same_target_is_serialized_without_blocking_another_target(): void
+    public function test_same_target_reads_and_exclusive_creates_can_overlap_replacements(): void
     {
         $admission = app(SshFileAdmission::class);
         $target = 'whole-file-'.bin2hex(random_bytes(8));
@@ -28,14 +28,15 @@ final class SshWholeFileAdmissionTest extends TestCase
 
         $result = $admission->run($target, function () use ($admission, $target, $other): string {
             try {
-                $admission->run($target, static fn (): bool => true);
-                self::fail('Nested same-Target lease must fail closed.');
+                self::assertTrue($admission->run($target, static fn (): bool => true));
+                $admission->run($target, static fn (): bool => true, replacement: true);
+                self::fail('Concurrent replacements must remain coordinated.');
             } catch (SshTargetConnectionException $exception) {
                 self::assertSame('connection_busy', $exception->reason);
             }
 
             return $admission->run($other, static fn (): string => 'other-target-independent');
-        });
+        }, replacement: true);
 
         self::assertSame('other-target-independent', $result);
         self::assertSame('target-free-again', $admission->run($target,
@@ -75,7 +76,7 @@ final class SshWholeFileAdmissionTest extends TestCase
         $this->travelBack();
     }
 
-    public function test_independent_configured_rates_use_the_same_existing_counters_and_leases(): void
+    public function test_independent_configured_rates_use_the_same_existing_counters(): void
     {
         $owner = User::query()->create([
             'name' => 'Rate policy fixture', 'email' => 'rate-policy@example.test',

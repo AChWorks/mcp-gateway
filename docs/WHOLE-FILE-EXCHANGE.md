@@ -244,13 +244,12 @@ confirmed `OperationalSettings` service, not a duplicate config/ACL system:
 | Complete SSH object, both directions | `SSH_FILE_TRANSFER_MAX_BYTES=8388608` (8 MiB) | `ssh_transfer_max_kib` (256–4294967295 KiB; unsigned database/audit representation) | Exact pinned-SDK SFTP offset representation (2^53−1 bytes); actual disk/host/transport capacity remains independent |
 | SFTP+PHP synchronous operation | `SSH_FILE_TRANSFER_MAX_SECONDS=30` | `ssh_transfer_max_seconds` (5–3600 seconds) | 3600 seconds maximum in the SFTP stream primitive; 30-second default unchanged |
 | Transient in-memory spool | <=64 KiB before disk spill, 64 KiB SFTP write block | No new independent setting | Private `php://temp`, unlinked on close |
-| Per-Target SFTP admission | 30 file operations / 60 sec | Owner `ssh_file_operations_per_minute`, positive uint32 audit value | Serialized per-Target lease (90 sec for normal operations; deadline + margin for long streams); no bypass |
+| Per-Target SFTP admission | 30 file operations / 60 sec | Owner `ssh_file_operations_per_minute`, positive uint32 audit value | Atomic shared counter reservation; only replacements use a finite per-Target write-coordination lease (90 sec ordinarily; deadline + margin for long streams) |
 | OAuth/MCP framing | Existing separately validated limits | Separate WP settings | Separately Owner-configured 16–512 KiB MCP inline SFTP windows; separate configurable buffered HTTP budget, unchanged default |
 
 The configured maximum is **not** allocated on ordinary requests. One
 upload/download operation stages at most one configured object in the Gateway
-temporary stream at a time, then closes it on completion/error. Concurrency
-is bounded by the existing per-Target SFTP admission, server HTTP request
+temporary stream at a time, then closes it on completion/error. Admission rate and practical concurrency depend on the existing per-Target SFTP budget, server HTTP request
 throttles and independent PHP-FPM/webserver worker, request-body, temp-disk
 and client send/receive timeouts. Those **host/proxy settings must be audited
 per deployment**; this source does not by itself prove an arbitrary client
@@ -259,7 +258,7 @@ host-level stalled socket reads/writes can be interrupted by PHP. Multi-GiB end-
 Other Target types and future transfer modes can have different measured
 profiles; these SSH bounds are **not a universal Gateway file-size limit**.
 
-An Owner-selected long transfer also extends the per-Target SSH file admission lease, so another operation cannot enter when the former would still be active. ChatGPT signed-source HTTPS fetches remain capped to 120 seconds (or the smaller selected transfer deadline), while their shared temporary-capacity reservation spans the entire SSH transfer deadline. WordPress mode retains its existing independent 120-second maximum. Host/PHP/proxy/client deadlines still need separate qualification.
+An Owner-selected long replacement extends its finite write-coordination lease so another replacement cannot enter while it remains active. Reads and exclusive create-only transfers use independent sessions and the same atomic rate budget. ChatGPT signed-source HTTPS fetches remain capped to 120 seconds (or the smaller selected transfer deadline), while their shared temporary-capacity reservation spans the entire SSH transfer deadline. WordPress mode retains its existing independent 120-second maximum. Host/PHP/proxy/client deadlines still need separate qualification.
 
 The established synchronous process uses an aggregate monotonic deadline.
 A client that does not receive all `Content-Length` bytes within its own
@@ -277,7 +276,7 @@ finite deadline must discard the partial local download.
 | SFTP/remote mutation became uncertain after dispatch | HTTP 409 `outcome_unknown`, `possible_remote_effect=true`, `retry_safe=false` and `temporary_cleanup_confirmed` when known; **never auto-retry** |
 | SFTP or HTTP request exhausted finite budget | Timeout/bounded error; inspect remote effects after a write before retry |
 | Existing per-Target SFTP admission reached | HTTP 429 `rate_limited`; observed `Retry-After` and `error.retry_after_seconds` reflect the existing window; no automatic replay |
-| Concurrent same-Target SFTP operation or unavailable admission backend | HTTP 409 `connection_busy` or HTTP 503 `admission_unavailable`; inspect/retry within a finite budget |
+| Concurrent same-Target SFTP replacement or unavailable admission backend | HTTP 409 `connection_busy` or HTTP 503 `admission_unavailable`; inspect/retry within a finite budget |
 | Download interrupted *after* HTTP 200 begins | Client detects incomplete body/digest; discards local spool; no server-side persistent resumable handle |
 
 Application activity records capture sanitized operation, Target, outcome
@@ -333,7 +332,7 @@ Before enabling binary HTTP transfer for a real environment, follow the [operato
 **HTTP ingress pressure is separate from remote SFTP admission:** for the optional
 ChatGPT `target-file-input` mode, an authoritative database-serialized global
 temporary-byte and transfer-count reservation is REQUIRED **before signed
-HTTP GET**, independently of the remote per-Target SFTP lease. Ordinary
+HTTP GET**, independently of the remote SFTP rate budget and replacement coordination. Ordinary
 browser/HTTPS whole-file exchange follows its own existing operator and
 request admission profile; do not treat FileParams quotas as covering those
 independent routes. Verify PHP temporary-storage availability and host

@@ -11,7 +11,10 @@ use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Models\User;
+use App\Support\AtomicFileRateLimiter;
 use App\Support\OperationDiagnostics;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -528,33 +531,27 @@ final class OperationDiagnosticsLookupTest extends TestCase
         $owner = $this->user('owner', 'all');
         $target = $this->target('ssh-admission-fixture', 'ssh_direct');
         $recordId = (string) $target->getKey();
-        $commandKey = 'ssh-command:'.hash('sha256', $recordId);
         $fileKey = 'ssh-file:'.hash('sha256', $recordId);
 
-        // A held lease refuses the real handler before credential lookup or SSH.
-        foreach ([
-            [$commandKey, fn () => app(SshCommandMcpToolHandlers::class)
-                ->run($owner, $target->target_id, 'echo should-not-run')],
-            [$fileKey, fn () => app(SshFileMcpToolHandlers::class)
-                ->stat($owner, $target->target_id, '/tmp/no-sftp-call')],
-        ] as [$key, $invoke]) {
-            $lock = Cache::lock($key.':lease', 90);
-            self::assertTrue($lock->get());
-            try {
-                $this->assertSshAdmissionError($owner, $invoke(), 'connection_busy');
-            } finally {
-                $lock->release();
-            }
+        // Only replacement coordination can refuse a native file operation.
+        $lock = Cache::lock($fileKey.':lease', 90);
+        self::assertTrue($lock->get());
+        try {
+            $this->assertSshAdmissionError($owner, app(SshFileMcpToolHandlers::class)
+                ->write($owner, $target->target_id, '/tmp/no-sftp-call', 'eA==', true), 'connection_busy');
+        } finally {
+            $lock->release();
         }
 
-        // Cache lease failure is also an independently proven pre-dispatch
-        // admission rejection. The real runtime must not enter the callback.
-        Cache::partialMock()
-            ->shouldReceive('lock')
-            ->withArgs(fn (string $key, int $ttl): bool => in_array(
-                $key, [$commandKey.':lease', $fileKey.':lease'], true,
-            ) && $ttl === 90)
-            ->andThrow(new RuntimeException('fixture cache unavailable'));
+        // A rate-cache failure is independently proven pre-dispatch, not a
+        // remote connection failure. No unmetered fallback is permitted.
+        RateLimiter::swap(new AtomicFileRateLimiter(new Repository(new class extends ArrayStore
+        {
+            public function lock($name, $seconds = 0, $owner = null)
+            {
+                throw new RuntimeException('fixture cache unavailable');
+            }
+        })));
 
         $this->assertSshAdmissionError($owner,
             app(SshCommandMcpToolHandlers::class)
