@@ -53,4 +53,19 @@ async function captureAdmin(page, scenario, screenshot = true) {
     });
 }
 
-module.exports = { assertSharedControlGeometry, captureAdmin };
+// Measure both controls in the same browser task and viewport. Separate
+// Playwright boundingBox calls can straddle focus/scroll or layout changes.
+// Report geometry only, never input values or credential-bearing markup.
+async function controlBoxes(page, selectors) {
+    return page.evaluate(selectors => selectors.map(selector => {
+        const matches = document.querySelectorAll(selector);
+        if (matches.length !== 1) return null;
+        const element = matches[0];
+        const rect = element.getBoundingClientRect();
+        if (!element.getClientRects().length || !rect.width || !rect.height
+            || getComputedStyle(element).visibility !== 'visible') return null;
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    }), selectors);
+}
+
+module.exports = { assertSharedControlGeometry, captureAdmin, controlBoxes };

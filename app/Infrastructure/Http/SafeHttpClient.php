@@ -12,6 +12,7 @@ use GuzzleHttp\TransferStats;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Http;
+use Psr\Http\Message\RequestInterface;
 
 final class SafeHttpClient
 {
@@ -200,9 +201,7 @@ final class SafeHttpClient
         if ($budget?->deadlineNs !== null) {
             $deadlineNs = min($deadlineNs, $budget->deadlineNs);
         }
-        if ($deadlineNs <= $startedNs) {
-            throw new OutboundRequestException('network_failure', 'Outbound operation deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
-        }
+        $this->remainingRequestSeconds($deadlineNs);
 
         // DNS and HTTPS share one request lifetime; inspect all A+AAAA records
         // before selecting the numeric, TLS-validated destination.
@@ -226,10 +225,7 @@ final class SafeHttpClient
         } finally {
             $timing?->finish('dns_policy_ms', $dnsStarted);
         }
-        $remainingSeconds = ($deadlineNs - hrtime(true)) / 1_000_000_000;
-        if ($remainingSeconds <= 0) {
-            throw new OutboundRequestException('network_failure', 'Outbound request deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
-        }
+        $remainingSeconds = $this->remainingRequestSeconds($deadlineNs);
         $requestedBytes = $responseLimitBytes ?? $budget->responseBytes ?? $this->settings->responseLimitBytes(false);
         // The deployment-wide bound applies to all ordinary buffered responses.
         // A file sink has a separate finite caller-authorized whole-file budget.
@@ -292,21 +288,33 @@ final class SafeHttpClient
                     ...$headers,
                 ]);
 
-            // DNS and request preparation may have outlived the original
-            // authority. Check the exact operation at the final local send
-            // boundary; never hold a database lock through the wire call.
-            $beforeDispatch?->__invoke();
-            $remainingSeconds = ($deadlineNs - hrtime(true)) / 1_000_000_000;
-            if ($remainingSeconds <= 0) {
-                throw new OutboundRequestException('network_failure', 'Outbound request deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
-            }
-            $request->connectTimeout(min($connectTimeout, $remainingSeconds))->timeout($remainingSeconds);
-            if ($privateRoute !== null && $privateRoute->socketFor($url) !== $privateSocket) {
-                throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forward changed before dispatch.', [], true);
-            }
+            // Laravel/Guzzle still serialize the payload and prepare its
+            // PSR request inside send(). Use the supported request-local
+            // middleware boundary after that work, before the transport,
+            // rather than handing a stale relative timeout to the SDK.
+            $request->withMiddleware(function (callable $handler) use (
+                $deadlineNs, $connectTimeout, $beforeDispatch, $privateRoute, $privateSocket, $url, $timing,
+            ): Closure {
+                return function (RequestInterface $wire, array $options) use (
+                    $handler, $deadlineNs, $connectTimeout, $beforeDispatch, $privateRoute, $privateSocket, $url, $timing,
+                ) {
+                    $this->remainingRequestSeconds($deadlineNs);
+                    // Recheck exact authority and the selected route after
+                    // preparation. Never hold a DB lock across remote I/O.
+                    $beforeDispatch?->__invoke();
+                    if ($privateRoute !== null && $privateRoute->socketFor($url) !== $privateSocket) {
+                        throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forward changed before dispatch.', [], true);
+                    }
+                    $remaining = $this->remainingRequestSeconds($deadlineNs);
+                    $options['connect_timeout'] = min($connectTimeout, $remaining);
+                    $options['timeout'] = $remaining;
+                    $timing?->outboundCall();
+
+                    return $handler($wire, $options);
+                };
+            });
 
             $httpStarted = $timing?->stamp() ?? 0;
-            $timing?->outboundCall();
             try {
                 $response = match ($format) {
                     'raw_body' => $request->withBody((string) $payload, $rawContentType ?? 'application/octet-stream')
@@ -431,6 +439,19 @@ final class SafeHttpClient
         } finally {
             $responseBody->close();
         }
+    }
+
+    private function remainingRequestSeconds(int $deadlineNs): float
+    {
+        $remainingNs = $deadlineNs - hrtime(true);
+        // The required cURL transport represents a positive timeout in
+        // whole milliseconds. Guzzle rejects smaller positive values and
+        // zero would disable the timeout. Neither round up nor restart it.
+        if ($remainingNs < 1_000_000) {
+            throw new OutboundRequestException('network_failure', 'Outbound request deadline expired before dispatch.', ['failure_stage' => 'deadline_before_dispatch'], true);
+        }
+
+        return $remainingNs / 1_000_000_000;
     }
 
     private function oversize(int $limitBytes, string $phase, ?int $observedBytes): OutboundRequestException

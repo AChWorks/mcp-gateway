@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {chromium} = require('playwright');
 const { captureAdmin } = require('./admin-render-evidence.cjs');
+const { confirmOwnerPassword } = require('./admin-form-actions.cjs');
 const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
 
@@ -41,13 +42,6 @@ async function manualProviderHelp(page, mode, variant) {
     }
     assert.equal(await page.locator('#rest-oauth-token_endpoint').count(), 1);
     await layout(page, variant + ' ' + mode + ' manual provider');
-}
-
-async function confirm(page, selector) {
-    const password = page.locator(selector);
-    await password.fill('isolated-browser-password');
-    const approval = password.locator('xpath=ancestor::form[1]').locator('[data-admin-owner-approval-input]:visible');
-    if (await approval.count()) await approval.check();
 }
 
 async function serviceWorkflow(page, variant) {
@@ -90,7 +84,7 @@ async function serviceWorkflow(page, variant) {
         await page.locator('#rest-oauth-client-auth').selectOption('client_secret_basic');
         await page.locator('#rest-oauth-scopes').fill('read');
         if (secret !== null) await page.locator('#rest-oauth-oauth_client_secret').fill(secret);
-        await confirm(page, '#rest-oauth-current_password');
+        await confirmOwnerPassword(page, '#rest-oauth-current_password', variant);
         await page.getByRole('button', {name: 'Save provider configuration'}).click();
         await page.getByText(expected, {exact: true}).first().waitFor();
         await absentSecrets();
@@ -106,7 +100,7 @@ async function serviceWorkflow(page, variant) {
     await field('rest_auth_mode').selectOption('client_credentials');
     await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
     await field('rest_probe_path').fill('/health');
-    await confirm(page, '#rest-create-current_password');
+    await confirmOwnerPassword(page, '#rest-create-current_password', variant);
     await page.getByRole('button', {name: 'Register Target', exact: true}).click();
     await atTarget();
     assert.equal(await page.getByRole('link',{name:'Your connection',exact:true}).count(),0);
@@ -192,7 +186,7 @@ async function serviceWorkflow(page, variant) {
             });
             await field('rest_probe_path').fill('/health');
             await layout(page, variant + ' enrollment');
-            await confirm(page, '#rest-create-current_password');
+            await confirmOwnerPassword(page, '#rest-create-current_password', variant);
             await page.getByRole('button', {name: 'Register Target', exact: true}).click();
             await page.waitForURL(url => url.pathname === new URL(target).pathname);
             assert.ok(!(await page.content()).includes('browser-rest-static'));
@@ -212,7 +206,7 @@ async function serviceWorkflow(page, variant) {
             await captureAdmin(page, 'rest-' + variant + '-api-edit');
             await page.locator('#rest-edit-rest_auth_mode').selectOption('user_oauth');
             if (variant === 'js') assert.equal(await page.locator('#rest-edit-rest_auth_secret').isEnabled(), false);
-            await confirm(page, '#rest-edit-current_password');
+            await confirmOwnerPassword(page, '#rest-edit-current_password', variant);
             await page.getByRole('button', {name: 'Save API connection settings'}).click();
             await page.waitForURL(url => url.pathname === new URL(target).pathname);
             await page.getByRole('link', {name: 'OAuth provider settings'}).click();
@@ -224,7 +218,7 @@ async function serviceWorkflow(page, variant) {
             await page.locator('#rest-oauth-client_id').fill('fixture-rest-client');
             await page.locator('#rest-oauth-client-auth').selectOption('none');
             await page.locator('#rest-oauth-scopes').fill('read');
-            await confirm(page, '#rest-oauth-current_password');
+            await confirmOwnerPassword(page, '#rest-oauth-current_password', variant);
             await page.getByRole('button', {name: 'Save provider configuration'}).click();
             await page.waitForURL(url => url.pathname === new URL(target).pathname);
             await page.getByRole('link', {name: 'Your connection'}).click();
