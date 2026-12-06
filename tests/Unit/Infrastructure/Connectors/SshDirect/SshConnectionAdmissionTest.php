@@ -4,6 +4,7 @@ namespace Tests\Unit\Infrastructure\Connectors\SshDirect;
 
 use App\Application\Targets\SshTargetConnectionException;
 use App\Infrastructure\Connectors\SshDirect\SshConnectionAdmission;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -31,6 +32,29 @@ final class SshConnectionAdmissionTest extends TestCase
         $clamped = 'clamped-'.Str::random(16);
         self::assertSame('allowed', $admission->run($clamped, static fn (): string => 'allowed'));
         $this->expectReason('rate_limited', static fn () => $admission->run($clamped, static fn (): null => null));
+    }
+
+    public function test_larger_setup_budget_keeps_verification_lease_beyond_legacy_expiry(): void
+    {
+        config()->set([
+            'ssh.setup.connect_seconds' => 60, 'ssh.setup.handshake_seconds' => 90,
+            'ssh.verification.lease_seconds' => 30,
+        ]);
+        $admission = new SshConnectionAdmission;
+        $target = 'extended-'.Str::random(16);
+        $start = now();
+        try {
+            Carbon::setTestNow($start);
+            $admission->run($target, function () use ($admission, $target, $start): void {
+                // Original 30s lease and old 120s clamp must not retire
+                // a legitimate selected setup budget.
+                Carbon::setTestNow($start->copy()->addSeconds(240));
+                $this->expectReason('connection_busy', static fn () => $admission->run($target, static fn (): null => null));
+            });
+            self::assertSame('released', $admission->run($target, static fn (): string => 'released'));
+        } finally {
+            Carbon::setTestNow();
+        }
     }
 
     public function test_failed_operation_releases_the_per_target_lease_immediately(): void

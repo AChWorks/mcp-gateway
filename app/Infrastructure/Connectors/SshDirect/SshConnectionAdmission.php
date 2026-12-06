@@ -66,9 +66,11 @@ final class SshConnectionAdmission
 
     private function leaseSeconds(): int
     {
-        // TCP connect is capped at 5s and SSH handshake/login at 8s. Keep a
-        // safety margin while bounding crash recovery.
-        return max(20, min(120, (int) config('ssh.verification.lease_seconds', 30)));
+        // Retain the existing base lease policy and its recovery margin.
+        // The added allowance follows a deliberately larger setup profile,
+        // not the old 120-second clamp on the base lease.
+        return max(20, min(120, (int) config('ssh.verification.lease_seconds', 30)))
+            + SshSetupBudget::configured()->additionalReservationSeconds();
     }
 
     private function key(string $kind, string $targetRecordId): string

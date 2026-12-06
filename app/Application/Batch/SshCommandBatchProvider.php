@@ -8,6 +8,7 @@ use App\Application\Targets\SshTargetConnectionException;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityAttribution;
+use App\Infrastructure\Connectors\SshDirect\SshSetupBudget;
 use App\Models\User;
 use App\Support\OperationDiagnostics;
 use Closure;
@@ -60,7 +61,10 @@ final readonly class SshCommandBatchProvider implements TargetBatchOperationProv
 
     public function remoteTimeoutSeconds(array $arguments): int
     {
-        return max(1, (int) ($arguments['timeout_seconds'] ?? 10));
+        // The existing worker margin already covers the legacy setup.
+        // Preserve it and add only the extra selected transport allowance.
+        return max(1, (int) ($arguments['timeout_seconds'] ?? 10))
+            + SshSetupBudget::configured()->additionalReservationSeconds();
     }
 
     public function execute(User $user, Target $target, array $arguments, Closure $beforeRemoteEffect, bool $requiresAiAccess, Closure $admitRemoteEffect, ActivityAttribution $attribution): array

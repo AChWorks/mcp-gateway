@@ -11,6 +11,7 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\SshDirect\SshSetupBudget;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
@@ -126,6 +127,8 @@ final readonly class SshJobCoordinator
             // Validate only new admission. Existing Jobs and exact request
             // recovery remain readable even if a later deployment is misconfigured.
             $captureLimit = $this->configuredCaptureLimit();
+            $preparingSeconds = $policy['preparing_grace_seconds']
+                + SshSetupBudget::configured()->additionalReservationSeconds();
             // A crash before the durable launch_unknown fence can never have
             // dispatched work. Recover only this pre-side-effect state. The
             // in-flight probe is fenced by a conditional transition below.
@@ -154,12 +157,12 @@ final readonly class SshJobCoordinator
                 // Freeze the Owner policy for this individual Job. A later
                 // settings update may affect new Jobs, but cannot shorten
                 // an already-started Job's predispatch/reconciliation period.
-                'preparing_expires_at' => $stamp->copy()->addSeconds($policy['preparing_grace_seconds']),
+                'preparing_expires_at' => $stamp->copy()->addSeconds($preparingSeconds),
                 'reconcile_grace_seconds' => $policy['reconcile_grace_seconds'],
                 // This is an admission lease, NOT confirmation that a remote
                 // process stopped or permission to replay/erase evidence.
                 'admission_expires_at' => $stamp->copy()->addSeconds(
-                    $policy['preparing_grace_seconds'] + $runtimeSeconds + $policy['reconcile_grace_seconds']),
+                    $preparingSeconds + $runtimeSeconds + $policy['reconcile_grace_seconds']),
                 'expires_at' => $stamp->copy()->addHours($policy['retention_hours']),
                 'created_at' => $stamp,
                 'updated_at' => $stamp,
@@ -1534,6 +1537,9 @@ final readonly class SshJobCoordinator
 
                 $protected = $stamp->copy()->addSeconds(
                     self::STAGING_RESERVE_SECONDS + self::DISPATCH_RESERVE_SECONDS
+                    // One directory-creation exec and one final launch exec;
+                    // both file stages already own aggregate deadlines.
+                    + 2 * SshSetupBudget::configured()->additionalReservationSeconds()
                     + (int) $row->runtime_seconds
                     + (int) ($row->reconcile_grace_seconds ?? self::LEGACY_RECONCILE_GRACE_SECONDS),
                 );
@@ -1563,7 +1569,8 @@ final readonly class SshJobCoordinator
 
     /**
      * Re-fence the lease directly before possibly effectful systemd-run.
-     * The dispatch command has its own 90-second command-admission window,
+     * The dispatch command has its original 90-second admission allowance
+     * plus any extra selected setup duration,
      * followed by the ORIGINAL Job runtime and reconciliation grace. Never
      * re-read mutable Owner settings, shorten a lease, or revive an expired
      * admission after another Job might have been allowed to start.
@@ -1593,7 +1600,8 @@ final readonly class SshJobCoordinator
             }
 
             $protected = $stamp->copy()->addSeconds(
-                self::DISPATCH_RESERVE_SECONDS + (int) $row->runtime_seconds
+                self::DISPATCH_RESERVE_SECONDS + SshSetupBudget::configured()->additionalReservationSeconds()
+                + (int) $row->runtime_seconds
                 + (int) ($row->reconcile_grace_seconds ?? self::LEGACY_RECONCILE_GRACE_SECONDS),
             );
             $deadline = max($row->admission_expires_at, $protected->toDateTimeString());

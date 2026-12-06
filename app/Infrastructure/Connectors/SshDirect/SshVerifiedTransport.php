@@ -87,6 +87,9 @@ final readonly class SshVerifiedTransport
             throw new SshTargetConnectionException('egress_denied');
         }
 
+        // Aggregate callers already own a finite end-to-end budget; do not
+        // impose independent standalone setup waits on that budget.
+        $setup = $deadlineNs === null ? SshSetupBudget::configured() : null;
         $privateKey = null;
         $rsaClientAuthentication = false;
         if ($authMethod === 'password') {
@@ -143,7 +146,7 @@ final readonly class SshVerifiedTransport
             try {
                 $socket = (new Socks5NumericDialer)->connect(
                     $relay->loopbackPort, $ip, $endpoint->port,
-                    $this->boundedTimeout(5, $deadlineNs), $deadlineNs,
+                    $setup->connectSeconds ?? $this->remainingSeconds($deadlineNs), $deadlineNs,
                 );
             } catch (\RuntimeException $exception) {
                 $this->assertDeadline($deadlineNs);
@@ -167,7 +170,7 @@ final readonly class SshVerifiedTransport
             }
         } else {
             $socket = @stream_socket_client(
-                $address, $errno, $error, $this->connectionTimeout(5, $deadlineNs), STREAM_CLIENT_CONNECT,
+                $address, $errno, $error, $setup->connectSeconds ?? $this->remainingConnectTimeout($deadlineNs), STREAM_CLIENT_CONNECT,
             );
             if (! is_resource($socket)) {
                 $this->assertDeadline($deadlineNs);
@@ -196,15 +199,22 @@ final readonly class SshVerifiedTransport
                 $peerIp = '';
             }
 
+            $handshakeSeconds = $setup->handshakeSeconds ?? $this->remainingSeconds($deadlineNs);
             if ($deadlineNs !== null) {
-                $socket = SshSocketDeadline::wrap($socket, $deadlineNs, $this->boundedTimeout(8, $deadlineNs));
+                $socket = SshSocketDeadline::wrap($socket, $deadlineNs, $handshakeSeconds);
+            } else {
+                // Identification uses stream_get_line before the SDK's
+                // binary-packet timeout handling. Do not let an inherited
+                // SOCKS timeout or PHP's shorter default truncate a selected
+                // standalone handshake budget.
+                stream_set_timeout($socket, max($handshakeSeconds, (int) ini_get('default_socket_timeout')));
             }
 
             try {
                 $ssh = $requireSftp
-                    ? new SshSubsystemOnlySftp($socket, $dialPort, $this->boundedTimeout(8, $deadlineNs))
-                    : new SSH2($socket, $dialPort, $this->boundedTimeout(8, $deadlineNs));
-                $ssh->setTimeout($this->boundedTimeout(8, $deadlineNs));
+                    ? new SshSubsystemOnlySftp($socket, $dialPort, $handshakeSeconds)
+                    : new SSH2($socket, $dialPort, $handshakeSeconds);
+                $ssh->setTimeout($handshakeSeconds);
                 if ($ssh instanceof SshSubsystemOnlySftp && $deadlineNs !== null) {
                     $ssh->startOperationDeadline($deadlineNs);
                 }
@@ -228,11 +238,10 @@ final readonly class SshVerifiedTransport
             $beforeLogin?->__invoke();
             $this->assertDeadline($deadlineNs);
             try {
-                if ($deadlineNs !== null) {
-                    // Authorization and local preparation consume the same
-                    // budget as the original handshake.
-                    $ssh->setTimeout($this->boundedTimeout(8, $deadlineNs));
-                }
+                // Standalone login receives its configured phase budget.
+                // Aggregate login can only spend the ORIGINAL remaining time
+                // after KEX, host-key verification and current authority.
+                $ssh->setTimeout($setup->handshakeSeconds ?? $this->remainingSeconds($deadlineNs));
                 $authenticated = $authMethod === 'password'
                     ? $ssh->login($endpoint->username, $secret)
                     : $ssh->login($endpoint->username, $privateKey);
@@ -271,25 +280,19 @@ final readonly class SshVerifiedTransport
         }
     }
 
-    private function connectionTimeout(int $maximumSeconds, ?int $deadlineNs): float
+    private function remainingConnectTimeout(?int $deadlineNs): float
     {
-        if ($deadlineNs === null) {
-            return $maximumSeconds;
+        // The standalone policy is selected before these helpers are used.
+        $remaining = ($deadlineNs ?? 0) - hrtime(true);
+        if ($remaining <= 0) {
+            throw new SshTargetConnectionException('transfer_timed_out');
         }
 
-        $this->assertDeadline($deadlineNs);
-
-        return min($maximumSeconds, max(0.000001, ($deadlineNs - hrtime(true)) / 1_000_000_000));
+        return max(0.000001, $remaining / 1_000_000_000);
     }
 
-    private function boundedTimeout(int $maximumSeconds, ?int $deadlineNs): int
+    private function remainingSeconds(?int $deadlineNs): int
     {
-        if ($deadlineNs === null) {
-            return $maximumSeconds;
-        }
-
-        $this->assertDeadline($deadlineNs);
-
-        return max(1, min($maximumSeconds, (int) ceil(($deadlineNs - hrtime(true)) / 1_000_000_000)));
+        return (int) ceil($this->remainingConnectTimeout($deadlineNs));
     }
 }

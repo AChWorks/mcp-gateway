@@ -3,11 +3,16 @@
 namespace Tests\Feature\Targets;
 
 use App\Application\Targets\SshTargetConnectionException;
+use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Connectors\SshDirect\SshAlgorithmPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
+use App\Infrastructure\Connectors\SshDirect\SshReverseRoute;
 use App\Infrastructure\Connectors\SshDirect\SshVerifiedTransport;
+use phpseclib4\Net\SFTP;
+use phpseclib4\Net\SSH2;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class SshVerifiedTransportFixtureTest extends TestCase
@@ -212,6 +217,184 @@ final class SshVerifiedTransportFixtureTest extends TestCase
         self::assertTrue($guardCalled);
         self::assertSame('transfer_timed_out', $reason);
         self::assertLessThan(2.6, $elapsed, 'Authentication must not reuse its old larger timeout.');
+    }
+
+    public static function setupBudgetCases(): array
+    {
+        return [
+            'aggregate direct KEX and login' => ['direct', 9, 9, 26, 1, 1, null],
+            'standalone reverse KEX and login' => ['reverse', 9, 9, null, 5, 12, null],
+            'aggregate Relay CONNECT and SFTP' => ['relay', 6, 0, 18, 1, 1, null],
+            'standalone Relay CONNECT' => ['relay', 6, 0, null, 10, 8, null],
+            'original aggregate deadline exhausted' => ['direct', 2, 0, 1, 30, 30, 'transfer_timed_out'],
+            'standalone Relay connect exhausted' => ['relay', 2, 0, null, 1, 30, 'relay_unavailable'],
+        ];
+    }
+
+    #[DataProvider('setupBudgetCases')]
+    public function test_real_pinned_setup_respects_its_budget_owner(
+        string $kind, int $initialDelay, int $loginDelay, ?int $aggregate, int $connect, int $handshake, ?string $failure,
+    ): void {
+        if (! function_exists('pcntl_fork')) {
+            $this->markTestSkipped('Disposable loopback forwarding fixture requires pcntl.');
+        }
+        config()->set(['ssh.setup.connect_seconds' => $connect, 'ssh.setup.handshake_seconds' => $handshake]);
+        $fixtureUser = $this->env('SSH_FIXTURE_USER');
+        $pin = $this->pin('SSH_FIXTURE_ED25519_HOST_PUB');
+        $key = (string) file_get_contents($this->env('SSH_FIXTURE_RSA_LOGIN_KEY_PLAIN'));
+        $upstreamPort = (int) $this->env('SSH_FIXTURE_PORT_MODERN');
+        $listener = stream_socket_server('tcp://127.0.0.1:0');
+        self::assertIsResource($listener);
+        $listen = (string) stream_socket_get_name($listener, false);
+        $port = (int) substr($listen, strrpos($listen, ':') + 1);
+        $signal = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        self::assertIsArray($signal);
+        [$control, $worker] = $signal;
+        $child = pcntl_fork();
+        self::assertNotSame(-1, $child);
+        if ($child === 0) {
+            fclose($control);
+            $client = stream_socket_accept($listener, 3);
+            if (! is_resource($client)) {
+                exit(2);
+            }
+            $server = stream_socket_client('tcp://127.0.0.1:'.$upstreamPort, $errno, $errstr, 3);
+            if (! is_resource($server)) {
+                exit(3);
+            }
+            stream_set_timeout($client, 3);
+            try {
+                if ($kind === 'relay') {
+                    // Synthetic SOCKS negotiation for exactly one disposable
+                    // target. The subsequent pinned SSH/SFTP exchange is real.
+                    if (stream_get_contents($client, 3) !== "\x05\x01\x00") {
+                        exit(4);
+                    }
+                    fwrite($client, "\x05\x00");
+                    if (stream_get_contents($client, 10) !== "\x05\x01\x00\x01\x7f\x00\x00\x01".pack('n', $upstreamPort)) {
+                        exit(5);
+                    }
+                    sleep($initialDelay);
+                    if (@fwrite($client, "\x05\x00\x00\x01\x7f\x00\x00\x01".pack('n', $upstreamPort)) === false) {
+                        exit($failure === null ? 6 : 0);
+                    }
+                } else {
+                    sleep($initialDelay);
+                }
+                $until = hrtime(true) + ($loginDelay + 12) * 1_000_000_000;
+                while (hrtime(true) < $until) {
+                    $read = [$client, $server, $worker];
+                    $write = $except = null;
+                    if (@stream_select($read, $write, $except, 0, 100_000) === false) {
+                        exit(7);
+                    }
+                    if (in_array($worker, $read, true)) {
+                        $message = fread($worker, 1);
+                        if ($message === '' || $message === false) {
+                            exit(0);
+                        }
+                        if ($message !== 'P') {
+                            exit(8);
+                        }
+                        fwrite($worker, 'A');
+                        // Pause the real encrypted login exchange, not
+                        // the parent authority callback or a fake result.
+                        sleep($loginDelay);
+                    }
+                    foreach ($read as $from) {
+                        if ($from === $worker) {
+                            continue;
+                        }
+                        $data = fread($from, 8192);
+                        if ($data === false || feof($from)) {
+                            exit(0);
+                        }
+                        if ($data !== '') {
+                            $destination = $from === $client ? $server : $client;
+                            if (@fwrite($destination, $data) !== strlen($data)) {
+                                exit($failure === null ? 9 : 0);
+                            }
+                        }
+                    }
+                }
+                exit(10);
+            } finally {
+                fclose($client);
+                fclose($server);
+                fclose($worker);
+                fclose($listener);
+            }
+        }
+
+        fclose($listener);
+        fclose($worker);
+        stream_set_timeout($control, 3);
+        $route = $kind === 'reverse' ? SshReverseRoute::fromApprovedPolicy('fixture', $port, 'fixture-forward') : null;
+        $relay = $kind === 'relay' ? LocalSocks5Route::fromApprovedBinding('fixture-relay', $port) : null;
+        $endpoint = SshRegisteredEndpoint::fromInput(
+            'fixture.example.test', $kind === 'direct' ? $port : $upstreamPort, $fixtureUser,
+        );
+        $started = hrtime(true);
+        $deadline = $aggregate === null ? null : $started + $aggregate * 1_000_000_000;
+        $guardCalls = 0;
+        $effectCalls = 0;
+        $beforeLogin = static function () use ($control, $loginDelay, &$guardCalls): void {
+            $guardCalls++;
+            if ($loginDelay > 0) {
+                self::assertSame(1, fwrite($control, 'P'));
+                self::assertSame('A', fread($control, 1));
+            }
+        };
+        try {
+            if ($kind === 'relay' && $aggregate !== null && $failure === null) {
+                $result = $this->transport()->withAuthenticatedSftpSession(
+                    $endpoint, $pin, 'private_key', $key, null,
+                    static function (SFTP $sftp, string $peer) use (&$effectCalls): string {
+                        $effectCalls++;
+                        self::assertSame('', $peer);
+                        $directory = $sftp->pwd();
+                        self::assertIsString($directory);
+                        self::assertNotSame('', $directory);
+
+                        return 'setup-ok';
+                    },
+                    $deadline, $route, $relay, $beforeLogin,
+                );
+            } else {
+                $result = $this->transport()->withAuthenticatedSession(
+                    $endpoint, $pin, 'private_key', $key, null,
+                    static function (SSH2 $ssh, string $peer) use ($kind, &$effectCalls): string {
+                        $effectCalls++;
+                        self::assertSame($kind === 'relay' ? '' : '127.0.0.1', $peer);
+                        // This exec wait starts after setup, not before it.
+                        $ssh->setTimeout(2);
+                        $stdout = $ssh->exec('printf setup-ok');
+                        self::assertSame(0, $ssh->getExitStatus());
+                        self::assertSame('setup-ok', $stdout);
+
+                        return $stdout;
+                    },
+                    $route, $relay, $beforeLogin, $deadline,
+                );
+            }
+            self::assertNull($failure);
+            self::assertSame('setup-ok', $result);
+            self::assertSame(1, $guardCalls);
+            self::assertSame(1, $effectCalls);
+            self::assertGreaterThanOrEqual($initialDelay + $loginDelay - 0.1, (hrtime(true) - $started) / 1_000_000_000);
+        } catch (SshTargetConnectionException $exception) {
+            self::assertSame($failure, $exception->reason);
+            self::assertSame(0, $guardCalls);
+            self::assertSame(0, $effectCalls);
+            if ($failure === 'relay_unavailable') {
+                self::assertSame('relay_handshake_failed', $exception->diagnostics['source_error_code']);
+            }
+        } finally {
+            fclose($control);
+            pcntl_waitpid($child, $status);
+        }
+        self::assertTrue(pcntl_wifexited($status));
+        self::assertSame(0, pcntl_wexitstatus($status));
     }
 
     private function transport(): SshVerifiedTransport

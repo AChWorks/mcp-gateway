@@ -267,8 +267,9 @@ budget for both streamed and inline operations. The socket and channel
 still enforce the original absolute deadline, even when the SDK resets its
 response timeout. Inline operations retain the existing 55-second aggregate
 budget; the former independent 12-second response wait is removed.
-The existing TCP connect and SSH handshake/login phase budgets remain unchanged. A stalled
-authenticated stream can now occupy its worker until its configured
+TCP/SOCKS connection, SSH handshake and login also use the original remaining aggregate
+budget, rather than the independent standalone SSH setup defaults. A stalled
+connection or authenticated stream can occupy its worker until its configured
 remaining transfer deadline; size the existing worker/deadline/rate budgets
 accordingly. The same rule applies when synchronous scripts or larger Job
 scripts reuse the streamed SFTP primitive under their existing budgets.
