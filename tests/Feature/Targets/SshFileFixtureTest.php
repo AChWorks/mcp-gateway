@@ -10,6 +10,7 @@ use App\Application\Mcp\SshFileMcpToolHandlers;
 use App\Application\Mcp\TargetFileInputMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshCommandRuntime;
+use App\Application\Targets\SshFilePatchService;
 use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshPrivateArtifactWitness;
 use App\Application\Targets\SshTargetConnectionException;
@@ -1014,6 +1015,61 @@ final class SshFileFixtureTest extends TestCase
             self::assertSame('', trim($residue['stdout']));
         } finally {
             fclose($stream);
+            self::assertSame(0, $commands->run($owner, $target, 'rm -rf -- '.escapeshellarg($root))['exit_code']);
+        }
+    }
+
+    public function test_native_content_patch_rechecks_sha_under_publication_coordination(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', encrypted: false);
+        $runtime = app(SshFileRuntime::class);
+        $commands = app(SshCommandRuntime::class);
+        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())->firstOrFail();
+        $root = $this->env('SSH_FIXTURE_PRIVATE_STAGING').'/patch-race-'.bin2hex(random_bytes(12));
+        $path = $root.'/destination';
+        $original = 'value=aaa';
+        $winner = 'value=bbb';
+        try {
+            self::assertSame(0, $commands->run($owner, $target, 'mkdir -m 700 -- '.escapeshellarg($root))['exit_code']);
+            self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode($original))['status']);
+            $before = $runtime->stat($owner, $target, $path)['file'];
+            $checks = 0;
+            $changed = false;
+            DB::listen(static function (QueryExecuted $query) use (
+                &$checks, &$changed, $credential, $runtime, $commands, $owner, $target, $path, $winner, $before,
+            ): void {
+                if ($changed || ! SftpAdmissionProbe::readsCredential($query, (string) $credential->getKey())) {
+                    return;
+                }
+                // Do not count the initial authorized patch snapshot.
+                $writing = false;
+                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                    if (($frame['class'] ?? null) === SshFileRuntime::class && ($frame['function'] ?? null) === 'write') {
+                        $writing = true;
+                        break;
+                    }
+                }
+                if (! $writing || ++$checks !== SftpAdmissionProbe::PRE_PAYLOAD_FENCE) {
+                    return;
+                }
+                $changed = true;
+                self::assertSame('completed', $runtime->write($owner, $target, $path, base64_encode($winner), true)['status']);
+                // Real SFTP v3 has second-resolution mtime; deliberately
+                // reproduce equal size/mtime after a different publication.
+                self::assertSame(0, $commands->run($owner, $target, 'touch -m -d @'.(int) $before['mtime'].' -- '.escapeshellarg($path))['exit_code']);
+            });
+            try {
+                app(SshFilePatchService::class)->patch($owner, $target, $path, 'aaa', 'ccc', true, hash('sha256', $original));
+                self::fail('A stale SHA-preconditioned patch must not replace the intervening Gateway publication.');
+            } catch (SshTargetConnectionException $exception) {
+                self::assertSame('source_changed', $exception->reason);
+                self::assertFalse($exception->diagnostics['publication_attempted']);
+                self::assertTrue($exception->diagnostics['temporary_cleanup_confirmed']);
+            }
+            self::assertTrue($changed);
+            self::assertSame($winner, base64_decode($runtime->read($owner, $target, $path)['data'], true));
+        } finally {
             self::assertSame(0, $commands->run($owner, $target, 'rm -rf -- '.escapeshellarg($root))['exit_code']);
         }
     }
