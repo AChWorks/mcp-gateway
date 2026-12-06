@@ -4,6 +4,7 @@ namespace Tests\Unit\Infrastructure\Connectors\SshDirect;
 
 use App\Application\Targets\SshTargetConnectionException;
 use App\Infrastructure\Connectors\SshDirect\SshConnectionAdmission;
+use Illuminate\Cache\FileStore;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
@@ -54,6 +55,64 @@ final class SshConnectionAdmissionTest extends TestCase
             self::assertSame('released', $admission->run($target, static fn (): string => 'released'));
         } finally {
             Carbon::setTestNow();
+        }
+    }
+
+    public function test_actual_file_cache_expiry_boundary_is_checked_without_saturating_the_lease(): void
+    {
+        $directory = sys_get_temp_dir().'/ssh-admission-representation-'.Str::random(16);
+        File::ensureDirectoryExists($directory);
+        $previousDefault = config('cache.default');
+        $previousFile = config('cache.stores.file');
+        $target = 'representation-'.Str::random(16);
+        config()->set([
+            'cache.default' => 'file',
+            'cache.stores.file.path' => $directory,
+            'cache.stores.file.lock_path' => $directory,
+            'ssh.setup.connect_seconds' => 60,
+            'ssh.setup.handshake_seconds' => 90,
+            'ssh.verification.lease_seconds' => 30,
+        ]);
+        Cache::purge('file');
+        try {
+            $store = Cache::store('file')->getStore();
+            self::assertInstanceOf(FileStore::class, $store);
+            $key = 'ssh-login-verify:lease:'.hash('sha256', $target);
+            $path = $store->path('file-store-lock:'.$key);
+            $admission = new SshConnectionAdmission;
+            Carbon::setTestNow(Carbon::createFromTimestampUTC(9999999999 - 249));
+            self::assertSame('exact', $admission->run($target, static function () use ($path): string {
+                self::assertSame('9999999999', file_get_contents($path, false, null, 0, 10));
+
+                return 'exact';
+            }));
+            Carbon::setTestNow(now()->addSecond());
+            // Native FileStore really saturates rather than rejecting the
+            // out-of-range expiry. Use a separate disposable witness key.
+            $witness = $store->lock('native-witness', 249);
+            self::assertTrue($witness->get());
+            try {
+                self::assertSame('9999999999', file_get_contents($store->path('file-store-lock:native-witness'), false, null, 0, 10));
+            } finally {
+                $witness->release();
+            }
+            try {
+                $admission->run($target, static fn () => self::fail('Saturated lease reached verification.'));
+                self::fail('Unrepresentable lease was accepted.');
+            } catch (SshTargetConnectionException $exception) {
+                self::assertSame('admission_unavailable', $exception->reason);
+                self::assertSame('ssh_verification_reservation_unrepresentable', $exception->diagnostics['source_error_code']);
+                self::assertTrue($exception->diagnostics['request_not_sent']);
+            }
+            self::assertFileDoesNotExist($path);
+            // A smaller representable profile still works on this backend.
+            config()->set('ssh.setup.connect_seconds', 59);
+            self::assertSame('recovered', $admission->run($target, static fn (): string => 'recovered'));
+        } finally {
+            Carbon::setTestNow();
+            Cache::purge('file');
+            config()->set(['cache.default' => $previousDefault, 'cache.stores.file' => $previousFile]);
+            File::deleteDirectory($directory);
         }
     }
 

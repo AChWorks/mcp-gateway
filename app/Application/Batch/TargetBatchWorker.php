@@ -8,7 +8,9 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityAttribution;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Models\User;
+use App\Support\DatabaseReservationExpiry;
 use App\Support\OperationDiagnostics;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -180,34 +182,79 @@ final readonly class TargetBatchWorker
                             throw new \RuntimeException('The selected Batch has no sealed arguments.');
                         }
                         $batch->arguments_ciphertext = $arguments;
-                        $timeout = $this->remoteTimeoutSeconds($batch->capability_key, $arguments);
+                        try {
+                            $timeout = $this->remoteTimeoutSeconds($batch->capability_key, $arguments);
+                            $margin = max(30, (int) config('batch.lease_margin_seconds', 90));
+                            $expiry = $timeout <= PHP_INT_MAX - $margin
+                                ? DatabaseReservationExpiry::after($now, $timeout + $margin) : null;
+                            if ($expiry === null) {
+                                throw new BatchReservationException([
+                                    'source_error_code' => 'batch_reservation_unrepresentable',
+                                    'gateway_error_message' => 'The selected provider duration and worker margin exceed the journal timestamp representation.',
+                                ]);
+                            }
+                        } catch (BatchReservationException $exception) {
+                            // This is a known configuration failure for
+                            // this child, not an unavailable shared lock.
+                            // Settle the queued child without claiming an
+                            // attempt, shortening its lease, or blocking
+                            // unrelated runnable Batches.
+                            $reference = (string) Str::uuid();
+                            $diagnostics = OperationDiagnostics::safeContext([
+                                ...$exception->diagnostics,
+                                'failure_origin' => 'gateway_admission',
+                                'failure_stage' => 'admission',
+                                'request_not_sent' => true,
+                                'effect_unconfirmed' => false,
+                                'batch_effect_admitted' => false,
+                            ]);
+                            DB::table('target_batch_items')->where('id', $item->id)->where('status', 'queued')
+                                ->update([
+                                    'status' => 'blocked', 'effect_admitted' => false,
+                                    'error_code' => 'admission_unavailable',
+                                    'diagnostic_reference' => $reference,
+                                    'result_ciphertext' => Crypt::encryptString(json_encode([
+                                        'ok' => false, 'status' => 'blocked',
+                                        'error_code' => 'admission_unavailable',
+                                        'diagnostics' => $diagnostics,
+                                    ], JSON_THROW_ON_ERROR)),
+                                    'finished_at' => $now, 'updated_at' => $now,
+                                ]);
+                            $this->advanceParentTurn($batch->id, (int) $admission->batch_dispatch_turn, $now);
+                            $this->journal->aggregate($batch->id);
+
+                            return [
+                                'blocked' => [
+                                    'batch_id' => $batch->id, 'target_id' => $item->target_id_snapshot,
+                                    'status' => 'blocked', 'error_code' => 'admission_unavailable',
+                                    'diagnostic_reference' => $reference,
+                                ],
+                                'diagnostics' => [...$diagnostics, 'batch_id' => $batch->id, 'batch_child_id' => $item->id],
+                            ];
+                        }
                         $attemptId = (string) Str::uuid();
                         DB::table('target_batch_items')->where('id', $item->id)->where('status', 'queued')
                             ->update([
                                 'status' => 'dispatching', 'dispatch_attempt_id' => $attemptId, 'effect_admitted' => false,
                                 'started_at' => $now,
-                                'lease_expires_at' => $now->copy()->addSeconds(
-                                    $timeout + max(30, (int) config('batch.lease_margin_seconds', 90)),
-                                ),
+                                'lease_expires_at' => $expiry,
                                 'updated_at' => $now,
                             ]);
-                        // The same transaction commits both the durable child
-                        // claim and the next parent turn. Crashes cannot consume
-                        // a turn without a claim or allow concurrent workers to
-                        // allocate the same turn. No wall-clock precision needed.
-                        $nextTurn = (int) $admission->batch_dispatch_turn + 1;
-                        DB::table('operational_settings')->where('id', 1)->update([
-                            'batch_dispatch_turn' => $nextTurn,
-                        ]);
-                        DB::table('target_batches')->where('id', $batch->id)->update([
-                            'status' => 'running', 'last_dispatch_turn' => $nextTurn, 'updated_at' => $now,
-                        ]);
+                        $this->advanceParentTurn($batch->id, (int) $admission->batch_dispatch_turn, $now);
 
                         return ['batch' => $batch, 'item' => $item, 'attempt' => $attemptId];
                     }, 3);
                     if (($claimed['rescan'] ?? false) === true) {
                         $stale = true;
                         break;
+                    }
+                    if (isset($claimed['blocked'])) {
+                        // Journal truth is committed; diagnostics cannot
+                        // change it or permit a retry of this child.
+                        OperationDiagnostics::failure('target-batch-worker', 'batch_admission_unavailable', null,
+                            $claimed['diagnostics'], $claimed['blocked']['diagnostic_reference']);
+
+                        return $claimed['blocked'];
                     }
                     if ($claimed !== null) {
                         try {
@@ -228,6 +275,21 @@ final readonly class TargetBatchWorker
         return null;
     }
 
+    private function advanceParentTurn(string $batchId, int $currentTurn, Carbon $stamp): void
+    {
+        // Called inside the existing global and parent lock transaction.
+        // A settled pre-claim failure also consumes a scheduling turn, not
+        // an active reservation: a large misconfigured Batch cannot starve
+        // independent runnable parents.
+        $nextTurn = $currentTurn + 1;
+        DB::table('operational_settings')->where('id', 1)->update([
+            'batch_dispatch_turn' => $nextTurn,
+        ]);
+        DB::table('target_batches')->where('id', $batchId)->update([
+            'status' => 'running', 'last_dispatch_turn' => $nextTurn, 'updated_at' => $stamp,
+        ]);
+    }
+
     private function remoteTimeoutSeconds(string $capability, string $encrypted): int
     {
         try {
@@ -238,6 +300,10 @@ final readonly class TargetBatchWorker
             }
 
             return max(1, $provider->remoteTimeoutSeconds($input));
+        } catch (BatchReservationException $exception) {
+            // A diagnosed provider configuration failure is NOT a small
+            // substitute lease. Preserve it at the pre-claim boundary.
+            throw $exception;
         } catch (Throwable) {
             // No optimistic replay when the sealed input/provider cannot be
             // resolved. The post-claim execution gate will block it safely.

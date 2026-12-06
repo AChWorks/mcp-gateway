@@ -63,8 +63,12 @@ final readonly class SshCommandBatchProvider implements TargetBatchOperationProv
     {
         // The existing worker margin already covers the legacy setup.
         // Preserve it and add only the extra selected transport allowance.
-        return max(1, (int) ($arguments['timeout_seconds'] ?? 10))
-            + SshSetupBudget::configured()->additionalReservationSeconds();
+        try {
+            return max(1, (int) ($arguments['timeout_seconds'] ?? 10))
+                + SshSetupBudget::configured()->additionalReservationSeconds();
+        } catch (SshTargetConnectionException $exception) {
+            throw new BatchReservationException($exception->diagnostics, $exception);
+        }
     }
 
     public function execute(User $user, Target $target, array $arguments, Closure $beforeRemoteEffect, bool $requiresAiAccess, Closure $admitRemoteEffect, ActivityAttribution $attribution): array

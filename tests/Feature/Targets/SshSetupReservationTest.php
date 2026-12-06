@@ -11,14 +11,20 @@ use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
+use App\Infrastructure\Connectors\SshDirect\SshConnectionAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Models\User;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -185,6 +191,299 @@ final class SshSetupReservationTest extends TestCase
         } finally {
             Carbon::setTestNow();
         }
+    }
+
+    #[Group('database-concurrency')]
+    public function test_new_job_checks_full_actual_timestamp_envelope_before_any_probe_and_preserves_exact_recovery(): void
+    {
+        [$user, $target, $client] = $this->fixture();
+        $spy = $this->denyAndCountDial();
+        [$sql, $maximum, $originalTimezone] = $this->timestampBoundary();
+        $base = Carbon::parse('2026-12-06 21:00:00', 'UTC');
+        DB::table('operational_settings')->where('id', 1)->update([
+            'ssh_job_preparing_grace_seconds' => 30,
+            'ssh_job_reconcile_grace_seconds' => 60,
+        ]);
+        $tool = app(SshJobMcpToolHandlers::class);
+        $coordinator = app(SshJobCoordinator::class);
+        try {
+            Carbon::setTestNow($base);
+            // Initial expiry fits, but the TWO-session staging expiry
+            // cannot fit even if the probe returns immediately.
+            $extra = intdiv($maximum - $base->timestamp, 2) + 1;
+            config()->set(['ssh.setup.connect_seconds' => $extra + 5, 'ssh.setup.handshake_seconds' => 8]);
+            self::assertLessThan($maximum, $base->timestamp + 30 + $extra + 76);
+            self::assertGreaterThan($maximum, $base->timestamp + 450 + 2 * $extra + 76);
+            $result = $tool->start($user, $target->target_id, $client, (string) Str::uuid(), 'echo fixture', 16);
+            if ($sql) {
+                self::assertSame('admission_unavailable', $result['error']['code']);
+                self::assertSame(0, DB::table('ssh_command_jobs')->count());
+                self::assertSame(0, $spy->attempts);
+                $event = DB::table('activity_events')->where('correlation_id', $result['error']['diagnostic_reference'])->firstOrFail();
+                $context = json_decode((string) $event->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
+                self::assertSame('ssh_job_reservation_unrepresentable', $context['source_error_code']);
+                self::assertTrue($context['request_not_sent']);
+            } else {
+                // SQLite's actual text representation is NOT limited to the
+                // unrelated MySQL/MariaDB TIMESTAMP boundary.
+                self::assertSame('egress_denied', $result['error']['code']);
+                self::assertSame(1, $spy->attempts);
+                $row = DB::table('ssh_command_jobs')->where('id', $result['result']['job_id'])->sole();
+                self::assertFalse((bool) $row->launch_admitted);
+                self::assertSame('failed', $row->status);
+            }
+
+            // Exact last permissible renewal: preparing - 1, then staging
+            // lease - 1, then full final dispatch/runtime/reconcile budget.
+            // Horizon = (30+extra-1)+(450+2*extra+76-1)+(90+extra+76).
+            $extra = intdiv($maximum - $base->timestamp - 720, 4);
+            $preparing = 30 + $extra;
+            $staging = 450 + 2 * $extra + 76;
+            $dispatch = 90 + $extra + 76;
+            $horizon = $preparing - 1 + $staging - 1 + $dispatch;
+            $start = Carbon::createFromTimestampUTC($maximum - $horizon);
+            config()->set('ssh.setup.connect_seconds', $extra + 5);
+            Carbon::setTestNow($start->copy()->addSecond());
+            if ($sql) {
+                $before = $spy->attempts;
+                $result = $tool->start($user, $target->target_id, $client, (string) Str::uuid(), 'echo fixture', 16);
+                self::assertSame('admission_unavailable', $result['error']['code']);
+                self::assertSame(0, DB::table('ssh_command_jobs')->count());
+                self::assertSame($before, $spy->attempts);
+            }
+
+            Carbon::setTestNow($start);
+            $request = (string) Str::uuid();
+            $result = $tool->start($user, $target->target_id, $client, $request, 'echo fixture', 16);
+            self::assertSame('egress_denied', $result['error']['code']);
+            $id = $result['result']['job_id'];
+            $before = $spy->attempts;
+            // A later incompatible configuration cannot invalidate the
+            // already recorded exact request or cause a second probe.
+            config()->set('ssh.setup.connect_seconds', 0);
+            $recovered = $tool->start($user, $target->target_id, $client, $request, 'echo fixture', 16);
+            self::assertSame($id, $recovered['result']['job_id']);
+            self::assertSame($before, $spy->attempts);
+            config()->set('ssh.setup.connect_seconds', $extra + 5);
+            DB::table('ssh_command_jobs')->where('id', $id)->update(['status' => 'preparing', 'unit_mode' => null]);
+            Carbon::setTestNow($start->copy()->addSeconds($preparing - 1));
+            $transition = new \ReflectionMethod(SshJobCoordinator::class, 'transition');
+            self::assertTrue($transition->invoke($coordinator, $id, 'preparing', 'launch_unknown', ['unit_mode' => 'user']));
+            $fenced = DB::table('ssh_command_jobs')->where('id', $id)->sole();
+            self::assertSame(now()->addSeconds($staging)->timestamp, Carbon::parse($fenced->admission_expires_at)->timestamp);
+            Carbon::setTestNow(Carbon::parse($fenced->admission_expires_at)->subSecond());
+            $renew = new \ReflectionMethod(SshJobCoordinator::class, 'reserveDispatchLease');
+            self::assertTrue($renew->invoke($coordinator, $id));
+            $row = DB::table('ssh_command_jobs')->where('id', $id)->sole();
+            self::assertSame($maximum, Carbon::parse($row->admission_expires_at)->timestamp);
+            self::assertSame(16, (int) $row->runtime_seconds);
+            self::assertSame(60, (int) $row->reconcile_grace_seconds);
+            self::assertFalse((bool) $row->launch_admitted);
+            self::assertSame($before, $spy->attempts);
+            if ($sql) {
+                // Independent native storage witness: the exact maximum
+                // was really persisted, not merely accepted by our helper.
+                try {
+                    DB::table('ssh_command_jobs')->where('id', $id)->update([
+                        'admission_expires_at' => Carbon::createFromTimestampUTC($maximum + 1)->toDateTimeString(),
+                    ]);
+                    self::fail('The real TIMESTAMP column accepted an out-of-range value.');
+                } catch (QueryException $exception) {
+                    self::assertSame('22007', (string) $exception->getCode());
+                }
+                self::assertSame($maximum, Carbon::parse(DB::table('ssh_command_jobs')->where('id', $id)->value('admission_expires_at'))->timestamp);
+            }
+        } finally {
+            Carbon::setTestNow();
+            $this->restoreDatabaseTimezone($originalTimezone);
+        }
+    }
+
+    #[Group('database-concurrency')]
+    public function test_batch_checks_actual_timestamp_before_claim_and_never_substitutes_a_short_lease(): void
+    {
+        [$user, $target] = $this->fixture();
+        $spy = $this->denyAndCountDial();
+        [$sql, $maximum, $originalTimezone] = $this->timestampBoundary();
+        $start = Carbon::parse('2026-12-06 21:00:00', 'UTC');
+        config()->set(['batch.lease_margin_seconds' => 30, 'ssh.setup.handshake_seconds' => 8]);
+        $request = Request::create('/admin/target-batches', 'POST');
+        $request->setUserResolver(static fn (): User => $user);
+        $origin = app(DeferredBatchAuthority::class)->captureWeb($user, $request);
+        $core = app(TargetBatchCoordinator::class);
+        $arguments = ['command' => 'printf fixture', 'timeout_seconds' => 1];
+        $create = static function () use ($core, $user, $origin, $target, $arguments): string {
+            $preview = $core->preview($user, $origin, 'ssh.command.run', [$target->target_id], $arguments);
+
+            return $core->create($user, $origin, (string) Str::uuid(), 'ssh.command.run',
+                [$target->target_id], $arguments, $preview['preview_token'])['batch_id'];
+        };
+        $worker = app(TargetBatchWorker::class);
+        try {
+            Carbon::setTestNow($start);
+            $extra = $maximum - $start->timestamp - 31;
+            config()->set('ssh.setup.connect_seconds', $extra + 6); // one second beyond
+            $id = $create();
+            $result = $worker->workOnce();
+            $row = DB::table('target_batch_items')->where('batch_id', $id)->sole();
+            if ($sql) {
+                self::assertSame('blocked', $result['status']);
+                self::assertSame('admission_unavailable', $result['error_code']);
+                self::assertNull($row->dispatch_attempt_id);
+                self::assertNull($row->lease_expires_at);
+                self::assertFalse((bool) $row->effect_admitted);
+                self::assertSame(0, $spy->attempts);
+                $stored = $core->status($user, $origin, $id)['items'][0]['result'];
+                self::assertSame('batch_reservation_unrepresentable', $stored['diagnostics']['source_error_code']);
+                self::assertTrue($stored['diagnostics']['request_not_sent']);
+                self::assertFalse($stored['diagnostics']['effect_unconfirmed']);
+            } else {
+                self::assertSame('egress_denied', $result['error_code']);
+                self::assertSame($maximum + 1, Carbon::parse($row->lease_expires_at)->timestamp);
+                self::assertSame(1, $spy->attempts);
+            }
+
+            // Invalid configured profile also cannot use the old fallback
+            // 30-second reservation or reach the native connector.
+            config()->set('ssh.setup.connect_seconds', 0);
+            $bad = $create();
+            $before = $spy->attempts;
+            $result = $worker->workOnce();
+            self::assertSame('blocked', $result['status']);
+            self::assertSame('admission_unavailable', $result['error_code']);
+            $row = DB::table('target_batch_items')->where('batch_id', $bad)->sole();
+            self::assertNull($row->dispatch_attempt_id);
+            self::assertNull($row->lease_expires_at);
+            self::assertSame($before, $spy->attempts);
+            self::assertSame('ssh_setup_budget_invalid', $core->status($user, $origin, $bad)['items'][0]['result']['diagnostics']['source_error_code']);
+
+            // A representable later child remains runnable and retains its
+            // exact lease, even at the actual SQL column maximum.
+            config()->set('ssh.setup.connect_seconds', $extra + 5);
+            $valid = $create();
+            $result = $worker->workOnce();
+            self::assertSame('egress_denied', $result['error_code']);
+            $row = DB::table('target_batch_items')->where('batch_id', $valid)->sole();
+            self::assertNotNull($row->dispatch_attempt_id);
+            self::assertSame($maximum, Carbon::parse($row->lease_expires_at)->timestamp);
+            self::assertFalse((bool) $row->effect_admitted);
+            self::assertSame($before + 1, $spy->attempts);
+            self::assertNull($worker->workOnce());
+        } finally {
+            Carbon::setTestNow();
+            $this->restoreDatabaseTimezone($originalTimezone);
+        }
+    }
+
+    #[Group('database-concurrency')]
+    public function test_optional_database_cache_uses_actual_lock_column_width_not_a_global_ceiling(): void
+    {
+        // Test-owned tables only, under the same independent database guard.
+        Schema::create('setup_fixture_cache', static function (Blueprint $table): void {
+            $table->string('key')->primary();
+            $table->text('value');
+            $table->integer('expiration');
+        });
+        Schema::create('setup_fixture_locks', static function (Blueprint $table): void {
+            $table->string('key')->primary();
+            $table->string('owner');
+            $table->integer('expiration');
+        });
+        $previous = config('cache.default');
+        $previousStore = config('cache.stores.database');
+        $sql = DB::connection() instanceof MySqlConnection;
+        config()->set([
+            'cache.default' => 'database',
+            'cache.stores.database.connection' => DB::getDefaultConnection(),
+            'cache.stores.database.lock_connection' => DB::getDefaultConnection(),
+            'cache.stores.database.table' => 'setup_fixture_cache',
+            'cache.stores.database.lock_table' => 'setup_fixture_locks',
+            'ssh.setup.connect_seconds' => 60,
+            'ssh.setup.handshake_seconds' => 90,
+            'ssh.verification.lease_seconds' => 30,
+        ]);
+        Cache::purge('database');
+        $admission = new SshConnectionAdmission;
+        $target = 'database-representation-fixture';
+        try {
+            Carbon::setTestNow(Carbon::createFromTimestampUTC(2147483647 - 249));
+            self::assertSame('exact', $admission->run($target, static function (): string {
+                self::assertSame(2147483647, (int) DB::table('setup_fixture_locks')->sole()->expiration);
+
+                return 'exact';
+            }));
+            Carbon::setTestNow(now()->addSecond());
+            if ($sql) {
+                try {
+                    $admission->run($target, static fn () => self::fail('Unrepresentable DB cache lease reached verification.'));
+                    self::fail('Unrepresentable lease was accepted.');
+                } catch (SshTargetConnectionException $exception) {
+                    self::assertSame('admission_unavailable', $exception->reason);
+                    self::assertSame('ssh_verification_reservation_unrepresentable', $exception->diagnostics['source_error_code']);
+                    self::assertTrue($exception->diagnostics['request_not_sent']);
+                }
+            } else {
+                self::assertSame('extended', $admission->run($target, static function (): string {
+                    self::assertSame(2147483648, (int) DB::table('setup_fixture_locks')->sole()->expiration);
+
+                    return 'extended';
+                }));
+            }
+            self::assertSame(0, DB::table('setup_fixture_locks')->count());
+            // A real wider configured column must not inherit a signed INT
+            // limit. No production cache migration or schema change.
+            Schema::table('setup_fixture_locks', static function (Blueprint $table): void {
+                $table->bigInteger('expiration')->change();
+            });
+            self::assertSame('wide', $admission->run($target, static function (): string {
+                self::assertSame(2147483648, (int) DB::table('setup_fixture_locks')->sole()->expiration);
+
+                return 'wide';
+            }));
+            self::assertSame(0, DB::table('setup_fixture_locks')->count());
+        } finally {
+            Carbon::setTestNow();
+            Cache::purge('database');
+            config()->set(['cache.default' => $previous, 'cache.stores.database' => $previousStore]);
+        }
+    }
+
+    /** @return array{bool,int,?string} */
+    private function timestampBoundary(): array
+    {
+        $connection = DB::connection();
+        if (! $connection instanceof MySqlConnection) {
+            return [false, 4294967295, null];
+        }
+        $timezone = (string) DB::scalar('SELECT @@session.time_zone');
+        DB::statement("SET time_zone = '+00:00'");
+        $extended = $connection->isMaria() && (int) DB::scalar("SELECT UNIX_TIMESTAMP('2106-02-07 06:28:15')") === 4294967295;
+
+        return [true, $extended ? 4294967295 : 2147483647, $timezone];
+    }
+
+    private function restoreDatabaseTimezone(?string $timezone): void
+    {
+        if ($timezone !== null) {
+            DB::statement('SET time_zone = ?', [$timezone]);
+        }
+    }
+
+    private function denyAndCountDial(): object
+    {
+        $spy = new class implements SshDialAddressPolicy
+        {
+            public int $attempts = 0;
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                $this->attempts++;
+                throw new SshTargetConnectionException('egress_denied');
+            }
+        };
+        $this->app->instance(SshDialAddressPolicy::class, $spy);
+
+        return $spy;
     }
 
     /** @return array{0:User,1:Target,2:string} */

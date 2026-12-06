@@ -18,8 +18,10 @@ use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Models\User;
 use App\Support\CorrelationId;
 use App\Support\CurrentReadTransaction;
+use App\Support\DatabaseReservationExpiry;
 use App\Support\OperationDiagnostics;
 use Closure;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -127,8 +129,8 @@ final readonly class SshJobCoordinator
             // Validate only new admission. Existing Jobs and exact request
             // recovery remain readable even if a later deployment is misconfigured.
             $captureLimit = $this->configuredCaptureLimit();
-            $preparingSeconds = $policy['preparing_grace_seconds']
-                + SshSetupBudget::configured()->additionalReservationSeconds();
+            $setupExtra = SshSetupBudget::configured()->additionalReservationSeconds();
+            $preparingSeconds = $policy['preparing_grace_seconds'] + $setupExtra;
             // A crash before the durable launch_unknown fence can never have
             // dispatched work. Recover only this pre-side-effect state. The
             // in-flight probe is fenced by a conditional transition below.
@@ -145,6 +147,16 @@ final readonly class SshJobCoordinator
             }
             $id = (string) Str::ulid();
             $stamp = now();
+            $runtimeAndGrace = $runtimeSeconds + $policy['reconcile_grace_seconds'];
+            $preparingExpiry = $this->reservationExpiry($stamp, $preparingSeconds);
+            $admissionExpiry = $this->reservationExpiry($stamp, $preparingSeconds + $runtimeAndGrace);
+            // Before creating any intent, ensure its entire existing legal
+            // reservation envelope fits the actual journal representation.
+            // The latest transition/renewal is one whole second before
+            // its preceding expiry. No unrelated transport cap is added.
+            $staging = $this->stagingReservationSeconds($setupExtra, $runtimeAndGrace);
+            $dispatch = $this->dispatchReservationSeconds($setupExtra, $runtimeAndGrace);
+            $this->reservationExpiry($stamp, $preparingSeconds - 1 + $staging - 1 + $dispatch);
             DB::table('ssh_command_jobs')->insert([
                 'id' => $id,
                 ...$identity,
@@ -157,12 +169,11 @@ final readonly class SshJobCoordinator
                 // Freeze the Owner policy for this individual Job. A later
                 // settings update may affect new Jobs, but cannot shorten
                 // an already-started Job's predispatch/reconciliation period.
-                'preparing_expires_at' => $stamp->copy()->addSeconds($preparingSeconds),
+                'preparing_expires_at' => $preparingExpiry,
                 'reconcile_grace_seconds' => $policy['reconcile_grace_seconds'],
                 // This is an admission lease, NOT confirmation that a remote
                 // process stopped or permission to replay/erase evidence.
-                'admission_expires_at' => $stamp->copy()->addSeconds(
-                    $preparingSeconds + $runtimeSeconds + $policy['reconcile_grace_seconds']),
+                'admission_expires_at' => $admissionExpiry,
                 'expires_at' => $stamp->copy()->addHours($policy['retention_hours']),
                 'created_at' => $stamp,
                 'updated_at' => $stamp,
@@ -184,7 +195,16 @@ final readonly class SshJobCoordinator
             return $this->settleLaunch($target, $id, 'probe', $probe);
         }
 
-        if ($this->transition($id, 'preparing', 'launch_unknown', ['unit_mode' => $mode]) === false) {
+        try {
+            $transitioned = $this->transition($id, 'preparing', 'launch_unknown', ['unit_mode' => $mode]);
+        } catch (SshTargetConnectionException $exception) {
+            // Clock/deployment changes after admission must not strand an
+            // intent or grant another launch. Retain the completed probe.
+            return $this->settleLaunch($target, $id, 'probe', [
+                ...$probe, ...$this->exceptionObservation($exception),
+            ]);
+        }
+        if (! $transitioned) {
             // A successful capability observation does not renew an expired
             // or retired intent. Preserve it separately from launch authority.
             $current = DB::table('ssh_command_jobs')->where('id', $id)->first();
@@ -312,7 +332,12 @@ final readonly class SshJobCoordinator
         // that can actually launch the systemd Job. If an unexpectedly stalled
         // staging pipeline has already let its prior lease expire, never
         // dispatch late: another Job may have taken that admission slot.
-        if (! $this->reserveDispatchLease($id)) {
+        try {
+            $reserved = $this->reserveDispatchLease($id);
+        } catch (SshTargetConnectionException $exception) {
+            return $this->settleLaunch($target, $id, 'dispatch_admission', $this->exceptionObservation($exception));
+        }
+        if (! $reserved) {
             return $this->settleLaunch($target, $id, 'dispatch_admission', [
                 'status' => 'failed', 'error_code' => 'job_attempt_retired',
             ]);
@@ -1535,14 +1560,11 @@ final readonly class SshJobCoordinator
                     return false;
                 }
 
-                $protected = $stamp->copy()->addSeconds(
-                    self::STAGING_RESERVE_SECONDS + self::DISPATCH_RESERVE_SECONDS
-                    // One directory-creation exec and one final launch exec;
-                    // both file stages already own aggregate deadlines.
-                    + 2 * SshSetupBudget::configured()->additionalReservationSeconds()
-                    + (int) $row->runtime_seconds
-                    + (int) ($row->reconcile_grace_seconds ?? self::LEGACY_RECONCILE_GRACE_SECONDS),
-                );
+                $protected = $this->reservationExpiry($stamp, $this->stagingReservationSeconds(
+                    SshSetupBudget::configured()->additionalReservationSeconds(),
+                    (int) $row->runtime_seconds
+                        + (int) ($row->reconcile_grace_seconds ?? self::LEGACY_RECONCILE_GRACE_SECONDS),
+                ));
                 // Never shorten a more conservative existing deadline.
                 $deadline = max($row->admission_expires_at, $protected->toDateTimeString());
 
@@ -1599,11 +1621,11 @@ final readonly class SshJobCoordinator
                 return false;
             }
 
-            $protected = $stamp->copy()->addSeconds(
-                self::DISPATCH_RESERVE_SECONDS + SshSetupBudget::configured()->additionalReservationSeconds()
-                + (int) $row->runtime_seconds
-                + (int) ($row->reconcile_grace_seconds ?? self::LEGACY_RECONCILE_GRACE_SECONDS),
-            );
+            $protected = $this->reservationExpiry($stamp, $this->dispatchReservationSeconds(
+                SshSetupBudget::configured()->additionalReservationSeconds(),
+                (int) $row->runtime_seconds
+                    + (int) ($row->reconcile_grace_seconds ?? self::LEGACY_RECONCILE_GRACE_SECONDS),
+            ));
             $deadline = max($row->admission_expires_at, $protected->toDateTimeString());
             if ($deadline === $row->admission_expires_at) {
                 return true;
@@ -1614,6 +1636,33 @@ final readonly class SshJobCoordinator
                 ->where('admission_expires_at', '>', $stamp)
                 ->update(['admission_expires_at' => $deadline, 'updated_at' => $stamp]) === 1;
         });
+    }
+
+    private function stagingReservationSeconds(int $setupExtra, int $runtimeAndGrace): int
+    {
+        // Directory creation and final launch are independently authenticated;
+        // both SFTP stages already own their aggregate budgets.
+        return self::STAGING_RESERVE_SECONDS + self::DISPATCH_RESERVE_SECONDS + 2 * $setupExtra + $runtimeAndGrace;
+    }
+
+    private function dispatchReservationSeconds(int $setupExtra, int $runtimeAndGrace): int
+    {
+        return self::DISPATCH_RESERVE_SECONDS + $setupExtra + $runtimeAndGrace;
+    }
+
+    private function reservationExpiry(Carbon $stamp, int $seconds): Carbon
+    {
+        $expiry = DatabaseReservationExpiry::after($stamp, $seconds);
+        if ($expiry === null) {
+            throw new SshTargetConnectionException('admission_unavailable', [
+                'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                'source_error_code' => 'ssh_job_reservation_unrepresentable',
+                'gateway_error_message' => 'The selected SSH setup and Job reservation durations exceed the journal timestamp representation.',
+                'request_not_sent' => true,
+            ]);
+        }
+
+        return $expiry;
     }
 
     /**
