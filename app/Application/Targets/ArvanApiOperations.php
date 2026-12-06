@@ -14,6 +14,7 @@ use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetVault;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\Api\ApiCredentialEcho;
+use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
@@ -39,6 +40,7 @@ final readonly class ArvanApiOperations
         private ActivityRecorder $activity,
         private SafeHttpClient $http,
         private ApiHttpTransport $transport,
+        private ApiHttpBudgets $budgets,
         private OpenApiOperationCatalog $catalog,
         private ArvanApiTargetVault $vault,
         private ConnectionRelayRoutes $relays,
@@ -75,7 +77,8 @@ final readonly class ArvanApiOperations
             // Public documentation retrieval never receives the API key.
             $relay = $this->relays->httpRouteForTarget($target);
             $response = $this->http->getApiDocument($config->spec_url, relay: $relay,
-                beforeDispatch: $this->guard($context, $user, $target, GatewayPermission::ArvanApiInspect, $config, $relay, discoveryGuard: $discoveryGuard));
+                beforeDispatch: $this->guard($context, $user, $target, GatewayPermission::ArvanApiInspect, $config, $relay, discoveryGuard: $discoveryGuard),
+                requestBudget: $this->budgets->arvanDocument());
             if ($response->status < 200 || $response->status >= 300) {
                 return $this->failed($operation, $target, 'catalog_unavailable', [
                     'http_status' => $response->status, 'failure_origin' => 'downstream_http',

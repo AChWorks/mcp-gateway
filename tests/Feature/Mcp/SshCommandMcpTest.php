@@ -180,13 +180,24 @@ final class SshCommandMcpTest extends TestCase
             ->where('outcome', 'unknown')->count());
     }
 
-    public function test_php_worker_deadline_rejects_long_command_before_remote_dispatch(): void
+    public function test_php_execution_timer_alone_does_not_reject_an_authorized_command(): void
     {
         $owner = $this->user('owner');
         $target = $this->target();
         $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
         DB::table('operational_settings')->where('id', 1)->update(['ssh_command_timeout_seconds' => 600]);
         $this->app->forgetInstance(OperationalSettings::class);
+        $policy = new class implements SshDialAddressPolicy
+        {
+            public int $calls = 0;
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                $this->calls++;
+                throw new RuntimeException('fixture transport must stay offline');
+            }
+        };
+        $this->app->instance(SshDialAddressPolicy::class, $policy);
         $old = (string) ini_get('max_execution_time');
         try {
             ini_set('max_execution_time', '30');
@@ -194,12 +205,11 @@ final class SshCommandMcpTest extends TestCase
                 $result = app(SshCommandMcpToolHandlers::class)->run(
                     $owner, $target->target_id, 'echo bounded', $requestedSeconds,
                 );
-                self::assertSame('timeout_unsupported', $result['error']['code']);
-                $activity = DB::table('activity_events')->where('operation', 'ssh-command-run')
-                    ->latest('created_at')->first();
-                self::assertSame('timeout_unsupported', $activity->error_code);
-                self::assertSame('failure', $activity->outcome);
+                self::assertSame('egress_denied', $result['error']['code']);
             }
+            self::assertSame(2, $policy->calls);
+            self::assertSame(0, DB::table('activity_events')->where('operation', 'ssh-command-run')
+                ->where('error_code', 'timeout_unsupported')->count());
         } finally {
             ini_set('max_execution_time', $old);
         }

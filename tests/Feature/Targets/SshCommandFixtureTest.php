@@ -152,6 +152,28 @@ final class SshCommandFixtureTest extends TestCase
         ));
     }
 
+    public function test_real_ssh_io_is_not_rejected_by_php_execution_timer_while_selected_deadline_still_applies(): void
+    {
+        $owner = $this->owner();
+        $target = $this->target('private_key', encrypted: false);
+        $handler = app(SshCommandMcpToolHandlers::class);
+        $old = (string) ini_get('max_execution_time');
+        try {
+            ini_set('max_execution_time', '1');
+            $start = hrtime(true);
+            $result = $handler->run($owner, $target->target_id, 'sleep 2; printf timer-ok', 10);
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertGreaterThan(1, (hrtime(true) - $start) / 1_000_000_000);
+            self::assertSame('timer-ok', $result['result']['stdout']);
+            self::assertSame(0, $result['result']['exit_code']);
+            $expired = $handler->run($owner, $target->target_id, 'sleep 3', 1);
+            self::assertFalse($expired['ok']);
+            self::assertSame('outcome_unknown', $expired['error']['code']);
+        } finally {
+            ini_set('max_execution_time', $old);
+        }
+    }
+
     public function test_timeout_is_unknown_and_command_is_not_retried(): void
     {
         $target = $this->target('password');
@@ -361,17 +383,17 @@ final class SshCommandFixtureTest extends TestCase
         }
     }
 
-    private function target(string $method, ?int $port = null): Target
+    private function target(string $method, ?int $port = null, bool $encrypted = true): Target
     {
         $secret = $method === 'password'
             ? $this->env('SSH_FIXTURE_PASSWORD')
-            : (string) file_get_contents($this->env('SSH_FIXTURE_RSA_LOGIN_KEY'));
+            : (string) file_get_contents($this->env($encrypted ? 'SSH_FIXTURE_RSA_LOGIN_KEY' : 'SSH_FIXTURE_RSA_LOGIN_KEY_PLAIN'));
 
         $target = app(SshTargetRegistration::class)->register(
             'ssh-command-'.str_replace('_', '-', $method), 'Command fixture', 'fixture.example.test',
             $port ?? (int) $this->env('SSH_FIXTURE_PORT_MODERN'), $this->env('SSH_FIXTURE_USER'),
             trim((string) file_get_contents($this->env('SSH_FIXTURE_ED25519_HOST_PUB'))),
-            $method, $secret, $method === 'password' ? null : $this->env('SSH_FIXTURE_KEY_PASSPHRASE'),
+            $method, $secret, $method === 'password' || ! $encrypted ? null : $this->env('SSH_FIXTURE_KEY_PASSPHRASE'),
         );
         // These transport fixtures exercise the command/SFTP data plane.
         // A verified connection is a required test precondition; the real

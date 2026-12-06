@@ -213,6 +213,25 @@ final class SimpleWebInstallerTest extends TestCase
     }
 
     #[Test]
+    public function fresh_install_selects_independent_api_http_time_profiles(): void
+    {
+        $template = file_get_contents(dirname(__DIR__, 2).'/.env.example');
+        self::assertIsString($template);
+        $values = Dotenv::parse(SimpleWebInstaller::buildEnvironment(
+            $template, $this->validInput(), 'base64:test-key',
+        ));
+        foreach ([
+            'GATEWAY_API_CONNECT_TIMEOUT_SECONDS' => '2',
+            'GATEWAY_API_REQUEST_TIMEOUT_SECONDS' => '5',
+            'GATEWAY_REST_OPERATION_CONNECT_TIMEOUT_SECONDS' => '2',
+            'GATEWAY_REST_OPERATION_REQUEST_TIMEOUT_SECONDS' => '5',
+            'GATEWAY_REST_OPERATION_TIMEOUT_SECONDS' => '180',
+        ] as $key => $expected) {
+            self::assertSame($expected, $values[$key] ?? null);
+        }
+    }
+
+    #[Test]
     public function it_keeps_advanced_and_destructive_environment_switches_inactive_on_a_fresh_install(): void
     {
         $template = file_get_contents(dirname(__DIR__, 2).'/.env.example');

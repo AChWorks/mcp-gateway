@@ -1887,6 +1887,12 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
     public function test_owner_network_timeout_changes_cannot_shorten_inflight_refresh_recovery_fence(): void
     {
+        config()->set([
+            'api_http.api.connect_seconds' => 1, 'api_http.api.request_seconds' => 2,
+            'api_http.rest_operation.connect_seconds' => 1,
+            'api_http.rest_operation.request_seconds' => 3,
+            'api_http.rest_operation.aggregate_seconds' => 4,
+        ]);
         $owner = $this->user('owner', 'all');
         $settings = app(OperationalSettings::class);
         $settings->save($owner, [

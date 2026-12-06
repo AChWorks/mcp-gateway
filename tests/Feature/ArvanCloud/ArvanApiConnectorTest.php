@@ -7,6 +7,7 @@ use App\Application\Admin\TargetDashboardOverview;
 use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Discovery\DiscoveryProfiles;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\ArvanApiOperations;
 use App\Application\Targets\ConnectionRelayAdministration;
 use App\Application\Targets\TargetConnectorFailure;
@@ -48,6 +49,55 @@ final class ArvanApiConnectorTest extends TestCase
             }
         });
         Http::preventStrayRequests();
+    }
+
+    public function test_arvan_document_and_api_share_explicit_api_profile_not_rest_graph_or_wp_override(): void
+    {
+        config()->set([
+            'bridge.http.connect_timeout_seconds' => 2, 'bridge.http.request_timeout_seconds' => 7,
+            'api_http.api.connect_seconds' => null, 'api_http.api.request_seconds' => null,
+            'api_http.rest_operation.connect_seconds' => 6,
+            'api_http.rest_operation.request_seconds' => 17,
+            'api_http.rest_operation.aggregate_seconds' => 42,
+        ]);
+        DB::table('operational_settings')->where('id', 1)->update([
+            'wp_connect_timeout_seconds' => 3, 'wp_request_timeout_seconds' => 21,
+        ]);
+        $this->app->forgetInstance(OperationalSettings::class);
+        [$target, $owner] = $this->fixture();
+        $timeouts = [];
+        Http::globalMiddleware(static function (callable $handler) use (&$timeouts): callable {
+            return static function ($request, array $options) use ($handler, &$timeouts) {
+                $timeouts[] = [$options['connect_timeout'], $options['timeout']];
+
+                return $handler($request, $options);
+            };
+        });
+        Http::fake(static fn (Request $request) => str_contains($request->url(), 'spec.example.test')
+            ? Http::response(['openapi' => '3.1.0', 'info' => ['title' => 'Budget', 'version' => '1'],
+                'paths' => ['/domains' => ['get' => ['responses' => ['200' => ['description' => 'OK']]]]]])
+            : Http::response(['ok' => true]));
+        foreach ([[3, 21], [4, 11], [4, 11]] as $index => [$connect, $request]) {
+            if ($index === 1) {
+                config()->set(['api_http.api.connect_seconds' => 4, 'api_http.api.request_seconds' => 11]);
+            } elseif ($index === 2) {
+                DB::table('operational_settings')->where('id', 1)->update([
+                    'wp_connect_timeout_seconds' => 1, 'wp_request_timeout_seconds' => 2,
+                ]);
+                $this->app->forgetInstance(OperationalSettings::class);
+            }
+            $timeouts = [];
+            $ops = app(ArvanApiOperations::class);
+            self::assertTrue($ops->catalog($owner, $target->target_id)['ok']);
+            self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/domains')['ok']);
+            app(ArvanApiTargetAdapter::class)->checkReachability($target->fresh());
+            self::assertCount(3, $timeouts);
+            foreach ($timeouts as [$actualConnect, $actualRequest]) {
+                self::assertEqualsWithDelta($connect, $actualConnect, 0.01);
+                self::assertLessThanOrEqual($request, $actualRequest);
+                self::assertGreaterThan($request - 1, $actualRequest);
+            }
+        }
     }
 
     public function test_missing_optional_arvan_catalog_spec_retains_actionable_diagnostics_without_outbound_request(): void

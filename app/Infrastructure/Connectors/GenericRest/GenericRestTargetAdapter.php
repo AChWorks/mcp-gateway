@@ -23,6 +23,7 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
+use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
@@ -52,6 +53,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         private GenericRestOAuth $oauth,
         private RestTargetAuthority $authority,
         private ApiHttpTransport $transport,
+        private ApiHttpBudgets $budgets,
         private SafeHttpClient $http,
         private RestDocumentBundle $documents,
         private TargetEndpointPreflight $preflight,
@@ -326,7 +328,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                     }
                 }
             } else {
-                $status = $this->http->requestApi('HEAD', $config->base_url, relay: $route, beforeDispatch: $guard)->status;
+                $status = $this->http->requestApi('HEAD', $config->base_url, $this->budgets->apiRequest(), relay: $route, beforeDispatch: $guard)->status;
             }
         } catch (OutboundRequestException $exception) {
             if (! $authenticated && $exception->reason === 'unsafe_redirect' && is_int($exception->details['http_status'] ?? null)) {

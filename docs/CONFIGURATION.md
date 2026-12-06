@@ -155,6 +155,35 @@ The 15/hour DCR success quota and consent-history rules are **application safegu
 
 Both the edge and authenticated-principal limit apply when relevant. Their effective minimum is 1; setting a value to zero does **not** disable the limiter. Tune only against evidence of actual legitimate load. These limits do not grant additional Target permissions.
 
+### REST API and OpenAPI HTTP budgets
+
+Fresh installations explicitly select the following independent time profiles.
+Existing private environments are preserved during upgrades: an absent API
+connect/request component continues to inherit the corresponding effective
+WordPress operational setting; an absent REST operation component inherits
+the Bridge deployment connect/request values (not the WordPress Admin
+overrides). Absent aggregate duration continues to inherit Generic MCP's
+operation duration. For legacy fallbacks, request is normalized to at least
+connect, and aggregate to at least request. Explicit request must be at
+least effective connect; an explicit aggregate can be shorter than request
+and limits all requests in that operation. Values are positive representable
+integer seconds. Configure both pairs and the aggregate explicitly to fully
+detach from these historical dependencies; do not replace distinct effective
+values with the example defaults unintentionally.
+
+| Key | Fresh-install default | Effect / operator note |
+| --- | --- | --- |
+| `GATEWAY_API_CONNECT_TIMEOUT_SECONDS` | 2 | REST API (including reachability) and Arvan API/document connection budget |
+| `GATEWAY_API_REQUEST_TIMEOUT_SECONDS` | 5 | Single REST API or Arvan API/document request budget |
+| `GATEWAY_REST_OPERATION_CONNECT_TIMEOUT_SECONDS` | 2 | REST document graph and OAuth request connection budget |
+| `GATEWAY_REST_OPERATION_REQUEST_TIMEOUT_SECONDS` | 5 | Per-request REST document graph and OAuth budget |
+| `GATEWAY_REST_OPERATION_TIMEOUT_SECONDS` | 180 | Aggregate budget for an existing REST graph or OAuth acquisition sequence; not the lifetime of a user's interactive OAuth flow |
+
+These time profiles do not change WordPress refresh-intent settlement,
+Generic MCP HTTP or aggregate-only stdio budgets, signed-source policy or
+response size budgets. Each HTTP dispatch still enforces the remaining
+deadline and existing authorization, DNS/TLS and response integrity.
+
 ### Shared REST API and OpenAPI response budgets
 
 These settings are reused by registered REST API connectors, starting with ArvanCloud (JSON, text/YAML, form and inline multipart request bodies). They bound in-memory response collection; the established `SafeHttpClient` absolute ceiling, TLS/public-IP policy, request deadlines, provider limits and host limits also apply. Neither setting grants access, locks an API version nor restricts the list of endpoint paths.
