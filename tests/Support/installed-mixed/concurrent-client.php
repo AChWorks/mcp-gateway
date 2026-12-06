@@ -20,7 +20,7 @@ $check = static function (bool $condition, string $message): void {
 };
 $check(preg_match('/^mcpac[0-9]+$/D', $account) === 1, 'Expected disposable SSH account.');
 $dir = '/home/'.$account.'/mixed-concurrent';
-$owner = in_array($mode, ['queue', 'status', 'interrupt-queue', 'interrupt-status'], true);
+$owner = in_array($mode, ['queue', 'status', 'interrupt-queue', 'interrupt-status', 'same-target-queue', 'same-target-status'], true);
 $wp = in_array($mode, ['wp-denied', 'wp-queue', 'wp-status'], true);
 $token = $state[$owner ? 'owner_token' : ($wp ? 'operator_token' : 'capacity_token')];
 $client = Client::builder()->setClientInfo('installed-concurrent-'.$mode, '1')
@@ -58,11 +58,14 @@ try {
         'queue' => $queue(['target_ids' => [$direct, $relay], 'parallelism' => 2, 'timeout_seconds' => 50,
             'command' => 'set -eu; mktemp '.escapeshellarg($dir.'/active.XXXXXX').'; '
                 .'for i in $(seq 1 400); do if [ -f '.escapeshellarg($dir.'/release').' ]; then printf concurrent-done; exit 0; fi; sleep 0.1; done; exit 73']),
+        'same-target-queue', 'same-target-peer-queue' => $queue(['target_ids' => [$direct], 'timeout_seconds' => 50,
+            'command' => 'set -eu; mktemp '.escapeshellarg($dir.'/overlap.XXXXXX').'; '
+                .'for i in $(seq 1 400); do if [ -f '.escapeshellarg($dir.'/overlap-release').' ]; then printf shared-target-done; exit 0; fi; sleep 0.1; done; exit 74']),
         'interrupt-queue' => $queue(['target_ids' => [$direct], 'timeout_seconds' => 30,
             'command' => 'set -eu; mktemp '.escapeshellarg($dir.'/interrupted.XXXXXX').'; sleep 20']),
         'cancel-queue' => $queue(['target_ids' => [$direct], 'command' => 'touch '.escapeshellarg($dir.'/unexpected-cancel')]),
         'wp-queue', 'capacity-wp-queue' => $queue(['target_ids' => [$state['wp_target']]], true),
-        'status', 'wp-status', 'interrupt-status', 'cancel-status', 'foreign' => $call('target-batch-status', ['batch_id' => $id]),
+        'status', 'wp-status', 'interrupt-status', 'cancel-status', 'foreign', 'same-target-status', 'same-target-peer-status' => $call('target-batch-status', ['batch_id' => $id]),
         'cancel', 'capacity-wp-cancel' => $call('target-batch-cancel', ['batch_id' => $id]),
         'parallel', 'recovered' => $call('ssh-command-run', ['target_id' => $direct,
             'command' => $mode === 'parallel' ? 'printf independent-command' : 'printf next-command']),
@@ -74,6 +77,8 @@ try {
     $error = $result['error']['code'] ?? null;
     switch ($mode) {
         case 'queue':
+        case 'same-target-queue':
+        case 'same-target-peer-queue':
         case 'interrupt-queue':
         case 'cancel-queue':
         case 'wp-queue':
@@ -88,6 +93,14 @@ try {
                     'Missing native Batch completion marker.');
             }
             $result = ['status' => 'completed', 'children' => 2];
+            break;
+        case 'same-target-status':
+        case 'same-target-peer-status':
+            $check(($result['status'] ?? null) === 'completed' && ($result['counts']['completed'] ?? null) === 1
+                && ($result['items'][0]['result']['result']['exit_code'] ?? null) === 0
+                && str_ends_with((string) ($result['items'][0]['result']['result']['stdout'] ?? ''), 'shared-target-done'),
+                'Independent same-Target Batch did not complete.');
+            $result = ['status' => 'completed', 'children' => 1];
             break;
         case 'wp-status':
             $check(($result['status'] ?? null) === 'completed' && ($result['counts']['completed'] ?? null) === 1,

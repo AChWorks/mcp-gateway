@@ -125,13 +125,17 @@ The ordinary installed runner starts two independent real Batch workers
 against one installed MariaDB. Each SSH child creates a unique marker using
 its registered Direct or Relay route, then waits at a bounded barrier.
 While both effects are admitted, separate authenticated SDK sessions test
-successful independent same-Target command completion before either Batch barrier is released, a genuine 256 KiB WordPress native digest Ability
+successful independent same-Target command completion before either Batch
+barrier is released, a genuine 256 KiB WordPress native digest Ability
 under the second Owner client, the expected Unclassified denial for the
 scoped Operator (released Bridge catalog marks it native_abilities),
 a byte-exact 512 KiB SFTP read, independent client history and a real
 WordPress Batch. The fixture uses the existing global/user active budgets
 (4/2), verifies that a second client cannot exceed the same Owner user budget,
-and proves progress for another authorized user. Queued cancellation and stable request identity are tested
+and proves progress for another authorized user. A separate barrier then
+proves two independently submitted authenticated-client Batches with
+simultaneously admitted attempts on one registered SSH Target. Queued
+cancellation and stable request identity are tested
 without remote replay. A distinct admitted command is interrupted by
 killing the fixture-owned worker; its exact DB lease row is deliberately
 aged to exercise recovery after expiry without waiting for a production TTL.

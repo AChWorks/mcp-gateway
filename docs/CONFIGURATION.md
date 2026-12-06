@@ -211,7 +211,7 @@ These seven keys are deliberately **commented** in the source `.env.example`, ar
 | Key | Sample default | Effect / operator note |
 | --- | --- | --- |
 | `BATCH_MAX_PARALLELISM` | `4` concurrent children | Largest Owner-selectable concurrency value for an individual admitted Batch; no cap on selected Target count |
-| `BATCH_GLOBAL_ACTIVE` | `4` concurrent children | Gateway-wide per-Target dispatch pool across all workers and batches |
+| `BATCH_GLOBAL_ACTIVE` | `4` concurrent children | Gateway-wide active child dispatch pool across all workers and Batches (independent Batches may share a Target) |
 | `BATCH_USER_ACTIVE` | `2` concurrent children | Per-User dispatch capacity across all retained Batch records |
 | `BATCH_LEASE_MARGIN_SECONDS` | `90` seconds | Safety margin added to an operation's native timeout before an unconfirmed dispatch becomes `outcome_unknown`; must cover slow transport cleanup |
 | `BATCH_WORKER_MAX_CHILDREN` | `16` children per invocation | Default CLI work budget; zero-length queues finish early; `--once` claims at most one |
