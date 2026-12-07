@@ -27,6 +27,7 @@ final class GatewayV3FreshSchemaTest extends TestCase
             self::assertFalse(Schema::hasTable($retired), 'v2 table still present: '.$retired);
         }
         self::assertTrue(Schema::hasColumn('target_credentials', 'authority_revision'));
+        self::assertTrue(Schema::hasColumn('ssh_command_jobs', 'cancel_stop_acknowledged_at'));
         self::assertTrue(Schema::hasColumns('target_batch_items', ['effect_admitted', 'late_observation_ciphertext']));
         self::assertTrue(Schema::hasColumn('targets', 'created_by_user_id'));
         self::assertTrue(Schema::hasColumn('targets', 'last_error_check_kind'));

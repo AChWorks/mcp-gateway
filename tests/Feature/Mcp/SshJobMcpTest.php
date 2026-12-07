@@ -762,6 +762,32 @@ final class SshJobMcpTest extends TestCase
         self::assertSame(4194304, (int) DB::table('ssh_command_jobs')->where('id', $newId)->value('capture_limit_bytes'));
     }
 
+    public function test_stop_receipt_upgrade_preserves_legacy_uncertainty_and_existing_receipts(): void
+    {
+        $owner = $this->user('owner');
+        $target = $this->target();
+        $id = app(SshJobMcpToolHandlers::class)->start(
+            $owner, $target->target_id, hash('sha256', 'stop-upgrade'),
+            (string) Str::uuid(), 'echo fixture',
+        )['result']['job_id'];
+        DB::table('ssh_command_jobs')->where('id', $id)->update(['status' => 'cancel_requested']);
+        Schema::table('ssh_command_jobs', static function (Blueprint $table): void {
+            $table->dropColumn('cancel_stop_acknowledged_at');
+        });
+        $before = (array) DB::table('ssh_command_jobs')->where('id', $id)->sole();
+        $migration = require database_path('migrations/0001_01_01_000020_record_ssh_job_stop_receipt.php');
+        $migration->up();
+        $after = (array) DB::table('ssh_command_jobs')->where('id', $id)->sole();
+        self::assertNull($after['cancel_stop_acknowledged_at']);
+        unset($after['cancel_stop_acknowledged_at']);
+        self::assertSame($before, $after);
+
+        $receipt = now()->toDateTimeString();
+        DB::table('ssh_command_jobs')->where('id', $id)->update(['cancel_stop_acknowledged_at' => $receipt]);
+        $migration->up();
+        self::assertSame($receipt, DB::table('ssh_command_jobs')->where('id', $id)->value('cancel_stop_acknowledged_at'));
+    }
+
     public function test_v3_schema_rollback_refuses_to_discard_even_terminal_no_replay_handles(): void
     {
         $owner = $this->user('owner');

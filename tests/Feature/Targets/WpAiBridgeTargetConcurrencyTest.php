@@ -12,6 +12,7 @@ use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
 use Tests\TestCase;
@@ -181,7 +182,18 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
         }
     }
 
-    public function test_parallel_catalog_reader_reuses_only_the_first_workers_rotated_credential(): void
+    /** @return array<string,array{int,bool}> */
+    public static function concurrentReaderDelays(): array
+    {
+        return [
+            'short' => [200_000, false],
+            'slow admitted refresh' => [8_500_000, false],
+            'admitted recovery after first window' => [200_000, true],
+        ];
+    }
+
+    #[DataProvider('concurrentReaderDelays')]
+    public function test_parallel_catalog_reader_reuses_only_the_first_workers_rotated_credential(int $delay, bool $recovery): void
     {
         $directory = storage_path('framework/testing/wp-catalog-race-'.bin2hex(random_bytes(8)));
         if (! mkdir($directory, 0700, true) && ! is_dir($directory)) {
@@ -190,15 +202,45 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
         $processes = [];
 
         try {
+            // Both independent processes inherit the same real Owner setting.
+            DB::table('operational_settings')->update(['wp_request_timeout_seconds' => 20]);
+            if ($recovery) {
+                $lost = $this->startWorker($directory, 'lose-refresh', 'lost', false);
+                self::assertSame(['status' => 'blocked', 'reason' => 'refresh_ambiguous'], $this->completeWorker($lost));
+                self::assertFileExists($directory.'/remote-lost');
+                self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+                // The actual first request failed ambiguously. Advance only
+                // this disposable journal's age to exercise the late claim
+                // without a 40s test delay.
+                DB::table('downstream_oauth_refresh_intents')->update([
+                    'created_at' => now()->subSeconds(40), 'updated_at' => now()->subSeconds(40),
+                ]);
+            }
             $processes[] = $this->startWorker($directory, 'refresh', 'first', true);
             $this->waitFor($directory.'/remote-first');
             self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
+            self::assertSame(20, (int) DB::table('downstream_oauth_refresh_intents')->value('request_timeout_seconds'));
+            self::assertSame($recovery ? 2 : 1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+            if ($recovery) {
+                // Recovery is already admitted. The reader arrives after
+                // the 45s admission window, not before the second claim.
+                $firstClaim = strtotime((string) DB::table('downstream_oauth_refresh_intents')->value('created_at'));
+                $remaining = $firstClaim + 45 - time();
+                if ($remaining > 0) {
+                    sleep($remaining + 1);
+                }
+            }
+            // The reader starts with a DIFFERENT actual Owner setting;
+            // its local setting cache must not shorten the admitted claim.
+            DB::table('operational_settings')->update(['wp_request_timeout_seconds' => 2]);
 
             // Simulate two close MCP requests: the first owns the actual
             // remote rotation, while the second must wait for its DB commit.
             $processes[] = $this->startWorker($directory, 'routing', 'second', false);
             $this->waitFor($directory.'/ready-second');
-            usleep(200000);
+            $this->waitFor($directory.'/waiting-second');
+            $started = hrtime(true);
+            usleep($delay);
             self::assertFileDoesNotExist($directory.'/remote-second');
 
             touch($directory.'/release');
@@ -206,9 +248,16 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
                 $this->completeWorker($processes[0]));
             self::assertSame(['status' => 'ok', 'result' => 'race-rotated-access'],
                 $this->completeWorker($processes[1]));
+            $elapsed = (hrtime(true) - $started) / 1_000_000_000;
+            self::assertLessThan($delay / 1_000_000 + 2, $elapsed);
             self::assertFileDoesNotExist($directory.'/remote-second');
             self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
             self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+            if (getenv('MGW_RACE_REPORT') === '1') {
+                $metrics = file_get_contents($directory.'/metrics-second');
+                fwrite(STDERR, 'WP reader recovery='.(int) $recovery." delay_us=$delay ".trim((string) $metrics).'
+');
+            }
         } finally {
             touch($directory.'/release');
             foreach ($processes as $worker) {

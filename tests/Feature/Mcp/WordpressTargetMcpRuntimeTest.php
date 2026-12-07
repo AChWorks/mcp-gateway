@@ -10,6 +10,7 @@ use App\Application\Mcp\WordpressFileInputMcpToolHandlers;
 use App\Application\Mcp\WordpressTargetMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\TargetTransportBinding;
+use App\Application\Targets\WordpressTargetOperations;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Application\Targets\WpAiBridgeTargetRegistration;
 use App\Domain\Access\GatewayPermission;
@@ -1142,6 +1143,26 @@ final class WordpressTargetMcpRuntimeTest extends TestCase
         $updatedSsh = collect($updatedDocument['result']['tools'])->firstWhere('name', 'ssh-command-run');
         self::assertSame(65536, $updatedSsh['inputSchema']['properties']['command']['maxLength']);
         self::assertSame(30, $updatedSsh['inputSchema']['properties']['timeout_seconds']['maximum']);
+    }
+
+    public function test_pending_refresh_wait_consumes_original_operation_deadline_without_native_dispatch(): void
+    {
+        $owner = $this->user('owner');
+        $target = $this->pair('alpha');
+        $credential = TargetCredential::query()->where('target_record_id', $target->getKey())->sole();
+        DB::table('downstream_oauth_refresh_intents')->insert([
+            'id' => (string) Str::ulid(), 'target_record_id' => $target->getKey(),
+            'credential_id' => $credential->getKey(), 'generation' => 1, 'attempts' => 1,
+            'request_timeout_seconds' => 20, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $started = hrtime(true);
+        $result = app(WordpressTargetOperations::class)->execute($owner, 'alpha', 'demo/read', [],
+            deadlineNs: $started + 300_000_000);
+        self::assertFalse($result['ok']);
+        self::assertSame('file_transfer_timed_out', $result['error']['code'] ?? null);
+        self::assertLessThan(2_000_000_000, hrtime(true) - $started);
+        self::assertSame([], $this->downstream);
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
     }
 
     public function test_wordpress_source_admission_consumes_the_original_transfer_deadline(): void

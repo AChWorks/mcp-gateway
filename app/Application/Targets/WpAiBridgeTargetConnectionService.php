@@ -36,10 +36,6 @@ final readonly class WpAiBridgeTargetConnectionService
     // later request/cron tick; never spin or use the one-shot response recovery.
     private const CLIENT_AUTH_RETRY_BACKOFF_SECONDS = 60;
 
-    // Concurrent MCP readers may observe another request's in-flight refresh.
-    // Wait briefly for its committed successor; never send another rotation.
-    private const CONCURRENT_REFRESH_WAIT_SECONDS = 8;
-
     public function __construct(
         private WpAiBridgeDiscovery $discovery,
         private DownstreamOAuthExchange $oauthExchange,
@@ -318,7 +314,7 @@ final readonly class WpAiBridgeTargetConnectionService
     {
         $recordId = (string) $target->getKey();
         /** @var array<string,mixed> $plan */
-        $plan = $this->withLockedTarget($recordId, function (Target $locked) use ($target, $renewIfDue, $expected, $successorOnly): array {
+        $plan = $this->withLockedTarget($recordId, function (Target $locked) use ($target, $renewIfDue, $expected, $successorOnly, $authorize): array {
             $this->assertCurrentRoute($target, $locked);
             if ($this->hasRevocationIntent($locked)) {
                 throw new WpAiBridgeTargetConnectionException('revocation_pending', 'Credential revocation is incomplete.');
@@ -362,6 +358,10 @@ final readonly class WpAiBridgeTargetConnectionService
                         || $secret['access_expires_at'] === null
                         || $secret['access_expires_at']->getTimestamp() <= time() + 30) {
                         throw new WpAiBridgeTargetConnectionException('refresh_pending', 'No usable committed successor for the original refresh.');
+                    }
+
+                    if ($successorOnly && $authorize !== null && ! $authorize()) {
+                        throw new WpAiBridgeTargetConnectionException('forbidden', 'WordPress operation authority changed while awaiting refresh.');
                     }
 
                     return [
@@ -540,7 +540,7 @@ final readonly class WpAiBridgeTargetConnectionService
      *
      * @return RoutingSnapshot
      */
-    public function routingContextWithRecovery(Target $target, bool $renewIfDue = false, ?Closure $authorize = null, ?Closure $admitRemoteEffect = null): array
+    public function routingContextWithRecovery(Target $target, bool $renewIfDue = false, ?Closure $authorize = null, ?Closure $admitRemoteEffect = null, ?int $deadlineNs = null): array
     {
         try {
             return $this->routingContext($target, $renewIfDue, $authorize, $admitRemoteEffect);
@@ -550,7 +550,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 throw $exception;
             }
             if ($exception->reason === 'refresh_pending') {
-                return $this->awaitCommittedConcurrentRefresh($target, $identity);
+                return $this->awaitCommittedConcurrentRefresh($target, $identity, $authorize, $deadlineNs);
             }
             if ($exception->reason !== 'refresh_ambiguous') {
                 throw $exception;
@@ -566,25 +566,123 @@ final readonly class WpAiBridgeTargetConnectionService
      *
      * @return RoutingSnapshot
      */
-    private function awaitCommittedConcurrentRefresh(Target $target, DownstreamOAuthRefreshIdentity $identity): array
+    private function awaitCommittedConcurrentRefresh(Target $target, DownstreamOAuthRefreshIdentity $identity, ?Closure $authorize, ?int $deadlineNs): array
     {
-        $intent = $this->currentRefreshIntent($identity);
-        if ($intent === null) {
-            return $this->resolveRoutingContext($target, false, null, $identity, successorOnly: true);
-        }
-        $createdAt = strtotime((string) $intent->created_at);
-        $age = $createdAt === false ? 45 : time() - $createdAt;
-        if ($age >= 0 && $age < 45 && in_array((int) $intent->attempts, [1, 2], true)) {
-            $deadlineNs = hrtime(true) + self::CONCURRENT_REFRESH_WAIT_SECONDS * 1_000_000_000;
-            do {
-                Sleep::usleep(250_000);
-                if ($this->currentRefreshIntent($identity) === null) {
-                    return $this->resolveRoutingContext($target, false, null, $identity, successorOnly: true);
-                }
-            } while (hrtime(true) < $deadlineNs);
+        // Translate durable wall-clock claim timestamps to one monotonic
+        // timeline. A poll never starts a new waiting budget.
+        $wallTime = microtime(true);
+        $monotonic = hrtime(true);
+        while ($deadlineNs === null || hrtime(true) < $deadlineNs) {
+            $intent = $this->observeConcurrentRefresh($identity);
+            if ($intent === null) {
+                return $this->resolveRoutingContext($target, false, $authorize, $identity, successorOnly: true);
+            }
+            $settleUntil = $this->concurrentRefreshSettlementUntil($intent);
+            if ($settleUntil === null) {
+                break;
+            }
+            $remaining = $monotonic + (int) (($settleUntil - $wallTime) * 1_000_000_000) - hrtime(true);
+            if ($deadlineNs !== null) {
+                $remaining = min($remaining, $deadlineNs - hrtime(true));
+            }
+            if ($remaining <= 0) {
+                break;
+            }
+            Sleep::usleep(min(250_000, (int) ceil($remaining / 1000)));
         }
 
         throw new WpAiBridgeTargetConnectionException('refresh_pending', 'The prior WordPress refresh is unresolved; do not reuse its credentials.');
+    }
+
+    /**
+     * One indexed, non-locking observation per poll. Do not keep a DB lock
+     * over sleep; the locked successor selection remains authoritative.
+     */
+    private function observeConcurrentRefresh(DownstreamOAuthRefreshIdentity $identity): ?object
+    {
+        $credential = TargetCredential::query()->targetOwned()
+            ->join('targets as t', 't.id', '=', 'target_credentials.target_record_id')
+            ->join('downstream_oauth_credential_metadata as meta', 'meta.credential_id', '=', 'target_credentials.id')
+            ->leftJoin('downstream_oauth_revocation_intents as revoke', static function ($join): void {
+                $join->on('revoke.target_record_id', '=', 't.id')->whereNull('revoke.owner_user_id')->where('revoke.owner_slot', 0);
+            })
+            ->leftJoin('downstream_oauth_refresh_intents as refresh', static function ($join): void {
+                $join->on('refresh.target_record_id', '=', 't.id')->whereNull('refresh.owner_user_id')->where('refresh.owner_slot', 0);
+            })
+            ->where('target_credentials.id', $identity->credentialId)
+            ->first(['target_credentials.*', 't.transport_revision as current_route',
+                't.last_error_code as current_error',
+                'meta.generation as current_generation', 'revoke.id as revoke_id',
+                'refresh.id as refresh_id', 'refresh.credential_id as refresh_credential_id',
+                'refresh.generation as refresh_generation', 'refresh.attempts as refresh_attempts',
+                'refresh.created_at as refresh_created_at', 'refresh.updated_at as refresh_updated_at',
+                'refresh.request_timeout_seconds as refresh_timeout']);
+        if ($credential === null || ! $identity->scope->matchesCredential($credential)
+            || ! hash_equals($identity->grant, $credential->authorityFingerprint())
+            || (int) $credential->getAttribute('current_route') !== $identity->routeEpoch) {
+            throw new WpAiBridgeTargetConnectionException('refresh_conflict', 'WordPress refresh grant or route changed.');
+        }
+        if ($credential->getAttribute('revoke_id') !== null) {
+            throw new WpAiBridgeTargetConnectionException('revocation_pending', 'Credential revocation is incomplete.');
+        }
+        if ($credential->getAttribute('refresh_id') === null) {
+            return null;
+        }
+        if ((string) $credential->getAttribute('refresh_id') !== $identity->intentId
+            || (string) $credential->getAttribute('refresh_credential_id') !== $identity->credentialId
+            || (int) $credential->getAttribute('refresh_generation') !== $identity->generation
+            || (int) $credential->getAttribute('current_generation') !== $identity->generation
+            || ! $identity->matchesMaterial($credential)) {
+            throw new WpAiBridgeTargetConnectionException('refresh_pending', 'The original WordPress refresh intent or material changed.');
+        }
+
+        return (object) [
+            'attempts' => (int) $credential->getAttribute('refresh_attempts'),
+            'created_at' => $credential->getAttribute('refresh_created_at'),
+            'updated_at' => $credential->getAttribute('refresh_updated_at'),
+            'request_timeout_seconds' => $credential->getAttribute('refresh_timeout'),
+            'error' => $credential->getAttribute('current_error'),
+        ];
+    }
+
+    /** Scheduling only: never confer authority to dispatch or replay. */
+    private function concurrentRefreshSettlementUntil(object $intent): ?int
+    {
+        $created = strtotime((string) $intent->created_at);
+        if ($created === false || $created > time() || $intent->error === 'refresh_rejected') {
+            return null;
+        }
+        if ($intent->attempts === 1) {
+            return $created + $this->refreshRecoveryMinimumAge($intent);
+        }
+        if ($intent->attempts !== 2) {
+            return null;
+        }
+
+        // updated_at records the recovery claim OR terminal failure, not
+        // proof of remote dispatch. Exclude terminal rejection above and
+        // require the timestamp to be inside the existing admission window.
+        $claimed = strtotime((string) $intent->updated_at);
+        if ($claimed === false || $claimed < $created || $claimed >= $created + 45 || $claimed > time()) {
+            return null;
+        }
+        // Ambiguous failure timestamps are not attempt-specific: a late
+        // first response could be observed while recovery is in flight.
+        // Do not use them to disprove the second claim.
+
+        // The first-attempt snapshot is immutable. Recovery has no separate
+        // stored timeout; use the existing Owner policy envelope and source
+        // defaults, not a new timeout or a new provider recovery window.
+        // A committed second attempt can settle locally after admission ends.
+        $request = max(
+            $this->refreshRequestTimeoutSeconds($intent),
+            OperationalSettings::allowed()['wp_request_timeout_seconds']['maximum'],
+            $this->settings->httpTimeoutsSeconds()['request'],
+            (int) config('bridge.http.connect_timeout_seconds', 2),
+            (int) config('bridge.http.request_timeout_seconds', 5),
+        );
+
+        return $claimed + max(12, $request + 5);
     }
 
     /** Exact wait scheduling only; the locked selection is authoritative. */

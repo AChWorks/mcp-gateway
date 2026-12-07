@@ -1114,6 +1114,7 @@ SH;
         $stop = $jobs->cancel($actor, $target->target_id, $client, $id);
         self::assertSame('canceled', $stop['status'], json_encode($stop));
         self::assertTrue($stop['complete']);
+        self::assertNotNull(DB::table('ssh_command_jobs')->where('id', $id)->value('cancel_stop_acknowledged_at'));
         self::assertArrayNotHasKey('remote_error_code', $stop);
         self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key((string) $target->getKey())));
         self::assertSame($denyRead ? 0 : 1, RateLimiter::attempts(SshRateLane::File->key((string) $target->getKey())));
@@ -1124,6 +1125,123 @@ SH;
         $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget,
             'test ! -e '.escapeshellarg('/var/tmp/.mcp-gateway-job-'.$id));
         self::assertSame(0, $proof['exit_code'], json_encode($proof));
+    }
+
+    /** @return array<string,array{int,bool}> */
+    public static function interruptedStopCases(): array
+    {
+        return [
+            'acknowledged stop, verification refused' => [4, false],
+            'stop connection refused' => [3, false],
+            'acknowledged stop, journal write fails' => [0, true],
+        ];
+    }
+
+    #[DataProvider('interruptedStopCases')]
+    public function test_logical_job_interrupted_stop_preserves_only_durable_positive_receipts(int $refuseDial, bool $failWrite): void
+    {
+        [$owner, $target, $proofTarget] = $this->logicalRateFixture(1, 1);
+        $this->freezeTime();
+        $client = hash('sha256', 'interrupted-stop');
+        $jobs = app(SshJobCoordinator::class);
+        $started = $jobs->start($owner, $target->target_id, $client, (string) Str::uuid(), 'sleep 120; printf unexpected', 180);
+        $id = $started['job_id'];
+        $this->logicalRateFixtureId($id);
+        self::assertSame('running', $started['status'], json_encode($started));
+        $this->assertDatabaseHas('ssh_command_jobs', ['id' => $id, 'cancel_stop_acknowledged_at' => null]);
+
+        $dials = 0;
+        $this->app->instance(SshDialAddressPolicy::class, new class(function () use (&$dials, $refuseDial): array {
+            return ++$dials === $refuseDial ? ['127.0.0.2'] : ['127.0.0.1'];
+        }) implements SshDialAddressPolicy
+        {
+
+            public function __construct(private readonly \Closure $addresses) {}
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                return ($this->addresses)();
+            }
+        });
+        $this->travel(61)->seconds();
+        // A genuine DB write rejection, with the SSH service unaffected.
+        // This fixture uses its own disposable SQLite database.
+        if ($failWrite) {
+            DB::unprepared("CREATE TEMP TRIGGER reject_stop_receipt BEFORE UPDATE OF cancel_stop_acknowledged_at ON ssh_command_jobs BEGIN SELECT RAISE(ABORT, 'fixture receipt write failure'); END");
+        }
+        try {
+            $interrupted = app(SshJobCoordinator::class)->cancel($owner, $target->target_id, $client, $id);
+        } finally {
+            if ($failWrite) {
+                DB::unprepared('DROP TRIGGER reject_stop_receipt');
+            }
+        }
+        self::assertSame('cancel_requested', $interrupted['status'], json_encode($interrupted));
+        self::assertFalse($interrupted['complete']);
+        self::assertArrayHasKey('remote_error_code', $interrupted);
+        self::assertSame($failWrite ? 3 : $refuseDial, $dials);
+        $receipt = DB::table('ssh_command_jobs')->where('id', $id)->value('cancel_stop_acknowledged_at');
+        self::assertSame($refuseDial === 4, $receipt !== null);
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key((string) $target->getKey())));
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::File->key((string) $target->getKey())));
+
+        // Independently observe the real unit, not a simulated result.
+        $unit = 'mgw-'.strtolower($id).'.service';
+        $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget,
+            'export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; systemctl --user show '.escapeshellarg($unit)
+            .' --property=LoadState --property=ActiveState --property=MainPID --property=ControlPID --no-pager');
+        self::assertSame(0, $proof['exit_code'], json_encode($proof));
+        if ($refuseDial !== 3) {
+            self::assertStringContainsString('MainPID=0', $proof['stdout']);
+            self::assertStringContainsString('ControlPID=0', $proof['stdout']);
+        } else {
+            self::assertStringContainsString('ActiveState=active', $proof['stdout']);
+        }
+
+        $this->travel(61)->seconds();
+        $fresh = app(SshJobCoordinator::class);
+        if ($receipt !== null) {
+            // The positive receipt is not authority. Neither a paused
+            // Target nor a rebound original peer can consume it.
+            $target->forceFill(['operations_paused' => true])->save();
+            $paused = $fresh->status($owner, $target->target_id, $client, $id);
+            self::assertSame('cancel_requested', $paused['status']);
+            self::assertSame('target_paused', $paused['remote_error_code']);
+            $target->forceFill(['operations_paused' => false])->save();
+            $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->sole();
+            $originalUser = $config->username;
+            DB::table('ssh_direct_target_configs')->where('id', $config->getKey())->update(['username' => 'different-fixture-account']);
+            $changed = $fresh->status($owner, $target->target_id, $client, $id);
+            self::assertSame('cancel_requested', $changed['status']);
+            self::assertSame('target_changed', $changed['remote_error_code']);
+            DB::table('ssh_direct_target_configs')->where('id', $config->getKey())->update(['username' => $originalUser]);
+            $this->travel(61)->seconds();
+        }
+        $status = $fresh->status($owner, $target->target_id, $client, $id);
+        self::assertSame($receipt === null ? 'cancel_requested' : 'canceled', $status['status'], json_encode($status));
+        self::assertSame($receipt, DB::table('ssh_command_jobs')->where('id', $id)->value('cancel_stop_acknowledged_at'));
+        if ($refuseDial === 3) {
+            // Only an explicit, newly authorized cancellation may stop
+            // the still-running original unit after the first refusal.
+            $this->travel(61)->seconds();
+            $status = $fresh->cancel($owner, $target->target_id, $client, $id);
+            self::assertSame('canceled', $status['status'], json_encode($status));
+        }
+        if ($failWrite) {
+            // No receipt means the collected unit is still unresolved.
+            // Keep the production journal untouched; only the fixture's
+            // independently verified stopped unit/spool may be cleaned.
+            self::assertSame('job_state_unconfirmed', $status['remote_error_code']);
+            $this->travel(61)->seconds();
+            $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget,
+                'test -d '.escapeshellarg('/var/tmp/.mcp-gateway-job-'.$id).' && rm -rf -- '.escapeshellarg('/var/tmp/.mcp-gateway-job-'.$id));
+            self::assertSame(0, $proof['exit_code'], json_encode($proof));
+
+            return;
+        }
+        $this->travel(61)->seconds();
+        DB::table('ssh_command_jobs')->where('id', $id)->update(['expires_at' => now()->subMinute()]);
+        self::assertSame(1, $fresh->prune());
     }
 
     public function test_logical_job_output_keeps_payload_and_overflow_proof_in_one_file_admission(): void
