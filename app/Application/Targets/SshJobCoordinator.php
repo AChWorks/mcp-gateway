@@ -11,6 +11,8 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Connectors\SshDirect\SshLogicalOperation;
+use App\Infrastructure\Connectors\SshDirect\SshRateLane;
 use App\Infrastructure\Connectors\SshDirect\SshSetupBudget;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
@@ -186,11 +188,31 @@ final readonly class SshJobCoordinator
             return $this->summary($row);
         }
 
+        return SshLogicalOperation::run($user, $target, [SshRateLane::Command, SshRateLane::File],
+            fn (SshLogicalOperation $rate): array => $this->launch($user, $target, $row, $script,
+                $scriptBytes, $runtimeSeconds, $policy['max_script_bytes'], $original['original_peer_fingerprint'],
+                $binding, $credentialDispatch, $rate));
+    }
+
+    /** @return array<string,mixed> */
+    private function launch(
+        User $user, Target $target, object $row, string $script, int $scriptBytes, int $runtimeSeconds,
+        int $maxScriptBytes, string $originalPeerFingerprint, string $binding, string $credentialDispatch,
+        SshLogicalOperation $rate,
+    ): array {
         $id = (string) $row->id;
         $directory = $this->directory($id);
         $admission = new SshJobLaunchAdmission($this->access, $id, (int) $user->getKey(), (string) $target->getKey());
+        try {
+            // Both lanes are needed for a new launch. Do not create remote
+            // artifacts until both existing shared counters have admitted it.
+            $rate->reserve((string) $user->getKey(), (string) $target->getKey(),
+                [SshRateLane::Command, SshRateLane::File], $this->settings);
+        } catch (SshTargetConnectionException $exception) {
+            return $this->settleLaunch($target, $id, 'probe', $this->exceptionObservation($exception));
+        }
         $probe = [];
-        $mode = $this->probe($user, $target, $binding, $credentialDispatch, $admission->stage('probe'), $probe);
+        $mode = $this->probe($user, $target, $binding, $credentialDispatch, $admission->stage('probe'), $probe, $rate);
         if ($mode === null) {
             return $this->settleLaunch($target, $id, 'probe', $probe);
         }
@@ -225,9 +247,9 @@ final readonly class SshJobCoordinator
             'umask 077; mkdir -m 700 -- '.escapeshellarg($directory).
             ' && test "$(stat -c %a -- '.escapeshellarg($directory).')" = 700'.
             ' && test "$(stat -c %u -- '.escapeshellarg($directory).')" = "$(id -u)"'
-            .' && printf %s '.escapeshellarg(SshJobRemoteIdentity::witness($id, $original['original_peer_fingerprint']))
+            .' && printf %s '.escapeshellarg(SshJobRemoteIdentity::witness($id, $originalPeerFingerprint))
             .' > '.escapeshellarg($directory.'/'.SshJobRemoteIdentity::MARKER),
-            8, $binding, $credentialDispatch, $admission->stage('staging'));
+            8, $rate, $binding, $credentialDispatch, $admission->stage('staging'));
         if (! $this->successful($prepared)) {
             return $this->settleLaunch($target, $id, 'staging_directory', $prepared);
         }
@@ -279,7 +301,7 @@ final readonly class SshJobCoordinator
                 // Preserve the existing 16 KiB safe path for ordinary Jobs.
                 $scriptFile = $this->files->write($user, $target, $directory.'/script.sh',
                     base64_encode($script), expectedTargetBinding: $binding, expectedCredentialDispatch: $credentialDispatch,
-                    admitRemoteEffect: $admission->stage('staging'));
+                    admitRemoteEffect: $admission->stage('staging'), rate: $rate);
             } else {
                 // Reuse verified whole-file SFTP streaming within the already
                 // private 0700 Job directory. Never put a large script into
@@ -294,9 +316,9 @@ final readonly class SshJobCoordinator
                     $scriptFile = $this->files->uploadFromStream(
                         $user, $target, $directory.'/script.sh', $source,
                         $scriptBytes, hash('sha256', $script),
-                        $policy['max_script_bytes'], 40, $directory,
+                        $maxScriptBytes, 40, $directory,
                         expectedTargetBinding: $binding, expectedCredentialDispatch: $credentialDispatch,
-                        admitRemoteEffect: $admission->stage('staging'),
+                        admitRemoteEffect: $admission->stage('staging'), rate: $rate,
                     );
                 } finally {
                     fclose($source);
@@ -311,7 +333,7 @@ final readonly class SshJobCoordinator
             }
             $wrapperFile = $this->files->write($user, $target, $directory.'/wrapper.sh',
                 base64_encode($wrapper), expectedTargetBinding: $binding, expectedCredentialDispatch: $credentialDispatch,
-                admitRemoteEffect: $admission->stage('staging'));
+                admitRemoteEffect: $admission->stage('staging'), rate: $rate);
             if (($wrapperFile['status'] ?? '') !== 'completed') {
                 $diagnostics = is_array($wrapperFile['__diagnostic_context'] ?? null)
                     ? $wrapperFile['__diagnostic_context'] : [];
@@ -343,7 +365,7 @@ final readonly class SshJobCoordinator
             ]);
         }
 
-        $result = $this->safeCommand($user, $target, $launch, 8, $binding, $credentialDispatch, $admission->stage('launch'));
+        $result = $this->safeCommand($user, $target, $launch, 8, $rate, $binding, $credentialDispatch, $admission->stage('launch'));
 
         return $this->settleLaunch($target, $id, 'launch', $result);
     }
@@ -429,6 +451,15 @@ final readonly class SshJobCoordinator
     public function status(User $user, string $targetId, string $clientHash, string $jobId): array
     {
         [$target, $row] = $this->existing($user, $targetId, $clientHash, $jobId, false);
+
+        return SshLogicalOperation::run($user, $target, [SshRateLane::Command, SshRateLane::File],
+            fn (SshLogicalOperation $rate): array => $this->observeStatus($user, $target, $row, $rate));
+    }
+
+    /** @return array<string,mixed> */
+    private function observeStatus(User $user, Target $target, object $row, SshLogicalOperation $rate): array
+    {
+        $jobId = (string) $row->id;
         if ($row->status === 'preparing' || ($row->status === 'launch_unknown'
             && $row->launch_admitted !== null && ! (bool) $row->launch_admitted)) {
             // The exact native launch gate cannot cross either retired state.
@@ -453,7 +484,7 @@ final readonly class SshJobCoordinator
         // transport failure is separate evidence, not a fabricated exit.
         $readFailure = null;
         try {
-            $exit = $this->exitCode($user, $target, $jobId, $remote);
+            $exit = $this->exitCode($user, $target, $jobId, $remote, $rate);
         } catch (Throwable $exception) {
             $exit = null;
             $readFailure = $this->exceptionObservation($exception);
@@ -487,7 +518,7 @@ final readonly class SshJobCoordinator
             $this->managerEnvironment((string) $row->unit_mode).'systemctl '.($row->unit_mode === 'user' ? '--user ' : '')
             .'show '.escapeshellarg($this->unit($jobId))
             .' --property=LoadState --property=ActiveState --property=Result --property=ExecMainCode --property=ExecMainStatus --no-pager',
-            8, remote: $remote);
+            8, $rate, remote: $remote);
         if (! $this->successful($running)) {
             return $this->remoteFailure($target, $row, 'ssh-job-status', $running);
         }
@@ -657,9 +688,19 @@ final readonly class SshJobCoordinator
                 'launch_admitted' => false,
             ];
         }
+
+        return SshLogicalOperation::run($user, $target, [SshRateLane::File],
+            fn (SshLogicalOperation $rate): array => $this->readOutput($user, $target, $row, $stream, $offset, $length, $rate));
+    }
+
+    /** @return array<string,mixed> */
+    private function readOutput(User $user, Target $target, object $row, string $stream, int $offset, int $length, SshLogicalOperation $rate): array
+    {
+        $jobId = (string) $row->id;
+        $captureLimit = (int) $row->capture_limit_bytes;
         $remote = SshJobRemoteIdentity::forJob($target, $row, $this->directory($jobId));
         try {
-            $file = $this->readJobFile($user, $target, $jobId, $stream, $offset, $length, $remote);
+            $file = $this->readJobFile($user, $target, $jobId, $stream, $offset, $length, $remote, $rate);
         } catch (SshTargetConnectionException $exception) {
             if (! $this->isMissingJobOutput($exception)) {
                 // A provider permission failure, lost transport, or unknown
@@ -682,7 +723,7 @@ final readonly class SshJobCoordinator
         // A short SFTP spool at EOF does NOT prove both FIFO readers finished.
         // The wrapper writes exit-code only after waiting for both readers,
         // and converts any reader failure to 125. A legitimate overflow
-        // always fills this Job's captured spool: do not make a needless, rate-limited
+        // always fills this Job's captured spool: do not make a needless
         // second SFTP call for ordinary small outputs.
         $overflowConfirmed = false;
         if (($file['end_of_file'] ?? false) === true
@@ -690,7 +731,7 @@ final readonly class SshJobCoordinator
             && in_array($row->status, ['completed', 'failed', 'canceled'], true)) {
             try {
                 // Keep the marker probe bound to the original Job Target.
-                $this->readJobFile($user, $target, $jobId, $stream.'.truncated', 0, 1, $remote);
+                $this->readJobFile($user, $target, $jobId, $stream.'.truncated', 0, 1, $remote, $rate);
                 $overflowConfirmed = true;
             } catch (SshTargetConnectionException $exception) {
                 if (! $this->isMissingJobOutput($exception)) {
@@ -781,9 +822,17 @@ final readonly class SshJobCoordinator
             return $this->summary($row);
         }
 
+        return SshLogicalOperation::run($user, $target, [SshRateLane::Command, SshRateLane::File],
+            fn (SshLogicalOperation $rate): array => $this->cancelRemote($user, $targetId, $clientHash, $jobId, $rate));
+    }
+
+    /** @return array<string,mixed> */
+    private function cancelRemote(User $user, string $targetId, string $clientHash, string $jobId, SshLogicalOperation $rate): array
+    {
         // A local cancellation request is not a stop confirmation.
         // Reconcile a prior natural exit first; no re-launch path exists.
-        $reconciled = $this->status($user, $targetId, $clientHash, $jobId);
+        [$target, $row] = $this->existing($user, $targetId, $clientHash, $jobId, false);
+        $reconciled = $this->observeStatus($user, $target, $row, $rate);
         $row = DB::table('ssh_command_jobs')->where('id', $jobId)->firstOrFail();
         if ($this->terminal($row) || isset($reconciled['remote_error_code'])) {
             return $reconciled;
@@ -805,13 +854,13 @@ final readonly class SshJobCoordinator
         $cancelGate = (new SshJobLaunchAdmission($this->access, $jobId, (int) $user->getKey(), (string) $target->getKey()))->stage('cancel');
         $response = $this->safeCommand($user, $target,
             'test "$('.$systemctl.'show --property=LoadState --value '.$unit.')" = loaded && '.$systemctl.'stop '.$unit,
-            8, admitRemoteEffect: $cancelGate, remote: $remote);
+            8, $rate, admitRemoteEffect: $cancelGate, remote: $remote);
         if (! $this->successful($response)) {
             return $this->remoteFailure($target, $row, 'ssh-job-cancel', $response);
         }
         $verification = $this->safeCommand($user, $target,
             $systemctl.'show '.$unit.' --property=LoadState --property=ActiveState --property=MainPID --property=ControlPID --no-pager',
-            8, remote: $remote);
+            8, $rate, remote: $remote);
         $state = (string) ($verification['stdout'] ?? '');
         if (! $this->successful($verification)
             || (! $this->stoppedUnitEvidence($state) && ! $this->collectedUnitEvidence($state))) {
@@ -823,7 +872,7 @@ final readonly class SshJobCoordinator
         // A durable natural exit marker, if available, outranks cancellation.
         $exit = null;
         try {
-            $exit = $this->exitCode($user, $target, $jobId, $remote);
+            $exit = $this->exitCode($user, $target, $jobId, $remote, $rate);
         } catch (SshTargetConnectionException $exception) {
             // Stop is proven; a failed read cannot erase that evidence.
             $this->record($target, 'ssh-job-cancel-exit-read', 'failure', $exception->reason, $exception->diagnostics);
@@ -1006,46 +1055,50 @@ final readonly class SshJobCoordinator
 
                     continue;
                 }
-                $stopProof = $neverLaunched ? 'never_launched' : $this->remoteUnitStopProof($user, $target, $row, $remote);
-                if ($stopProof === null) {
-                    $stats['retained_by_policy']++;
-                    Log::notice('SSH Job spool retained: remote process stop was not proven.', [
-                        'job_id' => $row->id,
-                        'unit_mode' => $row->unit_mode,
-                    ]);
-
-                    continue;
-                }
-                $clean = $this->spoolCleanupCommand(
-                    $this->directory((string) $row->id),
-                    $stopProof === 'exit_marker' ? (int) $row->exit_code : null,
-                    $row->original_peer_fingerprint !== null,
-                );
-                $result = $this->safeCommand($user, $target, $clean, 8, remote: $remote);
-                if (! $this->successful($result)) {
-                    $stderr = ($result['stderr_encoding'] ?? null) === 'utf-8'
-                        ? (string) ($result['stderr'] ?? '') : '';
-                    $reason = match (true) {
-                        str_contains($stderr, 'ssh_job_spool_unexpected_entry') => 'unexpected_spool_entry',
-                        str_contains($stderr, 'ssh_job_spool_incompatible_entry') => 'incompatible_spool_entry',
-                        str_contains($stderr, 'ssh_job_spool_invalid_directory') => 'invalid_spool_directory',
-                        str_contains($stderr, 'ssh_job_spool_exit_marker_mismatch') => 'exit_marker_mismatch',
-                        default => 'remote_command_unavailable',
-                    };
-                    if ($reason === 'remote_command_unavailable') {
-                        $stats['remote_unavailable']++;
-                    } else {
+                SshLogicalOperation::run($user, $target, [SshRateLane::Command], function (SshLogicalOperation $rate) use (
+                    $user, $target, $row, $remote, $neverLaunched, &$stats,
+                ): void {
+                    $stopProof = $neverLaunched ? 'never_launched' : $this->remoteUnitStopProof($user, $target, $row, $remote, $rate);
+                    if ($stopProof === null) {
                         $stats['retained_by_policy']++;
-                    }
-                    Log::notice('SSH Job spool cleanup retained without deleting durable Job.', [
-                        'job_id' => $row->id, 'reason' => $reason,
-                        'remote_exit_code' => $result['exit_code'] ?? null,
-                    ]);
+                        Log::notice('SSH Job spool retained: remote process stop was not proven.', [
+                            'job_id' => $row->id,
+                            'unit_mode' => $row->unit_mode,
+                        ]);
 
-                    continue;
-                }
-                $stats['cleaned'] += DB::table('ssh_command_jobs')->where('id', $row->id)
-                    ->where('status', $row->status)->delete();
+                        return;
+                    }
+                    $clean = $this->spoolCleanupCommand(
+                        $this->directory((string) $row->id),
+                        $stopProof === 'exit_marker' ? (int) $row->exit_code : null,
+                        $row->original_peer_fingerprint !== null,
+                    );
+                    $result = $this->safeCommand($user, $target, $clean, 8, $rate, remote: $remote);
+                    if (! $this->successful($result)) {
+                        $stderr = ($result['stderr_encoding'] ?? null) === 'utf-8'
+                            ? (string) ($result['stderr'] ?? '') : '';
+                        $reason = match (true) {
+                            str_contains($stderr, 'ssh_job_spool_unexpected_entry') => 'unexpected_spool_entry',
+                            str_contains($stderr, 'ssh_job_spool_incompatible_entry') => 'incompatible_spool_entry',
+                            str_contains($stderr, 'ssh_job_spool_invalid_directory') => 'invalid_spool_directory',
+                            str_contains($stderr, 'ssh_job_spool_exit_marker_mismatch') => 'exit_marker_mismatch',
+                            default => 'remote_command_unavailable',
+                        };
+                        if ($reason === 'remote_command_unavailable') {
+                            $stats['remote_unavailable']++;
+                        } else {
+                            $stats['retained_by_policy']++;
+                        }
+                        Log::notice('SSH Job spool cleanup retained without deleting durable Job.', [
+                            'job_id' => $row->id, 'reason' => $reason,
+                            'remote_exit_code' => $result['exit_code'] ?? null,
+                        ]);
+
+                        return;
+                    }
+                    $stats['cleaned'] += DB::table('ssh_command_jobs')->where('id', $row->id)
+                        ->where('status', $row->status)->delete();
+                });
             } catch (SshTargetConnectionException $exception) {
                 $stats[in_array($exception->reason, ['target_changed', 'job_identity_unverified'], true) ? 'blocked_by_identity' : 'retained_by_policy']++;
                 Log::notice('SSH Job cleanup retained without authority.', [
@@ -1118,7 +1171,7 @@ final readonly class SshJobCoordinator
      *
      * @return 'loaded'|'canceled'|'exit_marker'|null
      */
-    private function remoteUnitStopProof(User $user, Target $target, object $row, SshJobRemoteIdentity $remote): ?string
+    private function remoteUnitStopProof(User $user, Target $target, object $row, SshJobRemoteIdentity $remote, SshLogicalOperation $rate): ?string
     {
         if (! in_array($row->unit_mode, ['system', 'user'], true)) {
             return null;
@@ -1128,7 +1181,7 @@ final readonly class SshJobCoordinator
             $this->managerEnvironment($mode).'systemctl '.($mode === 'user' ? '--user ' : '')
             .'show '.escapeshellarg($this->unit((string) $row->id))
             .' --property=LoadState --property=ActiveState --property=MainPID --property=ControlPID --no-pager',
-            8, remote: $remote);
+            8, $rate, remote: $remote);
         if (! $this->successful($result)) {
             return null;
         }
@@ -1363,7 +1416,7 @@ final readonly class SshJobCoordinator
     }
 
     /** @param array<string,mixed> $observation */
-    private function probe(User $user, Target $target, string $expectedTargetBinding, string $expectedCredentialDispatch, Closure $gate, array &$observation): ?string
+    private function probe(User $user, Target $target, string $expectedTargetBinding, string $expectedCredentialDispatch, Closure $gate, array &$observation, SshLogicalOperation $rate): ?string
     {
         // Use an explicit completed capability-negative result. Nonzero
         // exit, failed login or unknown transport response is not evidence
@@ -1378,7 +1431,7 @@ final readonly class SshJobCoordinator
             .'linger="$(loginctl show-user "$uid" -p Linger --value 2>/dev/null)" || exit 1; '
             .'case "$linger" in no) printf unsupported ;; yes) '
             .$this->managerEnvironment('user').'systemctl --user show-environment >/dev/null 2>&1 && printf user ;; *) exit 1 ;; esac; fi';
-        $result = $this->safeCommand($user, $target, $command, 5, $expectedTargetBinding, $expectedCredentialDispatch, $gate);
+        $result = $this->safeCommand($user, $target, $command, 5, $rate, $expectedTargetBinding, $expectedCredentialDispatch, $gate);
         $observation = $this->classifyProbe($result);
 
         return isset($observation['error_code']) ? null : trim((string) $observation['stdout']);
@@ -1432,7 +1485,7 @@ final readonly class SshJobCoordinator
 
     /** @return array<string,mixed> */
     private function safeCommand(
-        User $user, Target $target, string $command, int $seconds, ?string $expectedTargetBinding = null,
+        User $user, Target $target, string $command, int $seconds, SshLogicalOperation $rate, ?string $expectedTargetBinding = null,
         ?string $expectedCredentialDispatch = null, ?Closure $admitRemoteEffect = null,
         ?SshJobRemoteIdentity $remote = null,
     ): array {
@@ -1440,7 +1493,7 @@ final readonly class SshJobCoordinator
             $result = $this->commands->run($user, $target, $remote?->command($command) ?? $command, $seconds,
                 $remote->binding ?? $expectedTargetBinding,
                 expectedCredentialDispatch: $remote->credentialDispatch ?? $expectedCredentialDispatch,
-                admitRemoteEffect: $admitRemoteEffect);
+                admitRemoteEffect: $admitRemoteEffect, rate: $rate);
             if ($remote !== null && ($result['exit_code'] ?? null) === 1
                 && trim((string) ($result['stderr'] ?? '')) === 'ssh_job_identity_unverified') {
                 return [...$result, 'error_code' => 'job_identity_unverified'];
@@ -1501,17 +1554,17 @@ final readonly class SshJobCoordinator
      *
      * @return array<string,mixed>
      */
-    private function readJobFile(User $user, Target $target, string $id, string $file, int $offset, int $length, SshJobRemoteIdentity $remote): array
+    private function readJobFile(User $user, Target $target, string $id, string $file, int $offset, int $length, SshJobRemoteIdentity $remote, SshLogicalOperation $rate): array
     {
         return $this->files->read($user, $target, $this->directory($id).'/'.$file, $offset, $length,
             expectedTargetBinding: $remote->binding, expectedCredentialDispatch: $remote->credentialDispatch,
-            verifySource: $remote->sftpVerifier(), additionalPermissions: [GatewayPermission::SshCommandRun]);
+            verifySource: $remote->sftpVerifier(), additionalPermissions: [GatewayPermission::SshCommandRun], rate: $rate);
     }
 
-    private function exitCode(User $user, Target $target, string $id, SshJobRemoteIdentity $remote): ?int
+    private function exitCode(User $user, Target $target, string $id, SshJobRemoteIdentity $remote, SshLogicalOperation $rate): ?int
     {
         try {
-            $file = $this->readJobFile($user, $target, $id, 'exit-code', 0, 8, $remote);
+            $file = $this->readJobFile($user, $target, $id, 'exit-code', 0, 8, $remote, $rate);
             $value = trim((string) base64_decode((string) $file['data'], true));
             if (preg_match('/^[0-9]{1,3}$/D', $value) === 1 && (int) $value <= 255) {
                 return (int) $value;

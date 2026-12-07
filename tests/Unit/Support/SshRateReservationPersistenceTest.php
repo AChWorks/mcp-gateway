@@ -2,9 +2,14 @@
 
 namespace Tests\Unit\Support;
 
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshTargetConnectionException;
+use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\SshDirect\SshCommandAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshFileAdmission;
+use App\Infrastructure\Connectors\SshDirect\SshLogicalOperation;
+use App\Infrastructure\Connectors\SshDirect\SshRateLane;
+use App\Models\User;
 use App\Support\AtomicFileRateLimiter;
 use Illuminate\Cache\FileStore;
 use Illuminate\Cache\Repository;
@@ -106,6 +111,79 @@ final class SshRateReservationPersistenceTest extends TestCase
                 self::assertSame($beforeTimer, $this->store->get($timerKey), 'An active timer must not be replaced.');
             }
         }
+    }
+
+    public function test_required_lanes_are_checked_before_charging_either_counter(): void
+    {
+        $target = 'paired-reservation-fixture';
+        $command = 'ssh-command:'.hash('sha256', $target).':rate';
+        $file = 'ssh-file:'.hash('sha256', $target).':rate';
+        self::assertNull($this->limiter->reserve($file, 1, 60));
+        $this->travel(12)->seconds();
+        self::assertSame(48, $this->limiter->reserveMany([$command => 1, $file => 1], 60));
+        self::assertNull($this->store->get($command));
+        self::assertNull($this->store->get($command.':timer'));
+        self::assertSame(1, $this->limiter->attempts($file));
+        self::assertNull($this->limiter->reserve($command, 1, 60));
+        // Both lanes are full, but their existing windows end at different
+        // times; retrying when only the first expires cannot admit the pair.
+        self::assertSame(60, $this->limiter->reserveMany([$file => 1, $command => 1], 60));
+        $this->travel(48)->seconds();
+        self::assertSame(12, $this->limiter->reserveMany([$file => 1, $command => 1], 60));
+        self::assertSame(0, $this->limiter->attempts($file));
+        $this->travel(12)->seconds();
+        self::assertNull($this->limiter->reserveMany([$file => 1, $command => 1], 60));
+        self::assertSame(1, $this->limiter->attempts($command));
+        self::assertSame(1, $this->limiter->attempts($file));
+    }
+
+    public function test_unconfirmed_second_lane_preserves_first_reservation_without_dispatch(): void
+    {
+        $target = 'paired-persistence-fixture';
+        $command = 'ssh-command:'.hash('sha256', $target).':rate';
+        $file = 'ssh-file:'.hash('sha256', $target).':rate';
+        $actor = (new User)->forceFill(['id' => 1]);
+        $record = (new Target)->forceFill(['id' => $target]);
+        $settings = app(OperationalSettings::class);
+        SshLogicalOperation::run($actor, $record, [SshRateLane::Command, SshRateLane::File],
+            function (SshLogicalOperation $rate) use ($target, $command, $file, $settings): void {
+                $this->store->failedWrites[$file] = true;
+                try {
+                    $rate->reserve('1', $target, [SshRateLane::Command, SshRateLane::File], $settings);
+                    self::fail('A false acknowledgement of the second counter must deny the pair.');
+                } catch (SshTargetConnectionException $exception) {
+                    self::assertSame('admission_unavailable', $exception->reason);
+                    self::assertTrue($exception->diagnostics['request_not_sent']);
+                } finally {
+                    $this->store->failedWrites = [];
+                }
+                // Even after the backend recovers, a stage cannot infer its
+                // lane was granted or charge it again in this invocation.
+                $dispatched = false;
+                try {
+                    app(SshCommandAdmission::class)->run($target, static function () use (&$dispatched): void {
+                        $dispatched = true;
+                    }, rate: $rate, actorId: '1');
+                    self::fail('Unconfirmed pair must not grant an internal command.');
+                } catch (SshTargetConnectionException $exception) {
+                    self::assertSame('admission_unavailable', $exception->reason);
+                }
+                self::assertFalse($dispatched);
+                self::assertSame(1, $this->limiter->attempts($command));
+            });
+        self::assertSame(1, $this->limiter->attempts($command));
+        self::assertNotNull($this->store->get($command.':timer'));
+        self::assertNotNull($this->store->get($file.':timer'));
+        self::assertNull($this->store->get($file));
+        // A different invocation cannot infer the incomplete pair was free.
+        try {
+            $this->limiter->reserveMany([$command => 30, $file => 30], 60);
+            self::fail('Incomplete second lane must deny dispatch.');
+        } catch (\RuntimeException) {
+            self::assertSame(1, $this->limiter->attempts($command));
+        }
+        $this->travel(60)->seconds();
+        self::assertNull($this->limiter->reserveMany([$command => 30, $file => 30], 60));
     }
 
     public function test_existing_window_survives_budget_changes_and_renews_after_expiry(): void

@@ -12,6 +12,8 @@ use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\SshDirect\SshCommandAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
+use App\Infrastructure\Connectors\SshDirect\SshLogicalOperation;
+use App\Infrastructure\Connectors\SshDirect\SshRateLane;
 use App\Infrastructure\Connectors\SshDirect\SshReverseRoutePolicy;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
@@ -45,10 +47,10 @@ final readonly class SshCommandRuntime
         ?string $expectedTargetBinding = null,
         ?Closure $beforeRemoteEffect = null,
         ?string $expectedCredentialDispatch = null,
-        ?Closure $admitRemoteEffect = null,
+        ?Closure $admitRemoteEffect = null, ?SshLogicalOperation $rate = null,
     ): array {
         return $this->runAdmitted($user, $target, $command, $timeoutSeconds, $expectedTargetBinding,
-            $beforeRemoteEffect, $expectedCredentialDispatch, $admitRemoteEffect);
+            $beforeRemoteEffect, $expectedCredentialDispatch, $admitRemoteEffect, rate: $rate);
     }
 
     /** @return array<string,mixed> */
@@ -58,7 +60,9 @@ final readonly class SshCommandRuntime
             throw new SshTargetConnectionException('invalid_input');
         }
 
-        return $this->runAdmitted($user, $target, $script, $timeoutSeconds, interpreter: $interpreter);
+        return SshLogicalOperation::run($user, $target, [SshRateLane::Command, SshRateLane::File],
+            fn (SshLogicalOperation $rate): array => $this->runAdmitted($user, $target, $script, $timeoutSeconds,
+                interpreter: $interpreter, rate: $rate));
     }
 
     /** @return array<string,mixed> */
@@ -66,7 +70,7 @@ final readonly class SshCommandRuntime
         User $user, Target $target, string $command, int $timeoutSeconds,
         ?string $expectedTargetBinding = null, ?Closure $beforeRemoteEffect = null,
         ?string $expectedCredentialDispatch = null, ?Closure $admitRemoteEffect = null,
-        ?string $interpreter = null,
+        ?string $interpreter = null, ?SshLogicalOperation $rate = null,
     ): array {
         if ($target->connector_type !== 'ssh_direct') {
             throw new SshTargetConnectionException('unsupported_connector');
@@ -96,7 +100,12 @@ final readonly class SshCommandRuntime
             throw new SshTargetConnectionException('forbidden');
         }
 
-        return $this->admission->run((string) $target->getKey(), function () use ($context, $user, $target, $command, $timeoutSeconds, $expectedTargetBinding, $expectedCredentialDispatch, $admitRemoteEffect, $interpreter, $deadline, $permissions, $limits): array {
+        if ($interpreter !== null && $rate !== null) {
+            $rate->reserve((string) $user->getKey(), (string) $target->getKey(),
+                [SshRateLane::Command, SshRateLane::File], $this->settings);
+        }
+
+        return $this->admission->run((string) $target->getKey(), function () use ($context, $user, $target, $command, $timeoutSeconds, $expectedTargetBinding, $expectedCredentialDispatch, $admitRemoteEffect, $interpreter, $deadline, $permissions, $limits, $rate): array {
             $fresh = Target::query()->whereKey($target->getKey())->first();
             $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->first();
             if ($fresh instanceof Target && $fresh->operations_paused) {
@@ -168,17 +177,17 @@ final readonly class SshCommandRuntime
             // integrity and publication. Compose command + write authority
             // into its native guard; command and SFTP rate budgets are independent.
             $upload = function (string $directory, mixed $source, int $bytes, string $sha256, Closure $verifyStaging) use (
-                $user, $fresh, $binding, $deadline, $timeoutSeconds, $limits,
+                $user, $fresh, $binding, $deadline, $timeoutSeconds, $limits, $rate,
             ): array {
                 return $this->files->uploadFromStream($user, $fresh, $directory.'/script', $source,
                     $bytes, $sha256, $limits['max_bytes'], $timeoutSeconds, $directory,
                     overallDeadlineNs: $deadline->expiresAtNs(), expectedExecution: $binding,
-                    additionalPermissions: [GatewayPermission::SshCommandRun], verifyStaging: $verifyStaging,
+                    additionalPermissions: [GatewayPermission::SshCommandRun], verifyStaging: $verifyStaging, rate: $rate,
                 );
             };
 
             return $this->scripts->run($command, $interpreter, $deadline, $execute, $upload);
-        }, $timeoutSeconds);
+        }, $timeoutSeconds, $rate, (string) $user->getKey());
     }
 
     /** @return array<string,mixed> */

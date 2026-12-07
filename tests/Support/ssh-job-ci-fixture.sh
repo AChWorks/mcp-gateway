@@ -83,6 +83,11 @@ php artisan test --compact tests/Feature/Mcp/SshJobFixtureTest.php \
 php artisan test --compact tests/Feature/Mcp/SshJobFixtureTest.php \
   --filter=test_real_job_probe_preserves_native_connection_and_admission_failures
 
+# Exercise the actual logical-operation rate admission across the retained
+# Job lifecycle, including the lowest supported rates and dual-lane denial.
+php artisan test --compact tests/Feature/Mcp/SshJobFixtureTest.php \
+  --filter='test_logical_(job|script)_'
+
 sudo loginctl disable-linger "$user"
 # The guard must reject new detached work while the user manager may linger
 # briefly from its last session; don't assume the bus vanishes immediately.
