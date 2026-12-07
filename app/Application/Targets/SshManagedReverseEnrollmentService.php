@@ -319,11 +319,7 @@ final readonly class SshManagedReverseEnrollmentService
                 // Rotating the control path never opens or rewrites the
                 // downstream login credential.
                 $newPort = $this->allocatePort();
-                DB::table('ssh_reverse_managed_retired_ports')->insert([
-                    'listener_port' => $current->listener_port,
-                    'target_id' => $current->target_id,
-                    'retired_at' => now(),
-                ]);
+                $this->recordRetiredListener($current);
                 $identity = 'managed-'.bin2hex(random_bytes(12));
                 $this->transportBindings->changeReverseLocked($target, $newPort, $identity);
                 DB::table('ssh_direct_target_configs')->where('id', $config->getKey())->update([
@@ -405,6 +401,44 @@ final readonly class SshManagedReverseEnrollmentService
                 );
             }
         }, 3);
+    }
+
+    /**
+     * Called within the removal transaction, with the original Target row
+     * already locked. A reconciled key removal is not proof that an older
+     * authenticated SSH session ended. Transfer its reservation before the
+     * enrollment disappears through the Target's foreign-key cascade.
+     */
+    public function prepareTargetRemovalLocked(Target $target): bool
+    {
+        $enrollment = SshManagedReverseEnrollment::query()
+            ->where('target_record_id', $target->getKey())->lockForUpdate()->first();
+        if ($enrollment === null) {
+            return true;
+        }
+        if ($enrollment->state !== 'revoked' || $enrollment->publication_pending) {
+            return false;
+        }
+
+        // A pending token alone cannot authorize an SSH control session.
+        // A claimed grant may have been published even without activation.
+        if (($enrollment->claimed_at !== null || $enrollment->activated_at !== null
+                || $enrollment->control_public_key !== null || $enrollment->control_key_hash !== null)
+            && ! DB::table('ssh_reverse_managed_retired_ports')
+                ->where('listener_port', $enrollment->listener_port)->exists()) {
+            $this->recordRetiredListener($enrollment);
+        }
+
+        return true;
+    }
+
+    private function recordRetiredListener(SshManagedReverseEnrollment $enrollment): void
+    {
+        DB::table('ssh_reverse_managed_retired_ports')->insert([
+            'listener_port' => $enrollment->listener_port,
+            'target_id' => $enrollment->target_id,
+            'retired_at' => now(),
+        ]);
     }
 
     /** Reserved by active, legacy and retired routes; also avoid local sockets. */

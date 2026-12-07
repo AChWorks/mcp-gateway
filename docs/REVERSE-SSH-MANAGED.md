@@ -155,6 +155,13 @@ point-in-time proof, not a heartbeat.
   Verify SSH host and login afterwards; recover a missing/retired login grant
   through authorized credential recovery, not transport repair. This does not
   automatically stop external sessions or release quarantined ports.
+- Managed enrollment and reissue allocate from the existing inclusive
+  42000-45000 loopback port pool, excluding reserved and occupied ports.
+  Removing or locally forgetting a fully revoked and reconciled managed
+  Target transfers its possibly published listener reservation into the
+  existing quarantine in the same database transaction as removal.
+  A never-claimed enrollment with no control-grant evidence does not need
+  a new quarantine when removed. Existing retired reservations remain.
 - A best-effort **Gateway namespace** TCP bind probe excludes already
   occupied loopback ports on enrollment and reissue. This is not a
   promise about cross-namespace listeners or a race-free reservation;

@@ -22,6 +22,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use RuntimeException;
 use Tests\TestCase;
@@ -418,6 +419,176 @@ final class SshManagedReverseAdminTest extends TestCase
         ];
         $this->delete('/admin/targets/managed-forget/forget', $payload)->assertSessionHasErrors('target');
         self::assertSame('pending', $started['enrollment']->fresh()->state);
+    }
+
+    public static function managedRemovalCases(): array
+    {
+        return [
+            'normal remove after claim' => [false, true, false],
+            'local forget after claim' => [true, true, false],
+            'normal remove before claim' => [false, false, false],
+            'local forget before claim' => [true, false, false],
+            'local forget with preexisting quarantine' => [true, true, true],
+        ];
+    }
+
+    #[DataProvider('managedRemovalCases')]
+    public function test_removal_preserves_only_needed_managed_listener_reservation(
+        bool $forget, bool $claimed, bool $alreadyRetired,
+    ): void {
+        $this->actingAs($this->user('owner'));
+        $this->put('/admin/settings/reverse-ssh', $this->settings(true))->assertRedirect();
+        $this->fixtureLocalReady();
+        $service = app(SshManagedReverseEnrollmentService::class);
+        $started = $service->begin(
+            'managed-remove', 'Remove Target', 'fixture.example.test', 22, 'deploy', $this->publicKey(52),
+        );
+        $row = $started['enrollment'];
+        $record = $row->target_record_id;
+        $port = $row->listener_port;
+        if ($claimed) {
+            $service->claim($row->id, $started['token'], $this->publicKey(61));
+            self::assertSame('active', $row->fresh()->state);
+        }
+        $service->revoke($row->fresh());
+        self::assertSame('revoked', $row->fresh()->state);
+        self::assertFalse($row->fresh()->publication_pending);
+        self::assertSame('', file_get_contents($this->keyFile));
+        $retired = DB::table('ssh_reverse_managed_retired_ports')->where('listener_port', $port);
+        if ($alreadyRetired) {
+            DB::table('ssh_reverse_managed_retired_ports')->insert([
+                'listener_port' => $port, 'target_id' => 'earlier-reservation', 'retired_at' => now()->subDay(),
+            ]);
+        }
+        $originalRetirement = $retired->first();
+
+        if ($forget) {
+            $this->delete('/admin/targets/managed-remove/forget', [
+                'confirm_target_id' => 'managed-remove',
+                'confirm_local_only' => 'yes',
+                'confirm_remote_revocation_unknown' => 'yes',
+                'current_password' => 'StrongPassword!234',
+            ])->assertAdminRedirect('/admin/targets');
+        } else {
+            $this->post('/admin/targets/managed-remove/disconnect')->assertRedirect();
+            self::assertSame(0, TargetCredential::query()->where('target_record_id', $record)->count());
+            $this->delete('/admin/targets/managed-remove', ['confirm_remove' => 'yes'])
+                ->assertAdminRedirect('/admin/targets');
+        }
+        $this->assertDatabaseMissing('targets', ['id' => $record]);
+        $this->assertDatabaseMissing('ssh_reverse_managed_enrollments', ['id' => $row->id]);
+        $this->assertDatabaseMissing('target_credentials', ['target_record_id' => $record]);
+        self::assertSame('', file_get_contents($this->keyFile));
+        $this->assertDatabaseHas('activity_events', [
+            'target_id' => 'managed-remove',
+            'operation' => $forget ? 'target-forget-local' : 'target-remove',
+            'outcome' => 'success',
+        ]);
+
+        if ($claimed) {
+            self::assertSame(1, $retired->count());
+            if ($alreadyRetired) {
+                self::assertEquals($originalRetirement, $retired->first());
+            } else {
+                $this->assertDatabaseHas('ssh_reverse_managed_retired_ports', [
+                    'listener_port' => $port, 'target_id' => 'managed-remove',
+                ]);
+            }
+            $next = $service->begin(
+                'managed-next', 'Next Target', 'next.fixture.example.test', 22, 'deploy', $this->publicKey(53),
+            );
+            self::assertNotSame($port, $next['enrollment']->listener_port);
+            self::assertGreaterThanOrEqual(42000, $next['enrollment']->listener_port);
+            self::assertLessThanOrEqual(45000, $next['enrollment']->listener_port);
+        } else {
+            self::assertSame(0, $retired->count());
+        }
+    }
+
+    public function test_local_forget_preserves_listener_after_unconfirmed_claim_publication(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $this->put('/admin/settings/reverse-ssh', $this->settings(true))->assertRedirect();
+        $this->fixtureLocalReady();
+        $started = app(SshManagedReverseEnrollmentService::class)->begin(
+            'managed-uncertain', 'Uncertain Target', 'fixture.example.test', 22, 'deploy', $this->publicKey(52),
+        );
+        $row = $started['enrollment'];
+        $writer = new class(app(TargetTransportBinding::class)) extends SshManagedReverseAuthorizedKeys
+        {
+            public bool $fail = true;
+
+            protected function publish(string $contents): void
+            {
+                parent::publish($contents);
+                if ($this->fail) {
+                    throw new RuntimeException('Injected failure after private key-reader publication');
+                }
+            }
+        };
+        app()->instance(SshManagedReverseAuthorizedKeys::class, $writer);
+        $service = app(SshManagedReverseEnrollmentService::class);
+        try {
+            $service->claim($row->id, $started['token'], $this->publicKey(61));
+            self::fail('Claim must remain unconfirmed.');
+        } catch (RuntimeException $exception) {
+            self::assertSame('Injected failure after private key-reader publication', $exception->getMessage());
+        }
+        self::assertSame('claimed', $row->fresh()->state);
+        self::assertNotNull($row->fresh()->claimed_at);
+        self::assertNull($row->fresh()->activated_at);
+        self::assertStringContainsString($this->publicKey(61), file_get_contents($this->keyFile));
+
+        $writer->fail = false;
+        $service->revoke($row->fresh());
+        self::assertSame('revoked', $row->fresh()->state);
+        self::assertFalse($row->fresh()->publication_pending);
+        self::assertSame('', file_get_contents($this->keyFile));
+        $this->delete('/admin/targets/managed-uncertain/forget', [
+            'confirm_target_id' => 'managed-uncertain',
+            'confirm_local_only' => 'yes',
+            'confirm_remote_revocation_unknown' => 'yes',
+            'current_password' => 'StrongPassword!234',
+        ])->assertAdminRedirect('/admin/targets');
+        $this->assertDatabaseMissing('ssh_reverse_managed_enrollments', ['id' => $row->id]);
+        $this->assertDatabaseHas('ssh_reverse_managed_retired_ports', [
+            'listener_port' => $row->listener_port, 'target_id' => 'managed-uncertain',
+        ]);
+    }
+
+    public function test_local_forget_rolls_back_listener_retirement_when_target_delete_fails(): void
+    {
+        if (DB::connection()->getDriverName() !== 'sqlite') {
+            $this->markTestSkipped('SQLite fixture injects a deterministic Target delete failure.');
+        }
+        $this->actingAs($this->user('owner'));
+        $this->put('/admin/settings/reverse-ssh', $this->settings(true))->assertRedirect();
+        $this->fixtureLocalReady();
+        $service = app(SshManagedReverseEnrollmentService::class);
+        $started = $service->begin(
+            'managed-rollback', 'Rollback Target', 'fixture.example.test', 22, 'deploy', $this->publicKey(52),
+        );
+        $row = $started['enrollment'];
+        $service->claim($row->id, $started['token'], $this->publicKey(61));
+        $service->revoke($row->fresh());
+
+        DB::statement("CREATE TRIGGER fail_managed_target_removal BEFORE DELETE ON targets BEGIN SELECT RAISE(ABORT, 'forced_managed_removal_failure'); END");
+        try {
+            $this->delete('/admin/targets/managed-rollback/forget', [
+                'confirm_target_id' => 'managed-rollback',
+                'confirm_local_only' => 'yes',
+                'confirm_remote_revocation_unknown' => 'yes',
+                'current_password' => 'StrongPassword!234',
+            ])->assertStatus(500);
+        } finally {
+            DB::statement('DROP TRIGGER IF EXISTS fail_managed_target_removal');
+        }
+        $this->assertDatabaseHas('targets', ['id' => $row->target_record_id]);
+        $this->assertDatabaseHas('ssh_reverse_managed_enrollments', ['id' => $row->id, 'state' => 'revoked']);
+        $this->assertDatabaseHas('target_credentials', ['target_record_id' => $row->target_record_id]);
+        $this->assertDatabaseMissing('ssh_reverse_managed_retired_ports', ['listener_port' => $row->listener_port]);
+        $this->assertDatabaseMissing('activity_events', ['target_id' => 'managed-rollback', 'operation' => 'target-forget-local']);
+        self::assertSame('', file_get_contents($this->keyFile));
     }
 
     public function test_owner_reissues_expired_pending_command_on_same_target_with_new_port_and_key(): void
