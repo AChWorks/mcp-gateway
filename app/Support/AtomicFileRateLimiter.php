@@ -73,6 +73,8 @@ final class AtomicFileRateLimiter extends RateLimiter
         // Preserve the existing short acquisition budget and lease. Do not
         // wait holding one lane while trying to acquire a second lane.
         $deadline = hrtime(true) + 3_000_000_000;
+        $fileStore = $store instanceof FileStore;
+        $retryDelay = $fileStore ? 5_000 : 250_000;
         while (true) {
             $locks = [];
             try {
@@ -118,7 +120,12 @@ final class AtomicFileRateLimiter extends RateLimiter
             if ($remaining <= 0) {
                 throw new LockTimeoutException;
             }
-            usleep(min(250_000, max(1, intdiv($remaining, 1000))));
+            // File-backed counter updates are short. Stagger competing
+            // workers, backing off to the original polling interval without
+            // extending the acquisition budget or spinning on the store.
+            $sleep = $fileStore ? random_int(intdiv($retryDelay, 2), $retryDelay) : $retryDelay;
+            usleep(min($sleep, max(1, intdiv($remaining, 1000))));
+            $retryDelay = min(250_000, $retryDelay * 2);
         }
     }
 

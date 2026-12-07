@@ -246,6 +246,53 @@ final class AtomicFileRateLimiterTest extends TestCase
         }
     }
 
+    public function test_compound_lock_timeout_preserves_both_counters_and_releases_acquired_lane(): void
+    {
+        $directory = sys_get_temp_dir().'/ssh-paired-lock-timeout-'.Str::random(16);
+        File::ensureDirectoryExists($directory);
+        $previousFile = config('cache.stores.file');
+
+        try {
+            config()->set('cache.stores.file.path', $directory);
+            config()->set('cache.stores.file.lock_path', $directory);
+            Cache::purge('file');
+
+            $store = Cache::store('file');
+            $limiter = new AtomicFileRateLimiter($store);
+            $command = 'ssh-command:pair-timeout:rate';
+            $file = 'ssh-file:pair-timeout:rate';
+            self::assertNull($limiter->reserveMany([$command => 3, $file => 3], 60));
+            $heldLock = $store->getStore()->lock('gateway:rate-increment:'.hash('sha256', $file), 10);
+            self::assertTrue($heldLock->get());
+
+            try {
+                try {
+                    $limiter->reserveMany([$file => 3, $command => 3], 60);
+                    self::fail('Compound admission bypassed an unavailable lane.');
+                } catch (LockTimeoutException) {
+                    self::assertSame(1, $limiter->attempts($command));
+                    self::assertSame(1, $limiter->attempts($file));
+                }
+
+                // The available lane must not retain the failed pair's lock,
+                // and an independent reservation can still make progress.
+                self::assertNull($limiter->reserve($command, 3, 60));
+                self::assertSame(2, $limiter->attempts($command));
+                self::assertSame(1, $limiter->attempts($file));
+            } finally {
+                $heldLock->release();
+            }
+
+            self::assertNull($limiter->reserveMany([$command => 3, $file => 3], 60));
+            self::assertSame(3, $limiter->attempts($command));
+            self::assertSame(2, $limiter->attempts($file));
+        } finally {
+            config()->set('cache.stores.file', $previousFile);
+            Cache::purge('file');
+            File::deleteDirectory($directory);
+        }
+    }
+
     public function test_non_file_cache_driver_keeps_native_rate_limiter_behavior(): void
     {
         self::assertInstanceOf(AtomicFileRateLimiter::class, app(RateLimiter::class));
