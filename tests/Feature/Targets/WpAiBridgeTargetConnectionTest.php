@@ -2759,6 +2759,92 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             app(WpAiBridgeTargetConnectionService::class)->accessToken($target));
     }
 
+    public static function maintenanceRecoveryOutcomes(): array
+    {
+        return [
+            'compatible successor' => [true],
+            'second response remains uncertain' => [false],
+        ];
+    }
+
+    #[DataProvider('maintenanceRecoveryOutcomes')]
+    public function test_idle_maintenance_settles_ambiguous_refresh_before_another_slow_target(bool $recoverySucceeds): void
+    {
+        $settings = app(OperationalSettings::class);
+        $settings->save($this->user('owner', 'all'), [
+            'wp_connect_timeout_seconds' => 10,
+            'wp_request_timeout_seconds' => 30,
+        ], 0);
+        $alpha = $this->target('alpha');
+        $beta = $this->target('beta');
+        $this->pair($alpha);
+        $this->pair($beta);
+        foreach ([[$alpha, 2], [$beta, 1]] as [$target, $minutes]) {
+            DB::table('downstream_oauth_credential_metadata')
+                ->where('credential_id', $this->credential($target)->getKey())
+                ->update(['refresh_due_at' => now()->subMinutes($minutes)]);
+        }
+        $order = [];
+        $this->failRefreshOnce = true;
+        Http::swap(new Factory);
+        Http::preventStrayRequests();
+        Http::fake(function (Request $request) use ($alpha, &$order, $recoverySucceeds): PromiseInterface {
+            if (($request->data()['grant_type'] ?? null) === 'refresh_token') {
+                $host = (string) parse_url($request->url(), PHP_URL_HOST);
+                $order[] = $host;
+                $intent = DB::table('downstream_oauth_refresh_intents')->where('target_record_id', $alpha->getKey());
+                if (count($order) === 1) {
+                    self::assertSame('alpha.example.test', $host);
+                    self::assertSame(30, (int) $intent->value('request_timeout_seconds'));
+                    // Synthetic elapsed time: the first response is lost
+                    // near its supported 30-second transport deadline.
+                    $intent->update(['created_at' => now()->subSeconds(30)]);
+                } elseif ($host === 'alpha.example.test') {
+                    // The exact recovery can also remain uncertain. This
+                    // must not prevent the next independently due Target.
+                    $this->failRefreshOnce = ! $recoverySucceeds;
+                } elseif ($host === 'beta.example.test') {
+                    // A second unrelated 30-second request may use the rest
+                    // of alpha's 45-second local recovery admission window.
+                    $intent->update(['created_at' => now()->subSeconds(60)]);
+                }
+            }
+
+            return $this->bridgeResponse($request);
+        });
+        Sleep::fake();
+        Sleep::whenFakingSleep(static function () use ($alpha): void {
+            DB::table('downstream_oauth_refresh_intents')->where('target_record_id', $alpha->getKey())
+                ->update(['created_at' => now()->subSeconds(36)]);
+        });
+        try {
+            $result = Artisan::call('gateway:wordpress-credentials-maintain');
+            self::assertSame(['alpha.example.test', 'alpha.example.test', 'beta.example.test'], $order);
+            self::assertSame($recoverySucceeds ? 0 : 1, $result);
+            self::assertStringContainsString($recoverySucceeds
+                ? 'scanned=2 renewed=2 recovered=1 failed=0'
+                : 'scanned=2 renewed=1 recovered=0 failed=1', Artisan::output());
+            Sleep::assertSleptTimes(1);
+        } finally {
+            Sleep::fake(false);
+        }
+        self::assertSame(3, $this->refreshCalls);
+        self::assertSame($recoverySucceeds ? 0 : 1, DB::table('downstream_oauth_refresh_intents')->count());
+        if (! $recoverySucceeds) {
+            self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')
+                ->where('target_record_id', $alpha->getKey())->value('attempts'));
+        }
+        self::assertSame($recoverySucceeds ? TargetConnectionState::Connected : TargetConnectionState::Error,
+            $alpha->fresh()->connection_state);
+        self::assertSame(TargetConnectionState::Connected, $beta->fresh()->connection_state);
+        self::assertSame($recoverySucceeds ? 2 : 1, (int) DB::table('downstream_oauth_credential_metadata')
+            ->where('credential_id', $this->credential($alpha)->getKey())->value('generation'));
+        self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')
+            ->where('credential_id', $this->credential($beta)->getKey())->value('generation'));
+        self::assertSame(0, Artisan::call('gateway:wordpress-credentials-maintain'));
+        self::assertSame(3, $this->refreshCalls, 'No third old-token attempt or duplicate healthy renewal.');
+    }
+
     public function test_idle_maintenance_cannot_recover_a_replacement_intent(): void
     {
         $target = $this->target('alpha');
