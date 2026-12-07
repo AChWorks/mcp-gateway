@@ -18,7 +18,10 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
+use App\Infrastructure\Connectors\SshDirect\SshCommandAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
+use App\Infrastructure\Connectors\SshDirect\SshFileAdmission;
+use App\Infrastructure\Connectors\SshDirect\SshRateLane;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
@@ -27,6 +30,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\SftpAdmissionProbe;
@@ -986,6 +990,264 @@ SH;
         self::assertSame(0, $proof['exit_code'], json_encode($proof));
         DB::table('ssh_command_jobs')->where('id', $id)->update(['expires_at' => now()->subMinute()]);
         self::assertSame(1, app(SshJobCoordinator::class)->prune());
+    }
+
+    /** @return array<string,array{int,int,int,int,bool,bool}> */
+    public static function logicalJobStartCases(): array
+    {
+        return [
+            'configured one inline' => [1, 1, 0, 0, false, true],
+            'configured one streamed' => [1, 1, 0, 0, true, true],
+            'default last unit in both' => [30, 30, 29, 29, false, true],
+            'command already full' => [30, 30, 30, 0, false, false],
+            'file already full' => [30, 30, 0, 30, false, false],
+        ];
+    }
+
+    #[DataProvider('logicalJobStartCases')]
+    public function test_logical_job_start_admits_both_lanes_before_any_native_stage(
+        int $commandLimit, int $fileLimit, int $previousCommands, int $previousFiles, bool $streamed, bool $admitted,
+    ): void {
+        [$owner, $target, $proofTarget] = $this->logicalRateFixture($commandLimit, $fileLimit);
+        $targetId = (string) $target->getKey();
+        $commandKey = SshRateLane::Command->key($targetId);
+        $fileKey = SshRateLane::File->key($targetId);
+        $this->freezeTime();
+        for ($i = 0; $i < $previousCommands; $i++) {
+            app(SshCommandAdmission::class)->run($targetId, static fn (): bool => true);
+        }
+        for ($i = 0; $i < $previousFiles; $i++) {
+            app(SshFileAdmission::class)->run($targetId, static fn (): bool => true);
+        }
+        $dials = 0;
+        $this->app->instance(SshDialAddressPolicy::class, new class(function () use (&$dials): void {
+            $dials++;
+        }) implements SshDialAddressPolicy
+        {
+
+            public function __construct(private readonly \Closure $observe) {}
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                ($this->observe)();
+
+                return ['127.0.0.1'];
+            }
+        });
+        $jobs = app(SshJobCoordinator::class);
+        $client = hash('sha256', 'logical-job-start');
+        $request = (string) Str::uuid();
+        $script = ($streamed ? '# '.str_repeat('x', 20000)."\n" : '').'printf logical-job-ok';
+        $started = $jobs->start($owner, $target->target_id, $client, $request, $script, 60);
+        $id = $started['job_id'];
+        $this->logicalRateFixtureId($id);
+        self::assertSame($admitted ? 'running' : 'failed', $started['status'], json_encode($started));
+        self::assertSame($admitted, $started['launch_admitted']);
+        self::assertSame($admitted ? 5 : 0, $dials);
+        self::assertSame($previousCommands + (int) $admitted, RateLimiter::attempts($commandKey));
+        self::assertSame($previousFiles + (int) $admitted, RateLimiter::attempts($fileKey));
+        $again = $jobs->start($owner, $target->target_id, $client, $request, $script, 60);
+        self::assertSame($id, $again['job_id']);
+        self::assertSame($dials, $admitted ? 5 : 0, 'Exact request recovery must not dial.');
+        self::assertSame($previousCommands + (int) $admitted, RateLimiter::attempts($commandKey));
+        self::assertSame($previousFiles + (int) $admitted, RateLimiter::attempts($fileKey));
+
+        $directory = '/var/tmp/.mcp-gateway-job-'.$id;
+        if ($admitted) {
+            $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget,
+                $this->waitForLogicalJobExit($directory).' && test "$(cat -- '.escapeshellarg($directory.'/stdout').')" = logical-job-ok');
+            self::assertSame(0, $proof['exit_code'], json_encode($proof));
+            $this->travel(61)->seconds();
+            $status = $jobs->status($owner, $target->target_id, $client, $id);
+            self::assertSame('completed', $status['status'], json_encode($status));
+            self::assertSame(0, $status['exit_code']);
+        } else {
+            self::assertSame('rate_limited', $started['launch_error_code']);
+            self::assertSame('pre_dispatch_failed', $started['terminal_reason']);
+            $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget, 'test ! -e '.escapeshellarg($directory));
+            self::assertSame(0, $proof['exit_code'], json_encode($proof));
+        }
+        $this->travel(61)->seconds();
+        DB::table('ssh_command_jobs')->where('id', $id)->update(['expires_at' => now()->subMinute()]);
+        self::assertSame(1, $jobs->prune());
+        self::assertSame($admitted ? 1 : 0, RateLimiter::attempts($commandKey));
+        self::assertSame(0, RateLimiter::attempts($fileKey));
+        $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget, 'test ! -e '.escapeshellarg($directory));
+        self::assertSame(0, $proof['exit_code'], json_encode($proof));
+    }
+
+    /** @return array<string,array{int,bool}> */
+    public static function logicalJobCancelCases(): array
+    {
+        return [
+            'one command unit' => [1, false],
+            'two command units' => [2, false],
+            'command-only current grant' => [1, true],
+        ];
+    }
+
+    #[DataProvider('logicalJobCancelCases')]
+    public function test_logical_job_cancel_reconciles_stops_and_verifies_with_one_command_admission(int $commandLimit, bool $denyRead): void
+    {
+        [$owner, $target, $proofTarget] = $this->logicalRateFixture($commandLimit, 1);
+        $actor = User::query()->create([
+            'name' => 'Job rate operator',
+            'email' => 'logical-job-operator@example.test',
+            'password' => 'CorrectHorse!234', 'role' => 'operator',
+            'target_scope_mode' => 'all', 'access_enabled' => true,
+        ]);
+        $jobs = app(SshJobCoordinator::class);
+        $client = hash('sha256', 'logical-job-cancel');
+        $this->freezeTime();
+        $start = $jobs->start($actor, $target->target_id, $client, (string) Str::uuid(), 'sleep 120; printf unexpected', 180);
+        $id = $start['job_id'];
+        $this->logicalRateFixtureId($id);
+        self::assertSame('running', $start['status'], json_encode($start));
+        if ($denyRead) {
+            DB::table('user_target_permission_denials')->insert([
+                'user_id' => $actor->getKey(), 'target_record_id' => $target->getKey(),
+                'permission' => GatewayPermission::SshFileRead->value,
+                'created_at' => now(), 'updated_at' => now(),
+            ]);
+        }
+        $this->travel(61)->seconds();
+        $stop = $jobs->cancel($actor, $target->target_id, $client, $id);
+        self::assertSame('canceled', $stop['status'], json_encode($stop));
+        self::assertTrue($stop['complete']);
+        self::assertArrayNotHasKey('remote_error_code', $stop);
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key((string) $target->getKey())));
+        self::assertSame($denyRead ? 0 : 1, RateLimiter::attempts(SshRateLane::File->key((string) $target->getKey())));
+        $this->travel(61)->seconds();
+        DB::table('ssh_command_jobs')->where('id', $id)->update(['expires_at' => now()->subMinute()]);
+        self::assertSame(1, $jobs->prune());
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key((string) $target->getKey())));
+        $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget,
+            'test ! -e '.escapeshellarg('/var/tmp/.mcp-gateway-job-'.$id));
+        self::assertSame(0, $proof['exit_code'], json_encode($proof));
+    }
+
+    public function test_logical_job_output_keeps_payload_and_overflow_proof_in_one_file_admission(): void
+    {
+        [$owner, $target, $proofTarget] = $this->logicalRateFixture(1, 1);
+        config(['ssh.job_output_capture_bytes' => 8]);
+        $jobs = app(SshJobCoordinator::class);
+        $client = hash('sha256', 'logical-job-output');
+        $this->freezeTime();
+        $started = $jobs->start($owner, $target->target_id, $client, (string) Str::uuid(), 'printf 0123456789abcdef', 60);
+        $id = $started['job_id'];
+        $this->logicalRateFixtureId($id);
+        self::assertSame('running', $started['status'], json_encode($started));
+        $directory = '/var/tmp/.mcp-gateway-job-'.$id;
+        $proof = app(SshCommandRuntime::class)->run($owner, $proofTarget,
+            $this->waitForLogicalJobExit($directory).' && test -f '.escapeshellarg($directory.'/stdout.truncated'));
+        self::assertSame(0, $proof['exit_code'], json_encode($proof));
+        $this->travel(61)->seconds();
+        $status = $jobs->status($owner, $target->target_id, $client, $id);
+        self::assertSame('completed', $status['status'], json_encode($status));
+
+        for ($i = 0; $i < 2; $i++) {
+            $this->travel(61)->seconds();
+            $output = $jobs->output($owner, $target->target_id, $client, $id, 'stdout', 0, 8);
+            self::assertTrue($output['available']);
+            self::assertTrue($output['end_of_file']);
+            self::assertTrue($output['truncated']);
+            self::assertSame('01234567', base64_decode($output['data'], true));
+            self::assertSame(1, RateLimiter::attempts(SshRateLane::File->key((string) $target->getKey())));
+            $again = app(SshJobMcpToolHandlers::class)->output($owner, $target->target_id, $client, $id, 'stdout', 0, 8);
+            self::assertFalse($again['ok']);
+            self::assertSame('rate_limited', $again['error']['code']);
+        }
+
+        $this->travel(61)->seconds();
+        DB::table('ssh_command_jobs')->where('id', $id)->update(['expires_at' => now()->subMinute()]);
+        self::assertSame(1, $jobs->prune());
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key((string) $target->getKey())));
+    }
+
+    public function test_logical_script_reserves_known_required_lanes_before_preparation(): void
+    {
+        [$owner, $target] = $this->logicalRateFixture(1, 1);
+        $targetId = (string) $target->getKey();
+        $this->freezeTime();
+        app(SshFileAdmission::class)->run($targetId, static fn (): bool => true);
+        $dials = 0;
+        $this->app->instance(SshDialAddressPolicy::class, new class(function () use (&$dials): void {
+            $dials++;
+        }) implements SshDialAddressPolicy
+        {
+
+            public function __construct(private readonly \Closure $observe) {}
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                ($this->observe)();
+
+                return ['127.0.0.1'];
+            }
+        });
+        $tools = app(SshCommandMcpToolHandlers::class);
+        $denied = $tools->runScript($owner, $target->target_id, 'printf never-admitted', '/bin/sh');
+        self::assertFalse($denied['ok']);
+        self::assertSame('rate_limited', $denied['error']['code']);
+        self::assertSame(0, $dials);
+        self::assertSame(0, RateLimiter::attempts(SshRateLane::Command->key($targetId)));
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::File->key($targetId)));
+        $this->travel(61)->seconds();
+        $result = $tools->runScript($owner, $target->target_id, 'printf logical-script-ok', '/bin/sh');
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('logical-script-ok', $result['result']['stdout']);
+        self::assertTrue($result['result']['script_staging_verified']);
+        self::assertTrue($result['result']['script_launch_attempted']);
+        self::assertTrue($result['result']['temporary_cleanup_confirmed']);
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key($targetId)));
+        self::assertSame(1, RateLimiter::attempts(SshRateLane::File->key($targetId)));
+        self::assertSame(0, DB::table('ssh_command_jobs')->count());
+    }
+
+    /** @return array{User,Target,Target} */
+    private function logicalRateFixture(int $commandLimit, int $fileLimit): array
+    {
+        $owner = User::query()->create([
+            'name' => 'Logical Job rate fixture', 'email' => 'logical-job-rate@example.test',
+            'password' => 'CorrectHorse!234', 'role' => 'owner',
+            'target_scope_mode' => 'all', 'access_enabled' => true,
+        ]);
+        app(OperationalSettings::class)->save($owner, [
+            'ssh_command_operations_per_minute' => $commandLimit,
+            'ssh_file_operations_per_minute' => $fileLimit,
+            'ssh_job_max_script_kib' => 64,
+        ], 0);
+        $register = static function (string $id): Target {
+            $target = app(SshTargetRegistration::class)->register(
+                $id, 'Disposable logical rate fixture', 'fixture.example.test',
+                (int) getenv('SSH_JOB_FIXTURE_PORT'), (string) getenv('SSH_JOB_FIXTURE_USER'),
+                trim((string) file_get_contents((string) getenv('SSH_JOB_FIXTURE_HOST_KEY'))),
+                'private_key', (string) file_get_contents((string) getenv('SSH_JOB_FIXTURE_PRIVATE_KEY')),
+                getenv('SSH_JOB_FIXTURE_PASSPHRASE') ?: null,
+            );
+            $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+
+            return $target;
+        };
+
+        return [$owner, $register('logical-job-rate'), $register('logical-job-proof')];
+    }
+
+    private function waitForLogicalJobExit(string $directory): string
+    {
+        $exit = escapeshellarg($directory.'/exit-code');
+
+        return 'for n in $(seq 1 50); do test -f '.$exit.' && break; sleep 0.1; done; test "$(cat -- '.$exit.')" = 0';
+    }
+
+    private function logicalRateFixtureId(string $id): void
+    {
+        // Optional private fixture-owned ledger for exact cleanup if an
+        // isolated local native test fails before its ordinary prune.
+        $ledger = getenv('SSH_JOB_FIXTURE_ID_LEDGER');
+        if (is_string($ledger) && $ledger !== '') {
+            file_put_contents($ledger, $id."\n", FILE_APPEND | LOCK_EX);
+        }
     }
 
     public function test_job_longer_than_http_budget_has_bounded_output_durable_exit_and_verified_cancel(): void

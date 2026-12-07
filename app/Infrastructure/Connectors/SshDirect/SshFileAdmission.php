@@ -15,7 +15,7 @@ final readonly class SshFileAdmission
 {
     public function __construct(private OperationalSettings $settings) {}
 
-    public function run(string $targetRecordId, Closure $operation, ?int $operationDeadlineNs = null): mixed
+    public function run(string $targetRecordId, Closure $operation, ?int $operationDeadlineNs = null, ?SshLogicalOperation $rate = null, ?string $actorId = null): mixed
     {
         $remaining = $operationDeadlineNs === null ? 0
             : max(0, (int) ceil(($operationDeadlineNs - hrtime(true)) / 1_000_000_000));
@@ -23,7 +23,11 @@ final readonly class SshFileAdmission
             throw new SshTargetConnectionException('invalid_input');
         }
         try {
-            SshOperationRate::admit($this->key($targetRecordId).':rate', $this->settings->sshFileOperationsPerMinute());
+            if ($rate === null) {
+                SshOperationRate::admit($targetRecordId, [SshRateLane::File], $this->settings);
+            } else {
+                $rate->reserve($actorId ?? '', $targetRecordId, [SshRateLane::File], $this->settings);
+            }
         } catch (SshTargetConnectionException $exception) {
             throw $exception;
         } catch (Throwable) {

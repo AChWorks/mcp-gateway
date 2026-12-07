@@ -14,6 +14,8 @@ use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\SshDirect\SftpDirectoryPaginator;
 use App\Infrastructure\Connectors\SshDirect\SshFileAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
+use App\Infrastructure\Connectors\SshDirect\SshLogicalOperation;
+use App\Infrastructure\Connectors\SshDirect\SshRateLane;
 use App\Infrastructure\Connectors\SshDirect\SshReverseRoutePolicy;
 use App\Infrastructure\Connectors\SshDirect\SshSubsystemOnlySftp;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
@@ -175,7 +177,7 @@ final readonly class SshFileRuntime
         ?int $expectedSize = null, ?int $expectedMtime = null,
         ?string $expectedTargetBinding = null,
         ?string $expectedCredentialDispatch = null, ?Closure $verifySource = null,
-        array $additionalPermissions = [],
+        array $additionalPermissions = [], ?SshLogicalOperation $rate = null,
     ): array {
         $this->validatePath($path);
         $maxReadBytes = $this->settings->sshFileLimits()['read_bytes'];
@@ -242,7 +244,7 @@ final readonly class SshFileRuntime
                     'source_check' => 'size_mtime_best_effort',
                 ];
             }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch,
-            additionalPermissions: $additionalPermissions);
+            additionalPermissions: $additionalPermissions, rate: $rate);
     }
 
     /**
@@ -267,7 +269,17 @@ final readonly class SshFileRuntime
      */
     public function patch(User $user, Target $target, string $path, Closure $prepare): array
     {
-        $snapshot = $this->readForPatch($user, $target, $path);
+        return SshLogicalOperation::run($user, $target, [SshRateLane::File],
+            fn (SshLogicalOperation $rate): array => $this->patchWithin($user, $target, $path, $prepare, $rate));
+    }
+
+    /**
+     * @param  Closure(array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed}):array{plan:array<string,mixed>,replacement:?string}  $prepare
+     * @return array<string,mixed>
+     */
+    private function patchWithin(User $user, Target $target, string $path, Closure $prepare, SshLogicalOperation $rate): array
+    {
+        $snapshot = $this->patchSnapshot($user, $target, $path, $rate);
         $prepared = $prepare($snapshot);
         $plan = $prepared['plan'];
         $after = $prepared['replacement'];
@@ -292,7 +304,7 @@ final readonly class SshFileRuntime
                 'uid' => $snapshot['uid'],
                 'gid' => $snapshot['gid'],
             ],
-            patchContinuation: true,
+            rate: $rate,
         );
         if ($write['status'] !== 'completed') {
             // Even if staging cleanup succeeded, uncertain publication must
@@ -310,7 +322,7 @@ final readonly class SshFileRuntime
         // Independent new SFTP session with fresh authority and its original
         // per-stage deadline. Do not reserve a second logical operation.
         try {
-            $readback = $this->patchSnapshot($user, $target, $path, patchContinuation: true);
+            $readback = $this->patchSnapshot($user, $target, $path, rate: $rate);
             $verified = hash_equals($afterSha, hash('sha256', $readback['content']))
                 && $readback['mode'] === $snapshot['mode']
                 && $readback['uid'] === $snapshot['uid']
@@ -344,7 +356,7 @@ final readonly class SshFileRuntime
     }
 
     /** @return array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed} */
-    private function patchSnapshot(User $user, Target $target, string $path, bool $patchContinuation = false): array
+    private function patchSnapshot(User $user, Target $target, string $path, ?SshLogicalOperation $rate = null): array
     {
         $this->validatePath($path);
         $maxBytes = $this->settings->sshFileLimits()['write_bytes'];
@@ -354,7 +366,7 @@ final readonly class SshFileRuntime
                 $sftp->disableStatCache();
 
                 return $this->readPatchSnapshot($sftp, $path, $maxBytes);
-            }, patchContinuation: $patchContinuation);
+            }, rate: $rate);
     }
 
     /** @return array{content:string,size:int,mtime:int,mode:string,uid:mixed,gid:mixed} */
@@ -415,12 +427,12 @@ final readonly class SshFileRuntime
         bool $overwrite = false, ?int $expectedSize = null, ?int $expectedMtime = null,
         ?string $expectedTargetBinding = null, bool $preserveOriginalOwner = false,
         ?string $expectedCredentialDispatch = null, ?Closure $admitRemoteEffect = null,
-        ?array $expectedPatchSource = null,
+        ?array $expectedPatchSource = null, ?SshLogicalOperation $rate = null,
     ): array {
         return $this->writeInternal(
             $user, $target, $path, $contentBase64, $overwrite, $expectedSize, $expectedMtime,
             $expectedTargetBinding, $preserveOriginalOwner, $expectedCredentialDispatch,
-            $admitRemoteEffect, $expectedPatchSource,
+            $admitRemoteEffect, $expectedPatchSource, $rate,
         );
     }
 
@@ -433,7 +445,7 @@ final readonly class SshFileRuntime
         bool $overwrite = false, ?int $expectedSize = null, ?int $expectedMtime = null,
         ?string $expectedTargetBinding = null, bool $preserveOriginalOwner = false,
         ?string $expectedCredentialDispatch = null, ?Closure $admitRemoteEffect = null,
-        ?array $expectedPatchSource = null, bool $patchContinuation = false,
+        ?array $expectedPatchSource = null, ?SshLogicalOperation $rate = null,
     ): array {
         $this->validatePath($path);
         if ($path === '/' || str_ends_with($path, '/')
@@ -747,7 +759,7 @@ final readonly class SshFileRuntime
                 ];
             }, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch,
             admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $expectedPatchSource === null ? [] : [GatewayPermission::SshFileRead],
-            patchContinuation: $patchContinuation);
+            rate: $rate);
     }
 
     /** @param Closure(SFTP,string,SshTargetConfig,Closure():void,string,int):array<string,mixed> $operation
@@ -759,7 +771,7 @@ final readonly class SshFileRuntime
         Closure $operation, ?int $deadlineNs = null, ?string $expectedTargetBinding = null,
         ?string $expectedCredentialDispatch = null, ?string $expectedExecution = null,
         ?Closure $admitRemoteEffect = null, array $additionalPermissions = [],
-        bool $patchContinuation = false,
+        ?SshLogicalOperation $rate = null,
     ): array {
         // This is an end-to-end budget, including admission and credential
         // lookups, not a fresh timeout for each SFTP packet or path operation.
@@ -858,10 +870,9 @@ final readonly class SshFileRuntime
             );
         };
 
-        // Only the private publication/readback stages of patch() may use
-        // its already reserved rate unit. All other callers reserve normally.
-        // Every dispatch still passes the same fresh native authority checks.
-        return $patchContinuation ? $dispatch() : $this->admission->run((string) $target->getKey(), $dispatch, $deadlineNs);
+        // Compound operations explicitly reuse their invocation-local
+        // rate reservation. All native validation and guards still run.
+        return $this->admission->run((string) $target->getKey(), $dispatch, $deadlineNs, $rate, (string) $user->getKey());
     }
 
     /**

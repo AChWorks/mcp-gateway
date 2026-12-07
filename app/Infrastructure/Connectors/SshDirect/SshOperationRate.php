@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\Connectors\SshDirect;
 
+use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshTargetConnectionException;
 use Illuminate\Cache\RateLimiter;
 use Throwable;
@@ -11,10 +12,15 @@ final class SshOperationRate
 {
     public const WINDOW_SECONDS = 60;
 
-    public static function admit(string $rateKey, int $limit): void
+    /** @param list<SshRateLane> $lanes */
+    public static function admit(string $targetRecordId, array $lanes, OperationalSettings $settings): void
     {
         try {
-            $retryAfter = app(RateLimiter::class)->reserve($rateKey, $limit, self::WINDOW_SECONDS);
+            $limits = [];
+            foreach ($lanes as $lane) {
+                $limits[$lane->key($targetRecordId)] = $lane->limit($settings);
+            }
+            $retryAfter = app(RateLimiter::class)->reserveMany($limits, self::WINDOW_SECONDS);
         } catch (Throwable) {
             // No remote dispatch has occurred; cache failure is not SSH
             // contention and must never fall back to unmetered admission.

@@ -4,9 +4,12 @@ namespace Tests\Feature\Targets;
 
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\SshTargetConnectionException;
+use App\Domain\Targets\Target;
 use App\Http\Controllers\Mcp\SshWholeFileController;
 use App\Infrastructure\Connectors\SshDirect\SshCommandAdmission;
 use App\Infrastructure\Connectors\SshDirect\SshFileAdmission;
+use App\Infrastructure\Connectors\SshDirect\SshLogicalOperation;
+use App\Infrastructure\Connectors\SshDirect\SshRateLane;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\RateLimiter;
@@ -127,6 +130,65 @@ final class SshWholeFileAdmissionTest extends TestCase
         } finally {
             $this->travelBack();
         }
+    }
+
+    public function test_compound_scope_is_explicit_actor_target_lane_and_invocation_bound(): void
+    {
+        $owner = User::query()->create([
+            'name' => 'Compound rate fixture', 'email' => 'compound-rate@example.test',
+            'password' => 'FixtureRate!234', 'role' => 'owner',
+            'target_scope_mode' => 'all', 'access_enabled' => true,
+        ]);
+        $settings = app(OperationalSettings::class);
+        $settings->save($owner, [
+            'ssh_command_operations_per_minute' => 1,
+            'ssh_file_operations_per_minute' => 1,
+        ], 0);
+        $target = (new Target)->forceFill(['id' => 'logical-target']);
+        $actorId = (string) $owner->getKey();
+        $targetId = (string) $target->getKey();
+        $command = app(SshCommandAdmission::class);
+        $file = app(SshFileAdmission::class);
+        $denied = static function (callable $operation, string $reason): void {
+            try {
+                $operation();
+                self::fail('Unexpected rate scope admission.');
+            } catch (SshTargetConnectionException $exception) {
+                self::assertSame($reason, $exception->reason);
+            }
+        };
+        $dispatch = static fn (): bool => true;
+        $this->freezeTime();
+        $closed = SshLogicalOperation::run($owner, $target, [SshRateLane::Command, SshRateLane::File],
+            function (SshLogicalOperation $rate) use ($settings, $actorId, $targetId, $command, $file, $dispatch, $denied): SshLogicalOperation {
+                $rate->reserve($actorId, $targetId, [SshRateLane::Command, SshRateLane::File], $settings);
+                for ($i = 0; $i < 3; $i++) {
+                    self::assertTrue($command->run($targetId, $dispatch, rate: $rate, actorId: $actorId));
+                    self::assertTrue($file->run($targetId, $dispatch, rate: $rate, actorId: $actorId));
+                }
+                $denied(fn () => $command->run($targetId, $dispatch), 'rate_limited');
+                $denied(fn () => $file->run($targetId, $dispatch), 'rate_limited');
+                $denied(fn () => $command->run($targetId, $dispatch, rate: $rate, actorId: 'other'), 'admission_unavailable');
+                $denied(fn () => $file->run($targetId.'-other', $dispatch, rate: $rate, actorId: $actorId), 'admission_unavailable');
+                self::assertTrue($file->run($targetId.'-other', $dispatch));
+                self::assertSame(1, RateLimiter::attempts(SshRateLane::Command->key($targetId)));
+                self::assertSame(1, RateLimiter::attempts(SshRateLane::File->key($targetId)));
+                $this->travel(60)->seconds();
+                // Internal completion may cross a rate window, but does not
+                // become a new invocation or acquire an ambient exemption.
+                self::assertTrue($command->run($targetId, $dispatch, rate: $rate, actorId: $actorId));
+                self::assertSame(0, RateLimiter::attempts(SshRateLane::Command->key($targetId)));
+                self::assertTrue($command->run($targetId, $dispatch));
+
+                return $rate;
+            });
+        $denied(fn () => $file->run($targetId, $dispatch, rate: $closed, actorId: $actorId), 'admission_unavailable');
+        SshLogicalOperation::run($owner, $target, [SshRateLane::File],
+            function (SshLogicalOperation $rate) use ($command, $file, $targetId, $actorId, $dispatch, $denied): void {
+                $denied(fn () => $command->run($targetId, $dispatch, rate: $rate, actorId: $actorId), 'admission_unavailable');
+                self::assertTrue($file->run($targetId, $dispatch, rate: $rate, actorId: $actorId));
+                $denied(fn () => $file->run($targetId, $dispatch), 'rate_limited');
+            });
     }
 
     public function test_source_sftp_admission_limit_is_not_bypassed_by_new_binary_routes(): void

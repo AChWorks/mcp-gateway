@@ -367,8 +367,8 @@ database-backed Owner control, **not** an invented `.env` key. In particular,
 | Setting | Default | Owner range | Meaning |
 | --- | ---: | ---: | --- |
 | `ssh_command_timeout_seconds` | 15 s | 15–600 s | Selected native SSH exec-phase or staged synchronous script whole-operation timeout; actual supported host/HTTP/MCP path must be qualified |
-| `ssh_command_operations_per_minute` | 30 | 1–4,294,967,295 | Existing shared 60-second per-Target command admission; independent of SFTP, login verification and active Job budgets |
-| `ssh_file_operations_per_minute` | 30 | 1–4,294,967,295 | Existing shared 60-second per-Target SFTP admission across inline, whole-file and other operations using the SFTP runtime; each requested Patch preview/apply counts once, including its internal sessions |
+| `ssh_command_operations_per_minute` | 30 | 1–4,294,967,295 | Shared 60-second per-Target logical Command admission; internal Script/Job control stages share one unit per invocation; independent of SFTP, login verification and active Job budgets |
+| `ssh_file_operations_per_minute` | 30 | 1–4,294,967,295 | Shared 60-second per-Target logical SFTP admission across inline, whole-file and other operations using the SFTP runtime; Patch, Script and Job compound stages share one unit per invocation |
 | `ssh_command_max_kib` | 8 KiB | 8–512 KiB | Raw UTF-8 native command or staged synchronous script input bytes |
 | `ssh_command_stdout_kib` | 16 KiB | 16–512 KiB | Captured command stdout before discarding further output |
 | `ssh_command_stderr_kib` | 8 KiB | 8–512 KiB | Captured command stderr before discarding further output |

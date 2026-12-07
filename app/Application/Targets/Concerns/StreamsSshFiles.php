@@ -5,6 +5,7 @@ namespace App\Application\Targets\Concerns;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
+use App\Infrastructure\Connectors\SshDirect\SshLogicalOperation;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Models\User;
 use Closure;
@@ -131,6 +132,7 @@ trait StreamsSshFiles
         ?string $expectedTargetBinding = null, ?int $overallDeadlineNs = null,
         ?string $expectedCredentialDispatch = null, ?string $expectedExecution = null,
         ?Closure $admitRemoteEffect = null, array $additionalPermissions = [], ?Closure $verifyStaging = null,
+        ?SshLogicalOperation $rate = null,
     ): array {
         $this->validatePath($path);
         $this->validatePath($privateStagingDir);
@@ -412,7 +414,7 @@ trait StreamsSshFiles
                     'overwrote' => $overwrite,
                     'published_mode' => sprintf('%04o', $publishedMode),
                 ];
-            }, $deadline, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, expectedExecution: $expectedExecution, admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $additionalPermissions);
+            }, $deadline, expectedTargetBinding: $expectedTargetBinding, expectedCredentialDispatch: $expectedCredentialDispatch, expectedExecution: $expectedExecution, admitRemoteEffect: $admitRemoteEffect, additionalPermissions: $additionalPermissions, rate: $rate);
     }
 
     private function validateTransferLimit(int $maxBytes): void

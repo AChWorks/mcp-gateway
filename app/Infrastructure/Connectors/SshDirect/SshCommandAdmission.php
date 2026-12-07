@@ -12,7 +12,7 @@ final readonly class SshCommandAdmission
 {
     public function __construct(private OperationalSettings $settings) {}
 
-    public function run(string $targetRecordId, Closure $operation, int $execTimeoutSeconds = 30): mixed
+    public function run(string $targetRecordId, Closure $operation, int $execTimeoutSeconds = 30, ?SshLogicalOperation $rate = null, ?string $actorId = null): mixed
     {
         if ($execTimeoutSeconds < 1 || $execTimeoutSeconds > 600) {
             throw new SshTargetConnectionException('invalid_input');
@@ -21,8 +21,11 @@ final readonly class SshCommandAdmission
         // The remote session owns its deadline and effect evidence. Neither
         // a long command nor a killed worker may reserve the entire Target.
         try {
-            SshOperationRate::admit('ssh-command:'.hash('sha256', $targetRecordId).':rate',
-                $this->settings->sshCommandOperationsPerMinute());
+            if ($rate === null) {
+                SshOperationRate::admit($targetRecordId, [SshRateLane::Command], $this->settings);
+            } else {
+                $rate->reserve($actorId ?? '', $targetRecordId, [SshRateLane::Command], $this->settings);
+            }
         } catch (SshTargetConnectionException $exception) {
             throw $exception;
         } catch (Throwable) {
