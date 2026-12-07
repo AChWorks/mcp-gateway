@@ -249,6 +249,7 @@ function fixtureInterruptions(): array
             ['alter table generic_rest_target_configs add constraint generic_rest_target_configs_target_record_id_foreign', 1],
         ],
         '0001_01_01_000019_record_ssh_job_capture_budget' => [['alter table ssh_command_jobs add capture_limit_bytes', 1]],
+        '0001_01_01_000020_record_ssh_job_stop_receipt' => [['alter table ssh_command_jobs add cancel_stop_acknowledged_at', 1]],
     ];
 }
 
@@ -850,6 +851,15 @@ foreach ($data['rows'] as $table => $before) {
             requireFixture(isset($job['capture_limit_bytes']) && (int) $job['capture_limit_bytes'] === 1048576,
                 'Legacy SSH Job capture budget was not preserved.');
             unset($job['capture_limit_bytes']);
+        }
+        unset($job);
+    }
+    if ($table === 'ssh_command_jobs' && $before !== [] && ! array_key_exists('cancel_stop_acknowledged_at', $before[0])
+        && Schema::hasColumn('ssh_command_jobs', 'cancel_stop_acknowledged_at')) {
+        foreach ($after as &$job) {
+            requireFixture(array_key_exists('cancel_stop_acknowledged_at', $job) && $job['cancel_stop_acknowledged_at'] === null,
+                'Legacy SSH Job must not acquire invented stop evidence.');
+            unset($job['cancel_stop_acknowledged_at']);
         }
         unset($job);
     }

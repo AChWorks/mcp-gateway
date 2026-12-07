@@ -517,12 +517,18 @@ final readonly class SshJobCoordinator
         $running = $this->safeCommand($user, $target,
             $this->managerEnvironment((string) $row->unit_mode).'systemctl '.($row->unit_mode === 'user' ? '--user ' : '')
             .'show '.escapeshellarg($this->unit($jobId))
-            .' --property=LoadState --property=ActiveState --property=Result --property=ExecMainCode --property=ExecMainStatus --no-pager',
+            .' --property=LoadState --property=ActiveState --property=Result --property=ExecMainCode --property=ExecMainStatus --property=MainPID --property=ControlPID --no-pager',
             8, $rate, remote: $remote);
         if (! $this->successful($running)) {
             return $this->remoteFailure($target, $row, 'ssh-job-status', $running);
         }
         $state = trim((string) ($running['stdout'] ?? ''));
+        // Only a receipt observed BEFORE this fresh native observation can
+        // turn a collected/stopped unit into cancellation evidence.
+        if ($row->status === 'cancel_requested' && $row->cancel_stop_acknowledged_at !== null
+            && ($this->stoppedUnitEvidence($state) || $this->collectedUnitEvidence($state))) {
+            return $this->settleVerifiedStop($user, $target, $row, $remote, $rate);
+        }
         if (preg_match('/(?:^|\n)LoadState=loaded(?:\n|$)/D', $state) === 1
             && preg_match('/(?:^|\n)ActiveState=(?:active|activating)(?:\n|$)/D', $state) === 1) {
             if ($row->status === 'launch_unknown') {
@@ -858,6 +864,27 @@ final readonly class SshJobCoordinator
         if (! $this->successful($response)) {
             return $this->remoteFailure($target, $row, 'ssh-job-cancel', $response);
         }
+        // A successful, exact loaded-unit stop is positive evidence, not
+        // completion. Persist it BEFORE the independent verification dial.
+        // A lost write acknowledgement does not authorize settlement.
+        try {
+            DB::table('ssh_command_jobs')->where('id', $jobId)
+                ->where('status', 'cancel_requested')->whereNull('cancel_stop_acknowledged_at')
+                ->where('target_record_id', $target->getKey())->where('user_id', $user->getKey())
+                ->where('client_identity_hash', $clientHash)
+                ->update(['cancel_stop_acknowledged_at' => now()]);
+            $row = DB::table('ssh_command_jobs')->where('id', $jobId)->firstOrFail();
+        } catch (Throwable $exception) {
+            return $this->remoteFailure($target, $row, 'ssh-job-cancel-receipt', $this->exceptionObservation($exception));
+        }
+        if ($this->terminal($row)) {
+            return $this->summary($row);
+        }
+        if ($row->status !== 'cancel_requested' || $row->cancel_stop_acknowledged_at === null) {
+            return $this->remoteFailure($target, $row, 'ssh-job-cancel-receipt', [
+                'status' => 'outcome_unknown', 'error_code' => 'job_state_unconfirmed',
+            ]);
+        }
         $verification = $this->safeCommand($user, $target,
             $systemctl.'show '.$unit.' --property=LoadState --property=ActiveState --property=MainPID --property=ControlPID --no-pager',
             8, $rate, remote: $remote);
@@ -868,8 +895,18 @@ final readonly class SshJobCoordinator
                 $this->successful($verification) ? ['status' => 'outcome_unknown', 'error_code' => 'job_state_unconfirmed'] : $verification);
         }
 
-        // The exact loaded unit was stopped and its zero-PID state verified.
-        // A durable natural exit marker, if available, outranks cancellation.
+        return $this->settleVerifiedStop($user, $target, $row, $remote, $rate);
+    }
+
+    /** Exact acknowledged stop plus independent current original-unit evidence.
+     *
+     * @return array<string,mixed>
+     */
+    private function settleVerifiedStop(User $user, Target $target, object $row, SshJobRemoteIdentity $remote, SshLogicalOperation $rate): array
+    {
+        $jobId = (string) $row->id;
+        // Re-read after zero-PID verification: an exit marker may have been
+        // published between the first status read and the unit observation.
         $exit = null;
         try {
             $exit = $this->exitCode($user, $target, $jobId, $remote, $rate);
@@ -879,11 +916,19 @@ final readonly class SshJobCoordinator
         }
         $final = $exit === null ? 'canceled' : ($exit === 0 ? 'completed' : 'failed');
         if ($this->transition($jobId, 'cancel_requested', $final,
-            ['exit_code' => $exit, 'terminal_reason' => $exit === null ? 'canceled' : 'script_exit'])) {
+            ['exit_code' => $exit, 'terminal_reason' => $exit === null ? 'canceled' : 'script_exit'],
+            requireStopReceipt: $exit === null)) {
             $this->record($target, 'ssh-job-cancel', 'success', null);
         }
 
-        return $this->summary(DB::table('ssh_command_jobs')->where('id', $jobId)->first(), remoteObserved: true);
+        $current = DB::table('ssh_command_jobs')->where('id', $jobId)->first();
+        if ($current !== null && $current->status === 'cancel_requested') {
+            return $this->remoteFailure($target, $current, 'ssh-job-cancel', [
+                'status' => 'outcome_unknown', 'error_code' => 'job_state_unconfirmed',
+            ]);
+        }
+
+        return $this->summary($current, remoteObserved: true);
     }
 
     /**
@@ -1586,7 +1631,7 @@ final readonly class SshJobCoordinator
      *
      * @param  array<string,mixed>  $extra
      */
-    private function transition(string $id, string $expected, string $next, array $extra = []): bool
+    private function transition(string $id, string $expected, string $next, array $extra = [], bool $requireStopReceipt = false): bool
     {
         if ($expected === 'preparing' && $next === 'launch_unknown') {
             return DB::transaction(function () use ($id, $next, $extra): bool {
@@ -1635,6 +1680,9 @@ final readonly class SshJobCoordinator
         }
 
         $query = DB::table('ssh_command_jobs')->where('id', $id)->where('status', $expected);
+        if ($requireStopReceipt) {
+            $query->whereNotNull('cancel_stop_acknowledged_at');
+        }
         if (in_array($next, ['completed', 'failed', 'canceled', 'unsupported', 'retired'], true)) {
             $extra['expires_at'] = now()->addHours($this->settings->sshJobLimits()['retention_hours']);
         }

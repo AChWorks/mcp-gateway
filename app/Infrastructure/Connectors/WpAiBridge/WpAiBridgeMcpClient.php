@@ -4,6 +4,7 @@ namespace App\Infrastructure\Connectors\WpAiBridge;
 
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\TargetOperationGate;
+use App\Application\Targets\WpAiBridgeTargetConnectionException;
 use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Domain\Access\AbilityExecutionClass;
 use App\Domain\Targets\Target;
@@ -105,7 +106,7 @@ final readonly class WpAiBridgeMcpClient
         // A compound file operation must not begin that work after expiry, or
         // admit another MCP request when readiness has consumed its deadline.
         $this->assertOperationRemaining($deadlineNs);
-        $routing = $this->routingContext($target, $timing, $authorize, $admitRemoteEffect);
+        $routing = $this->routingContext($target, $timing, $authorize, $admitRemoteEffect, $deadlineNs);
         $this->assertOperationRemaining($deadlineNs);
         $budget = null;
         if ($deadlineNs !== null) {
@@ -314,7 +315,7 @@ final readonly class WpAiBridgeMcpClient
     }
 
     /** @return RoutingSnapshot */
-    private function routingContext(Target $target, ?OperationTiming $timing, Closure $authorize, ?Closure $admitRemoteEffect = null): array
+    private function routingContext(Target $target, ?OperationTiming $timing, Closure $authorize, ?Closure $admitRemoteEffect = null, ?int $deadlineNs = null): array
     {
         if ($target->connector_type !== 'wp_ai_bridge') {
             throw new WpAiBridgeMcpException(
@@ -330,7 +331,12 @@ final readonly class WpAiBridgeMcpClient
         $credentialAt = $timing?->stamp() ?? 0;
         try {
             try {
-                return $this->targetConnections->routingContextWithRecovery($target, authorize: $authorize, admitRemoteEffect: $admitRemoteEffect);
+                return $this->targetConnections->routingContextWithRecovery($target, authorize: $authorize, admitRemoteEffect: $admitRemoteEffect, deadlineNs: $deadlineNs);
+            } catch (WpAiBridgeTargetConnectionException $exception) {
+                if ($exception->reason === 'refresh_pending') {
+                    $this->assertOperationRemaining($deadlineNs);
+                }
+                throw $exception;
             } catch (OutboundRequestException $exception) {
                 throw new WpAiBridgeMcpException($exception->reason, 'Selected Target Relay could not be reached.', $exception, $exception->details);
             }

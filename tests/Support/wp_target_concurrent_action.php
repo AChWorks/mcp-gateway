@@ -7,15 +7,18 @@ use App\Application\Targets\WpAiBridgeTargetConnectionService;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Http\OutboundRequestException;
+use Carbon\CarbonInterval;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 
-if ($argc !== 5 || ! in_array($argv[1], ['refresh', 'routing', 'disconnect'], true)) {
-    fwrite(STDERR, "usage: wp_target_concurrent_action.php <refresh|routing|disconnect> <directory> <worker-id> <hold-remote-flag>\n");
+if ($argc !== 5 || ! in_array($argv[1], ['refresh', 'lose-refresh', 'reject-refresh', 'routing', 'disconnect'], true)) {
+    fwrite(STDERR, "usage: wp_target_concurrent_action.php <refresh|lose-refresh|reject-refresh|routing|disconnect> <directory> <worker-id> <hold-remote-flag>\n");
     exit(2);
 }
 
@@ -36,7 +39,7 @@ $app->instance(DnsResolver::class, new class implements DnsResolver
     }
 });
 Http::preventStrayRequests();
-Http::fake(static function (Request $request) use ($directory, $workerId, $holdRemote) {
+Http::fake(static function (Request $request) use ($directory, $workerId, $holdRemote, $action) {
     if (DB::transactionLevel() !== 0) {
         throw new RuntimeException('WordPress HTTP sent under a DB transaction.');
     }
@@ -45,13 +48,20 @@ Http::fake(static function (Request $request) use ($directory, $workerId, $holdR
     if ($grantType === 'refresh_token') {
         file_put_contents($directory.'/remote-'.$workerId, 'refresh');
         if ($holdRemote === 'yes') {
-            $deadline = microtime(true) + 9;
-            while (! is_file($directory.'/release')) {
+            $deadline = microtime(true) + 18;
+            while (! is_file($directory.'/release') && ! is_file($directory.'/release-'.$workerId)) {
                 if (microtime(true) >= $deadline) {
                     throw new RuntimeException('Unreleased remote refresh fixture.');
                 }
                 usleep(10000);
             }
+        }
+
+        if ($action === 'lose-refresh') {
+            return Http::response(['error' => 'temporarily_unavailable'], 503);
+        }
+        if ($action === 'reject-refresh') {
+            return Http::response(['error' => 'invalid_grant'], 400);
         }
 
         return Http::response([
@@ -76,11 +86,33 @@ if (! touch($directory.'/ready-'.$workerId)) {
     throw new RuntimeException('Could not signal worker readiness.');
 }
 
+$started = hrtime(true);
+$queries = 0;
+$queryMs = 0.0;
+if ($action === 'routing' && getenv('MGW_RACE_REPORT') === '1') {
+    DB::listen(static function (QueryExecuted $query) use (&$queries, &$queryMs): void {
+        $queries++;
+        $queryMs += $query->time;
+    });
+}
 try {
+    if ($action === 'routing') {
+        // Observe the first actual sleep, not just process startup; the
+        // independent parent can then hold the admitted issuer past 8s.
+        Sleep::fake();
+        $signaled = false;
+        Sleep::whenFakingSleep(static function (CarbonInterval $duration) use ($directory, $workerId, &$signaled): void {
+            if (! $signaled) {
+                touch($directory.'/waiting-'.$workerId);
+                $signaled = true;
+            }
+            usleep((int) $duration->totalMicroseconds);
+        });
+    }
     $target = Target::query()->where('target_id', 'race')->firstOrFail();
     $service = $app->make(WpAiBridgeTargetConnectionService::class);
     $result = match ($action) {
-        'refresh' => $service->accessToken($target),
+        'refresh', 'lose-refresh', 'reject-refresh' => $service->accessToken($target),
         'routing' => $service->routingContextWithRecovery($target)['access_token'],
         default => (static function () use ($service, $target): string {
             $service->disconnect($target);
@@ -95,4 +127,12 @@ try {
 } catch (Throwable $exception) {
     fwrite(STDERR, $exception::class.': '.$exception->getMessage()."\n");
     exit(1);
+} finally {
+    if ($action === 'routing' && getenv('MGW_RACE_REPORT') === '1') {
+        file_put_contents($directory.'/metrics-'.$workerId, json_encode([
+            'elapsed_ms' => (hrtime(true) - $started) / 1_000_000,
+            'db_queries' => $queries, 'db_ms' => $queryMs,
+            'peak_bytes' => memory_get_peak_usage(true),
+        ], JSON_THROW_ON_ERROR));
+    }
 }

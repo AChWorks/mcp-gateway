@@ -1153,13 +1153,28 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(1, $target->fresh()->transport_revision);
     }
 
-    public function test_concurrent_reader_reuses_only_a_committed_refresh_successor(): void
+    /** @return array<string,array{int,int,?int}> */
+    public static function concurrentRefreshClaims(): array
+    {
+        return [
+            'first attempt' => [1, 0, 5],
+            'legacy timeout' => [1, 0, null],
+            'recovery still settling after admission window' => [2, 47, 20],
+        ];
+    }
+
+    #[DataProvider('concurrentRefreshClaims')]
+    public function test_concurrent_reader_reuses_only_a_committed_refresh_successor(int $attempts, int $age, ?int $timeout): void
     {
         $target = $this->target('alpha');
         $this->pair($target);
         $this->expire($target);
         $credential = $this->credential($target);
-        $this->seedPendingRefresh($target);
+        $this->seedPendingRefresh($target, $age, $attempts);
+        DB::table('downstream_oauth_refresh_intents')->update([
+            'request_timeout_seconds' => $timeout,
+            'updated_at' => $attempts === 2 ? now()->subSeconds(5) : now(),
+        ]);
         $sleeps = 0;
 
         Sleep::fake();
@@ -1210,6 +1225,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     {
         return [
             'different pending intent' => ['replacement'],
+            'changed route while pending' => ['route'],
+            'valid successor but caller revoked' => ['authority'],
             'expired successor' => ['expired'],
             'superseded successor grant' => ['grant'],
         ];
@@ -1241,6 +1258,12 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
                 return;
             }
 
+            if ($change === 'route') {
+                DB::table('targets')->where('id', $target->getKey())->increment('transport_revision');
+
+                return;
+            }
+
             DB::transaction(function () use ($target, $change): void {
                 $credential = $this->credential($target);
                 $vault = app(WpAiBridgeTargetVault::class);
@@ -1264,7 +1287,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             $service->routingContextWithRecovery($target, authorize: static fn (): bool => false);
             self::fail('A waiting reader accepted unrelated or expired refresh authority.');
         } catch (WpAiBridgeTargetConnectionException $exception) {
-            self::assertContains($exception->reason, ['refresh_pending', 'refresh_conflict']);
+            self::assertContains($exception->reason, ['refresh_pending', 'refresh_conflict', 'forbidden']);
         } finally {
             Sleep::fake(false);
         }
@@ -1273,6 +1296,13 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(0, $this->refreshCalls);
         if ($change === 'replacement') {
             $this->assertDatabaseHas('downstream_oauth_refresh_intents', ['id' => $replacementId, 'attempts' => 1]);
+            self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+
+            return;
+        }
+
+        if ($change === 'route') {
+            self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
             self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
 
             return;
@@ -1319,6 +1349,49 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
         self::assertSame(0, $this->refreshCalls);
         self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+    }
+
+    public function test_concurrent_refresh_wait_respects_caller_deadline_without_replay(): void
+    {
+        $target = $this->target('alpha');
+        $this->pair($target);
+        $this->expire($target);
+        $this->seedPendingRefresh($target);
+        DB::table('downstream_oauth_refresh_intents')->update(['request_timeout_seconds' => 20]);
+        $started = hrtime(true);
+        try {
+            app(WpAiBridgeTargetConnectionService::class)->routingContextWithRecovery($target, deadlineNs: $started + 300_000_000);
+            self::fail('Unresolved refresh returned a credential.');
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            self::assertSame('refresh_pending', $exception->reason);
+        }
+        $elapsed = (hrtime(true) - $started) / 1_000_000_000;
+        self::assertGreaterThanOrEqual(0.25, $elapsed);
+        self::assertLessThan(2, $elapsed);
+        self::assertSame(0, $this->refreshCalls);
+        self::assertSame(1, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+    }
+
+    public function test_definitively_rejected_refresh_does_not_start_successor_wait_from_terminal_timestamp(): void
+    {
+        $target = $this->target('alpha');
+        $this->pair($target);
+        $this->expire($target);
+        $this->seedPendingRefresh($target, 1, 2);
+        $target->forceFill(['connection_state' => TargetConnectionState::Error, 'last_error_code' => 'refresh_rejected',
+            'last_failure_at' => now()])->save();
+
+        Sleep::fake();
+        try {
+            app(WpAiBridgeTargetConnectionService::class)->routingContextWithRecovery($target);
+            self::fail('Rejected refresh returned a credential.');
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            self::assertSame('refresh_pending', $exception->reason);
+        } finally {
+            Sleep::assertNeverSlept();
+            Sleep::fake(false);
+        }
+        self::assertSame(0, $this->refreshCalls);
     }
 
     public function test_old_ambiguous_refresh_does_not_wait_or_replay_from_another_reader(): void
@@ -2168,6 +2241,18 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_rejected', $exception->reason);
         }
         self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+        $rejected = DB::table('downstream_oauth_refresh_intents')->sole();
+        self::assertSame($rejected->created_at, $rejected->updated_at, 'Initial rejection is not a recovery claim.');
+        Sleep::fake();
+        try {
+            $service->routingContextWithRecovery($alpha);
+            self::fail('An initial terminal rejection started a successor wait.');
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            self::assertSame('refresh_pending', $exception->reason);
+        } finally {
+            Sleep::assertNeverSlept();
+            Sleep::fake(false);
+        }
         DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
         try {
             $service->accessToken($alpha);
