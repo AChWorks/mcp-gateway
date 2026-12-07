@@ -388,6 +388,79 @@ final class TargetBatchMariaDbConcurrencyTest extends TestCase
         self::assertSame(2, DB::table('batch_fixture_effects')->distinct()->count('pid'));
     }
 
+    public function test_independent_worker_reuses_capacity_recovered_from_later_parent_in_fair_order(): void
+    {
+        config()->set('batch.global_active', 1);
+        config()->set('batch.user_active', 1);
+        $user = User::query()->create([
+            'name' => 'MariaDB Recovery', 'email' => 'batch-capacity-recovery@example.test',
+            'password' => 'StrongPassword!234', 'role' => 'owner',
+            'target_scope_mode' => 'all', 'access_enabled' => true,
+        ]);
+        $ids = [];
+        for ($i = 0; $i < 3; $i++) {
+            $pin = 'ssh-ed25519 '.base64_encode(pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat(chr(80 + $i), 32));
+            $target = app(SshTargetRegistration::class)->register(
+                'recovery-race-'.$i, 'Recovery Race '.$i, 'recovery-race-'.$i.'.example.test',
+                22, 'batchuser', $pin, 'password', 'fixture-secret', null,
+            );
+            $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+            $ids[] = $target->target_id;
+        }
+        $request = Request::create('/admin/target-batches', 'POST');
+        $request->setUserResolver(static fn (): User => $user);
+        $origin = app(DeferredBatchAuthority::class)->captureWeb($user, $request);
+        $core = app(TargetBatchCoordinator::class);
+        $args = ['command' => 'fixture-read', 'timeout_seconds' => 10];
+        $waitingPreview = $core->preview($user, $origin, 'ssh.command.run', [$ids[0]], $args);
+        $waiting = $core->create($user, $origin, (string) Str::uuid(), 'ssh.command.run',
+            [$ids[0]], $args, $waitingPreview['preview_token'])['batch_id'];
+        $laterIds = [$ids[1], $ids[2]];
+        $laterPreview = $core->preview($user, $origin, 'ssh.command.run', $laterIds, $args);
+        $later = $core->create($user, $origin, (string) Str::uuid(), 'ssh.command.run',
+            $laterIds, $args, $laterPreview['preview_token'])['batch_id'];
+        $attempt = (string) Str::uuid();
+        DB::table('operational_settings')->where('id', 1)->update(['batch_dispatch_turn' => 1]);
+        DB::table('target_batches')->where('id', $later)->update([
+            'status' => 'running', 'last_dispatch_turn' => 1,
+        ]);
+        DB::table('target_batch_items')->where('batch_id', $later)->where('target_id_snapshot', $ids[1])->update([
+            'status' => 'dispatching', 'dispatch_attempt_id' => $attempt,
+            'lease_expires_at' => now()->subSecond(), 'effect_admitted' => true,
+        ]);
+        // The recovery and new claim happen through a separate committed
+        // database connection, not an enclosing test transaction.
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            throw new RuntimeException('Could not start independent Batch recovery worker.');
+        }
+        if ($pid === 0) {
+            try {
+                DB::disconnect();
+                DB::reconnect();
+                $worked = app(TargetBatchWorker::class)->workOnce();
+                DB::disconnect();
+                exit(($worked['batch_id'] ?? null) === $waiting && ($worked['status'] ?? null) === 'completed' ? 0 : 3);
+            } catch (\Throwable) {
+                exit(4);
+            }
+        }
+        $status = 0;
+        self::assertSame($pid, pcntl_waitpid($pid, $status));
+        self::assertTrue(pcntl_wifexited($status));
+        self::assertSame(0, pcntl_wexitstatus($status), 'Recovered capacity must select the earlier waiting parent in this invocation.');
+        DB::disconnect();
+        DB::reconnect();
+        $retired = DB::table('target_batch_items')->where('batch_id', $later)->where('target_id_snapshot', $ids[1])->sole();
+        self::assertSame('outcome_unknown', $retired->status);
+        self::assertSame('dispatch_lease_expired', $retired->error_code);
+        self::assertSame($attempt, $retired->dispatch_attempt_id);
+        self::assertSame($ids[2], app(TargetBatchWorker::class)->workOnce()['target_id'] ?? null);
+        self::assertSame([$ids[0], $ids[2]], DB::table('batch_fixture_effects')->orderBy('id')->pluck('target_id')->all());
+        self::assertSame(2, DB::table('batch_fixture_effects')->distinct()->count('pid'));
+        self::assertNull(app(TargetBatchWorker::class)->workOnce());
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function prelockParentScenarios(): iterable
     {

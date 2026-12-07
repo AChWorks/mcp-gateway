@@ -47,10 +47,15 @@ final readonly class TargetBatchWorker
         // admission slot ahead of its siblings. Bound contention rescans to
         // the already-configured global active budget; a later invocation
         // can retry if contention persists, without spinning indefinitely.
+        // A committed expiry that opens previously denied capacity is real
+        // progress, not contention: reselect fair order without charging
+        // that existing contention budget.
         $limits = $this->settings->batchLimits();
         $rescanLimit = $limits['global_active'];
-        for ($rescan = 0; $rescan <= $rescanLimit; $rescan++) {
+        for ($rescan = 0; $rescan <= $rescanLimit;) {
             $stale = false;
+            $globalBlocked = false;
+            $blockedActors = [];
             $afterTurn = null;
             $afterCreatedAt = null;
             $afterId = null;
@@ -76,7 +81,7 @@ final readonly class TargetBatchWorker
                     $afterTurn = (int) $candidate->last_dispatch_turn;
                     $afterCreatedAt = $candidate->created_at;
                     $afterId = $candidate->id;
-                    $claimed = DB::transaction(function () use ($candidate, $limits): ?array {
+                    $claimed = DB::transaction(function () use ($candidate, $limits, $globalBlocked, $blockedActors): ?array {
                         // A shared singleton lock serializes global/user capacity
                         // admission across concurrent Laravel worker processes.
                         $admission = DB::table('operational_settings')->where('id', 1)
@@ -112,11 +117,21 @@ final readonly class TargetBatchWorker
                         // moved it behind an independent waiting parent. A fresh
                         // page, not this now-stale snapshot, must decide priority.
                         if ((int) $batch->last_dispatch_turn !== (int) $candidate->last_dispatch_turn) {
-                            return ['rescan' => true];
+                            return ['rescan' => 'contention'];
                         }
                         $now = now();
+                        $recoveredCapacity = false;
                         if ($this->journal->expireClaims($batch->id) > 0) {
                             $this->journal->aggregate($batch->id);
+                            // Earlier parents may have been skipped because
+                            // this later parent's expired claim still occupied
+                            // a slot. Only restart after durable retirement
+                            // actually opens relevant capacity. Do not count
+                            // expired-but-unreconciled claims as free.
+                            $actor = (string) $batch->actor_user_id;
+                            $recoveredCapacity = ($globalBlocked || isset($blockedActors[$actor]))
+                                && $this->activeClaims() < $limits['global_active']
+                                && ($globalBlocked || $this->activeClaims($actor) < $limits['user_active']);
                         }
                         if ($batch->cancel_requested_at !== null) {
                             DB::table('target_batch_items')->where('batch_id', $batch->id)
@@ -125,7 +140,7 @@ final readonly class TargetBatchWorker
                                 ]);
                             $this->journal->aggregate($batch->id);
 
-                            return null;
+                            return $recoveredCapacity ? ['rescan' => 'recovery'] : null;
                         }
                         if ($batch->stop_on_failure && DB::table('target_batch_items')
                             ->where('batch_id', $batch->id)
@@ -137,24 +152,21 @@ final readonly class TargetBatchWorker
                                 ]);
                             $this->journal->aggregate($batch->id);
 
-                            return null;
+                            return $recoveredCapacity ? ['rescan' => 'recovery'] : null;
+                        }
+                        if ($recoveredCapacity) {
+                            return ['rescan' => 'recovery'];
                         }
                         $activeBatch = DB::table('target_batch_items')->where('batch_id', $batch->id)
                             ->whereIn('status', ['dispatching', 'cancel_requested'])->count();
                         if ($activeBatch >= ($batch->execution_mode === 'rolling' ? 1 : (int) $batch->parallelism)) {
                             return null;
                         }
-                        $globalActive = DB::table('target_batch_items')
-                            ->whereIn('status', ['dispatching', 'cancel_requested'])->count();
-                        if ($globalActive >= $limits['global_active']) {
-                            return null;
+                        if ($this->activeClaims() >= $limits['global_active']) {
+                            return ['global_blocked' => true];
                         }
-                        $userActive = DB::table('target_batch_items as items')
-                            ->join('target_batches as batches', 'batches.id', '=', 'items.batch_id')
-                            ->where('batches.actor_user_id', $batch->actor_user_id)
-                            ->whereIn('items.status', ['dispatching', 'cancel_requested'])->count();
-                        if ($userActive >= $limits['user_active']) {
-                            return null;
+                        if ($this->activeClaims((string) $batch->actor_user_id) >= $limits['user_active']) {
+                            return ['actor_blocked' => (string) $batch->actor_user_id];
                         }
                         // Scheduling is parent-local: rolling admits one
                         // child in selected order, concurrent admits up to
@@ -244,9 +256,22 @@ final readonly class TargetBatchWorker
 
                         return ['batch' => $batch, 'item' => $item, 'attempt' => $attemptId];
                     }, 3);
-                    if (($claimed['rescan'] ?? false) === true) {
+                    if (isset($claimed['rescan'])) {
                         $stale = true;
+                        if ($claimed['rescan'] === 'contention') {
+                            $rescan++;
+                        }
                         break;
+                    }
+                    if (($claimed['global_blocked'] ?? false) === true) {
+                        $globalBlocked = true;
+
+                        continue;
+                    }
+                    if (isset($claimed['actor_blocked'])) {
+                        $blockedActors[$claimed['actor_blocked']] = true;
+
+                        continue;
                     }
                     if (isset($claimed['blocked'])) {
                         // Journal truth is committed; diagnostics cannot
@@ -273,6 +298,19 @@ final readonly class TargetBatchWorker
         }
 
         return null;
+    }
+
+    /** The existing durable active-state capacity; call under the admission lock. */
+    private function activeClaims(?string $actor = null): int
+    {
+        $query = DB::table('target_batch_items as items')
+            ->whereIn('items.status', ['dispatching', 'cancel_requested']);
+        if ($actor !== null) {
+            $query->join('target_batches as batches', 'batches.id', '=', 'items.batch_id')
+                ->where('batches.actor_user_id', $actor);
+        }
+
+        return $query->count();
     }
 
     private function advanceParentTurn(string $batchId, int $currentTurn, Carbon $stamp): void

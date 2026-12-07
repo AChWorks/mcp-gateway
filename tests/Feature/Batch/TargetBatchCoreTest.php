@@ -1329,6 +1329,131 @@ final class TargetBatchCoreTest extends TestCase
         self::assertCount(3, $fake->effects);
     }
 
+    /** @return array<string,array{int,int,?bool}> */
+    public static function expiredCapacityCases(): array
+    {
+        return [
+            'global capacity, admitted' => [1, 4, true],
+            'user capacity, never admitted' => [4, 1, false],
+            'global capacity, legacy evidence' => [1, 4, null],
+        ];
+    }
+
+    #[DataProvider('expiredCapacityCases')]
+    public function test_worker_does_not_idle_when_a_later_parent_releases_expired_capacity(int $global, int $userLimit, ?bool $admitted): void
+    {
+        $user = $this->owner();
+        $origin = $this->web($user);
+        $targets = $this->targets(2);
+        config()->set('batch.global_active', $global);
+        config()->set('batch.user_active', $userLimit);
+        $waiting = $this->create($user, $origin, [$targets[0]]);
+        $expired = $this->create($user, $origin, [$targets[1]]);
+        DB::table('operational_settings')->where('id', 1)->update(['batch_dispatch_turn' => 1]);
+        DB::table('target_batches')->where('id', $expired)->update([
+            'status' => 'running', 'last_dispatch_turn' => 1,
+        ]);
+        $attempt = (string) Str::uuid();
+        DB::table('target_batch_items')->where('batch_id', $expired)->update([
+            'status' => 'dispatching', 'dispatch_attempt_id' => $attempt,
+            'lease_expires_at' => now()->subSecond(), 'effect_admitted' => $admitted,
+        ]);
+        $worked = app(TargetBatchWorker::class)->workOnce();
+        $retired = DB::table('target_batch_items')->where('batch_id', $expired)->sole();
+        self::assertSame($admitted === false ? 'blocked' : 'outcome_unknown', $retired->status);
+        self::assertSame('dispatch_lease_expired', $retired->error_code);
+        self::assertSame($attempt, $retired->dispatch_attempt_id);
+        self::assertSame($waiting, $worked['batch_id'] ?? null, 'Available capacity must be used in the current invocation, not the next scheduler tick.');
+        self::assertSame([$targets[0]->target_id], $this->fake->effects);
+    }
+
+    public function test_expiry_reselection_preserves_fair_order_before_later_parent_can_claim(): void
+    {
+        $user = $this->owner();
+        $origin = $this->web($user);
+        $targets = $this->targets(3);
+        config()->set('batch.global_active', 1);
+        config()->set('batch.user_active', 1);
+        $waiting = $this->create($user, $origin, [$targets[0]]);
+        $later = $this->create($user, $origin, [$targets[1], $targets[2]]);
+        DB::table('operational_settings')->where('id', 1)->update(['batch_dispatch_turn' => 1]);
+        DB::table('target_batches')->where('id', $later)->update([
+            'status' => 'running', 'last_dispatch_turn' => 1,
+        ]);
+        DB::table('target_batch_items')->where('batch_id', $later)->where('target_id_snapshot', $targets[1]->target_id)->update([
+            'status' => 'dispatching', 'dispatch_attempt_id' => (string) Str::uuid(),
+            'lease_expires_at' => now()->subSecond(), 'effect_admitted' => true,
+        ]);
+        $worker = app(TargetBatchWorker::class);
+        self::assertSame($waiting, $worker->workOnce()['batch_id'] ?? null);
+        self::assertSame($later, $worker->workOnce()['batch_id'] ?? null);
+        self::assertSame([$targets[0]->target_id, $targets[2]->target_id], $this->fake->effects);
+        self::assertSame('outcome_unknown', DB::table('target_batch_items')
+            ->where('batch_id', $later)->where('target_id_snapshot', $targets[1]->target_id)->value('status'));
+        self::assertNull($worker->workOnce());
+    }
+
+    public function test_multiple_retirements_after_budget_reduction_do_not_spend_contention_retries(): void
+    {
+        $user = $this->owner();
+        $origin = $this->web($user);
+        $targets = $this->targets(5);
+        $waiting = $this->create($user, $origin, [$targets[0]]);
+        config()->set('batch.global_active', 4);
+        config()->set('batch.user_active', 4);
+        for ($turn = 1; $turn <= 4; $turn++) {
+            $expired = $this->create($user, $origin, [$targets[$turn]]);
+            DB::table('target_batches')->where('id', $expired)->update([
+                'status' => 'running', 'last_dispatch_turn' => $turn,
+            ]);
+            DB::table('target_batch_items')->where('batch_id', $expired)->update([
+                'status' => 'dispatching', 'dispatch_attempt_id' => (string) Str::uuid(),
+                'lease_expires_at' => now()->subSecond(), 'effect_admitted' => true,
+            ]);
+        }
+        DB::table('operational_settings')->where('id', 1)->update(['batch_dispatch_turn' => 4]);
+        config()->set('batch.global_active', 1);
+        config()->set('batch.user_active', 1);
+        self::assertSame($waiting, app(TargetBatchWorker::class)->workOnce()['batch_id'] ?? null);
+        self::assertSame(4, DB::table('target_batch_items')->where('status', 'outcome_unknown')->count());
+        self::assertSame([$targets[0]->target_id], $this->fake->effects);
+    }
+
+    public function test_recovery_does_not_free_a_live_claim_or_an_unrelated_actor_budget(): void
+    {
+        $user = $this->owner();
+        $other = $this->owner();
+        $origin = $this->web($user);
+        $otherOrigin = $this->web($other);
+        $targets = $this->targets(4);
+        config()->set('batch.global_active', 3);
+        config()->set('batch.user_active', 1);
+        $waiting = $this->create($user, $origin, [$targets[0]]);
+        $live = $this->create($user, $origin, [$targets[1]]);
+        $later = $this->create($other, $otherOrigin, [$targets[2], $targets[3]]);
+        DB::table('operational_settings')->where('id', 1)->update(['batch_dispatch_turn' => 2]);
+        DB::table('target_batches')->where('id', $live)->update([
+            'status' => 'running', 'last_dispatch_turn' => 1,
+        ]);
+        DB::table('target_batches')->where('id', $later)->update([
+            'status' => 'running', 'last_dispatch_turn' => 2,
+        ]);
+        DB::table('target_batch_items')->where('batch_id', $live)->update([
+            'status' => 'dispatching', 'dispatch_attempt_id' => (string) Str::uuid(),
+            'lease_expires_at' => now()->addHour(), 'effect_admitted' => true,
+        ]);
+        DB::table('target_batch_items')->where('batch_id', $later)->where('target_id_snapshot', $targets[2]->target_id)->update([
+            'status' => 'dispatching', 'dispatch_attempt_id' => (string) Str::uuid(),
+            'lease_expires_at' => now()->subSecond(), 'effect_admitted' => true,
+        ]);
+        $worker = app(TargetBatchWorker::class);
+        self::assertSame($later, $worker->workOnce()['batch_id'] ?? null);
+        self::assertSame('queued', DB::table('target_batch_items')->where('batch_id', $waiting)->value('status'));
+        self::assertSame('dispatching', DB::table('target_batch_items')->where('batch_id', $live)->value('status'));
+        self::assertSame([$targets[3]->target_id], $this->fake->effects);
+        self::assertNull($worker->workOnce());
+    }
+
     public function test_worker_scans_beyond_one_bounded_page_of_in_flight_batches(): void
     {
         $user = $this->owner();
