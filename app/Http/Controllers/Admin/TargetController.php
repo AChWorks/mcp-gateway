@@ -8,6 +8,7 @@ use App\Application\Access\OperationAdmission;
 use App\Application\Admin\TargetConnectorAdmin;
 use App\Application\Admin\TargetConnectorAdminPresenter;
 use App\Application\Admin\TargetHealthAdmin;
+use App\Application\Targets\SshManagedReverseEnrollmentService;
 use App\Application\Targets\SshManagedReverseHostReadiness;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorRegistry;
@@ -421,8 +422,10 @@ final class TargetController extends Controller
             ->with('status', __('Target details updated.'));
     }
 
-    public function destroy(Request $request, Target $target, ActivityRecorder $activity, TargetConnectorRegistry $connectors): RedirectResponse
-    {
+    public function destroy(
+        Request $request, Target $target, ActivityRecorder $activity, TargetConnectorRegistry $connectors,
+        SshManagedReverseEnrollmentService $reverseEnrollments,
+    ): RedirectResponse {
         Gate::authorize(GatewayPermission::TargetsRemove->value, $target);
         $request->validate(['confirm_remove' => ['required', 'in:yes']]);
         $actor = $request->user();
@@ -430,22 +433,19 @@ final class TargetController extends Controller
         $authorize = app(OperationAdmission::class)->targetGuard($actor, $target, [GatewayPermission::TargetsRemove]);
 
         try {
-            DB::transaction(static function () use ($target, $activity, $connectors, $authorize): void {
+            DB::transaction(static function () use ($target, $activity, $connectors, $authorize, $reverseEnrollments): void {
                 $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
                 abort_unless($authorize(), 403);
                 $id = $locked->getKey();
 
-                if (SshManagedReverseEnrollment::query()
-                    ->where('target_record_id', $id)
-                    ->where(static fn ($query) => $query->where('state', '!=', 'revoked')
-                        ->orWhere('publication_pending', true))->exists()
-                    || TargetCredential::query()->where('target_record_id', $id)->exists()
+                if (TargetCredential::query()->where('target_record_id', $id)->exists()
                     || $connectors->hasPendingDeletion($locked)
                     || in_array($locked->getAttribute('connection_state'), [
                         TargetConnectionState::Connected,
                         TargetConnectionState::Pending,
                         TargetConnectionState::Reassigning,
-                    ], true)) {
+                    ], true)
+                    || ! $reverseEnrollments->prepareTargetRemovalLocked($locked)) {
                     throw new DomainException('connection_cleanup_required');
                 }
 
@@ -477,6 +477,7 @@ final class TargetController extends Controller
         Target $target,
         ActivityRecorder $activity,
         AdministratorPasswordConfirmation $confirmation,
+        SshManagedReverseEnrollmentService $reverseEnrollments,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::TargetsRemove->value, $target);
 
@@ -492,17 +493,14 @@ final class TargetController extends Controller
         }
         $actor = $confirmation->confirm($request);
         $authorize = app(OperationAdmission::class)->targetGuard($actor, $target, [GatewayPermission::TargetsRemove]);
-        DB::transaction(static function () use ($target, $activity, $authorize): void {
+        DB::transaction(static function () use ($target, $activity, $authorize, $reverseEnrollments): void {
             // Lock the original immutable record before the current grant
             // and local credential removal decision.
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             abort_unless($authorize(), 403);
             // A local-only forget must not leave a live control key installed in
             // the host reader file after the enrollment DB row cascades away.
-            if (SshManagedReverseEnrollment::query()
-                ->where('target_record_id', $locked->getKey())
-                ->where(static fn ($query) => $query->where('state', '!=', 'revoked')
-                    ->orWhere('publication_pending', true))->exists()) {
+            if (! $reverseEnrollments->prepareTargetRemovalLocked($locked)) {
                 throw ValidationException::withMessages([
                     'target' => __('Revoke the managed Reverse SSH route first. Forgetting locally cannot silently leave its host control key active.'),
                 ]);
