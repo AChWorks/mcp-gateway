@@ -8,7 +8,6 @@ use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\OAuth\DownstreamOAuthRefreshIdentity;
-use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -75,15 +74,10 @@ final class MaintainWordpressTargetCredentials extends Command
         $success = 0;
         $failures = 0;
         $recovered = 0;
-        /** @var list<array{identity:DownstreamOAuthRefreshIdentity,target_id:string}> $recoveries */
-        $recoveries = [];
         $last = null;
         foreach ($due as $selected) {
             $last = $selected;
             $id = (string) $selected->id;
-            // Drain an older recovery before its 45-second Gateway window
-            // closes; waiting happens only once for the tail of the batch.
-            $this->recoverPending($recoveries, $connections, $success, $failures, $recovered, false);
             $target = Target::query()->find((string) $id);
             if (! $target instanceof Target) {
                 continue;
@@ -94,15 +88,16 @@ final class MaintainWordpressTargetCredentials extends Command
                 $success++;
             } catch (WpAiBridgeTargetConnectionException $exception) {
                 if ($exception->reason === 'refresh_ambiguous' && $exception->refreshIdentity !== null) {
-                    // A first rotating-token response can be lost. Bridge
-                    // supports ONE same-client/Target old-token recovery for
-                    // 60 seconds; the underlying service fences attempts and
-                    // revocation. A minute-based cron cannot wait for a new
-                    // tick and still reliably meet that deadline.
-                    $recoveries[] = [
-                        'identity' => $exception->refreshIdentity,
-                        'target_id' => (string) $target->target_id,
-                    ];
+                    // Settle this exact newly ambiguous refresh before another
+                    // potentially blocking Target request can consume its
+                    // original recovery window. The service owns the bounded
+                    // wait, exact identity, current authority and replay fence.
+                    if ($this->recoverFreshRefresh($connections, $exception->refreshIdentity, (string) $target->target_id)) {
+                        $success++;
+                        $recovered++;
+                    } else {
+                        $failures++;
+                    }
 
                     continue;
                 }
@@ -119,7 +114,6 @@ final class MaintainWordpressTargetCredentials extends Command
             }
         }
 
-        $this->recoverPending($recoveries, $connections, $success, $failures, $recovered, true);
         if ($last !== null) {
             DB::table('wp_credential_maintenance_progress')->where('id', 1)->update([
                 'last_due_at' => $last->refresh_due_at,
@@ -134,58 +128,34 @@ final class MaintainWordpressTargetCredentials extends Command
     }
 
     /**
-     * Finish only fresh ambiguous exchanges initiated in THIS maintenance
-     * invocation. No workers, retrying stale/terminal refresh, or replay
-     * past the single-use WordPress recovery window.
-     *
-     * @param  list<array{identity:DownstreamOAuthRefreshIdentity,target_id:string}>  $pending
+     * Settle only an exact ambiguous exchange initiated by this invocation.
+     * Never launch ordinary refresh work or replay beyond the original window.
      */
-    private function recoverPending(
-        array &$pending,
+    private function recoverFreshRefresh(
         WpAiBridgeTargetConnectionService $connections,
-        int &$success,
-        int &$failures,
-        int &$recovered,
-        bool $waitForReady,
-    ): void {
-        while ($pending !== []) {
-            $current = $pending[0];
-            $identity = $current['identity'];
-            $intent = DownstreamOAuthStore::targetRefreshIntents()
-                ->where('target_record_id', $identity->targetId)->first();
-            // Scheduling is only an optimization. The service rechecks this
-            // exact identity under lock and never creates new refresh work.
-            if ($intent !== null && $identity->matchesIntent($intent) && ! $waitForReady) {
-                $createdAt = strtotime((string) $intent->created_at);
-                $age = $createdAt === false ? 45 : time() - $createdAt;
-                $minimumAge = $connections->refreshRecoveryMinimumAge($intent);
-                if ((int) $intent->attempts === 1 && $age >= 0 && $age < $minimumAge && $minimumAge < 45) {
-                    return;
-                }
-            }
-
+        DownstreamOAuthRefreshIdentity $identity,
+        string $targetId,
+    ): bool {
+        try {
             $target = Target::query()->find($identity->targetId);
-            try {
-                if (! $target instanceof Target) {
-                    throw new WpAiBridgeTargetConnectionException(
-                        'target_not_found', 'The WordPress Target is no longer available.');
-                }
-                $connections->recoverAmbiguousRefresh($target, $identity);
-                $success++;
-                $recovered++;
-            } catch (WpAiBridgeTargetConnectionException $exception) {
-                $failures++;
-                Log::warning('WordPress Target automatic refresh recovery declined.', [
-                    'target_id' => $current['target_id'],
-                    'reason' => $exception->reason,
-                ]);
-            } catch (Throwable) {
-                $failures++;
-                Log::warning('WordPress Target automatic refresh recovery failed locally.', [
-                    'target_id' => $current['target_id'],
-                ]);
+            if (! $target instanceof Target) {
+                throw new WpAiBridgeTargetConnectionException(
+                    'target_not_found', 'The WordPress Target is no longer available.');
             }
-            array_shift($pending);
+            $connections->recoverAmbiguousRefresh($target, $identity);
+
+            return true;
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            Log::warning('WordPress Target automatic refresh recovery declined.', [
+                'target_id' => $targetId,
+                'reason' => $exception->reason,
+            ]);
+        } catch (Throwable) {
+            Log::warning('WordPress Target automatic refresh recovery failed locally.', [
+                'target_id' => $targetId,
+            ]);
         }
+
+        return false;
     }
 }
