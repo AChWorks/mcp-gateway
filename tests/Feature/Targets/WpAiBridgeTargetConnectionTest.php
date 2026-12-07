@@ -2241,6 +2241,18 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             self::assertSame('refresh_rejected', $exception->reason);
         }
         self::assertSame(2, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+        $rejected = DB::table('downstream_oauth_refresh_intents')->sole();
+        self::assertSame($rejected->created_at, $rejected->updated_at, 'Initial rejection is not a recovery claim.');
+        Sleep::fake();
+        try {
+            $service->routingContextWithRecovery($alpha);
+            self::fail('An initial terminal rejection started a successor wait.');
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            self::assertSame('refresh_pending', $exception->reason);
+        } finally {
+            Sleep::assertNeverSlept();
+            Sleep::fake(false);
+        }
         DB::table('downstream_oauth_refresh_intents')->update(['created_at' => now()->subSeconds(20)]);
         try {
             $service->accessToken($alpha);

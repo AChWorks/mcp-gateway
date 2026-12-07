@@ -17,8 +17,8 @@ use Illuminate\Support\Sleep;
 
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 
-if ($argc !== 5 || ! in_array($argv[1], ['refresh', 'lose-refresh', 'routing', 'disconnect'], true)) {
-    fwrite(STDERR, "usage: wp_target_concurrent_action.php <refresh|lose-refresh|routing|disconnect> <directory> <worker-id> <hold-remote-flag>\n");
+if ($argc !== 5 || ! in_array($argv[1], ['refresh', 'lose-refresh', 'reject-refresh', 'routing', 'disconnect'], true)) {
+    fwrite(STDERR, "usage: wp_target_concurrent_action.php <refresh|lose-refresh|reject-refresh|routing|disconnect> <directory> <worker-id> <hold-remote-flag>\n");
     exit(2);
 }
 
@@ -47,17 +47,21 @@ Http::fake(static function (Request $request) use ($directory, $workerId, $holdR
     $grantType = $data['grant_type'] ?? null;
     if ($grantType === 'refresh_token') {
         file_put_contents($directory.'/remote-'.$workerId, 'refresh');
-        if ($action === 'lose-refresh') {
-            return Http::response(['error' => 'temporarily_unavailable'], 503);
-        }
         if ($holdRemote === 'yes') {
             $deadline = microtime(true) + 18;
-            while (! is_file($directory.'/release')) {
+            while (! is_file($directory.'/release') && ! is_file($directory.'/release-'.$workerId)) {
                 if (microtime(true) >= $deadline) {
                     throw new RuntimeException('Unreleased remote refresh fixture.');
                 }
                 usleep(10000);
             }
+        }
+
+        if ($action === 'lose-refresh') {
+            return Http::response(['error' => 'temporarily_unavailable'], 503);
+        }
+        if ($action === 'reject-refresh') {
+            return Http::response(['error' => 'invalid_grant'], 400);
         }
 
         return Http::response([
@@ -108,7 +112,7 @@ try {
     $target = Target::query()->where('target_id', 'race')->firstOrFail();
     $service = $app->make(WpAiBridgeTargetConnectionService::class);
     $result = match ($action) {
-        'refresh', 'lose-refresh' => $service->accessToken($target),
+        'refresh', 'lose-refresh', 'reject-refresh' => $service->accessToken($target),
         'routing' => $service->routingContextWithRecovery($target)['access_token'],
         default => (static function () use ($service, $target): string {
             $service->disconnect($target);

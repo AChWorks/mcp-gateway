@@ -202,7 +202,7 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
         $processes = [];
 
         try {
-            // Both independent processes inherit the same real Owner setting.
+            // Freeze the issuer timeout before the first claim.
             DB::table('operational_settings')->update(['wp_request_timeout_seconds' => 20]);
             if ($recovery) {
                 $lost = $this->startWorker($directory, 'lose-refresh', 'lost', false);
@@ -255,12 +255,107 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
             self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
             if (getenv('MGW_RACE_REPORT') === '1') {
                 $metrics = file_get_contents($directory.'/metrics-second');
-                fwrite(STDERR, 'WP reader recovery='.(int) $recovery." delay_us=$delay ".trim((string) $metrics).'
-');
+                fwrite(STDERR, 'WP reader recovery='.(int) $recovery." delay_us=$delay ".trim((string) $metrics)."\n");
             }
         } finally {
             touch($directory.'/release');
             foreach ($processes as $worker) {
+                if (is_resource($worker['process'])) {
+                    proc_terminate($worker['process']);
+                    proc_close($worker['process']);
+                }
+                foreach ($worker['pipes'] as $pipe) {
+                    if (is_resource($pipe)) {
+                        fclose($pipe);
+                    }
+                }
+            }
+            foreach (glob($directory.'/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($directory);
+        }
+    }
+
+    /** @return array<string,array{bool}> */
+    public static function lateFailureOrders(): array
+    {
+        return [
+            'late initial rejection while recovery is settling' => [false],
+            'terminal recovery followed by late initial ambiguity' => [true],
+        ];
+    }
+
+    #[DataProvider('lateFailureOrders')]
+    public function test_late_initial_failure_cannot_replace_current_recovery_evidence(bool $rejectRecovery): void
+    {
+        $directory = storage_path('framework/testing/wp-attempt-order-'.bin2hex(random_bytes(8)));
+        if (! mkdir($directory, 0700, true)) {
+            throw new RuntimeException('Cannot create refresh settlement barrier directory.');
+        }
+        $workers = [];
+        try {
+            DB::table('operational_settings')->update(['wp_request_timeout_seconds' => 20]);
+            $workers['first'] = $this->startWorker($directory, $rejectRecovery ? 'lose-refresh' : 'reject-refresh', 'first', true);
+            $this->waitFor($directory.'/remote-first');
+            $original = DB::table('downstream_oauth_refresh_intents')->sole();
+            self::assertSame(1, (int) $original->attempts);
+
+            // Advance only this isolated journal's first claim age. Both
+            // fake issuer responses are still independently held. The real
+            // service must admit and dispatch the one allowed recovery.
+            $originalAge = now()->subSeconds(30);
+            DB::table('downstream_oauth_refresh_intents')->where('id', $original->id)
+                ->update(['created_at' => $originalAge, 'updated_at' => $originalAge]);
+            $workers['recovery'] = $this->startWorker($directory, $rejectRecovery ? 'reject-refresh' : 'refresh', 'recovery', true);
+            $this->waitFor($directory.'/remote-recovery');
+            $claim = (array) DB::table('downstream_oauth_refresh_intents')->sole();
+            self::assertSame(2, (int) $claim['attempts']);
+            self::assertSame($original->id, $claim['id']);
+            self::assertNotSame($claim['created_at'], $claim['updated_at']);
+            // Distinguish actual claim from a later failure timestamp even
+            // with the database's whole-second precision.
+            sleep(1);
+
+            if ($rejectRecovery) {
+                touch($directory.'/release-recovery');
+                self::assertSame(['status' => 'blocked', 'reason' => 'refresh_rejected'],
+                    $this->completeWorker($workers['recovery']));
+                self::assertSame($claim, (array) DB::table('downstream_oauth_refresh_intents')->sole());
+                self::assertSame('refresh_rejected', Target::query()->firstOrFail()->last_error_code);
+            }
+            $before = Target::query()->firstOrFail()->only(['connection_state', 'last_error_code', 'last_failure_code', 'last_failure_at']);
+            touch($directory.'/release-first');
+            self::assertSame(['status' => 'blocked', 'reason' => $rejectRecovery ? 'refresh_ambiguous' : 'refresh_rejected'],
+                $this->completeWorker($workers['first']));
+            self::assertSame($claim, (array) DB::table('downstream_oauth_refresh_intents')->sole());
+            self::assertEquals($before, Target::query()->firstOrFail()->only(array_keys($before)));
+            self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+
+            $workers['reader'] = $this->startWorker($directory, 'routing', 'reader', false);
+            if ($rejectRecovery) {
+                $began = hrtime(true);
+                self::assertSame(['status' => 'blocked', 'reason' => 'refresh_pending'],
+                    $this->completeWorker($workers['reader']));
+                self::assertLessThan(2_000_000_000, hrtime(true) - $began);
+                self::assertFileDoesNotExist($directory.'/waiting-reader');
+                self::assertSame($claim, (array) DB::table('downstream_oauth_refresh_intents')->sole());
+                self::assertSame('refresh_rejected', Target::query()->firstOrFail()->last_error_code);
+            } else {
+                $this->waitFor($directory.'/waiting-reader');
+                touch($directory.'/release-recovery');
+                self::assertSame(['status' => 'ok', 'result' => 'race-rotated-access'],
+                    $this->completeWorker($workers['recovery']));
+                self::assertSame(['status' => 'ok', 'result' => 'race-rotated-access'],
+                    $this->completeWorker($workers['reader']));
+                self::assertSame(2, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
+                self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+            }
+            self::assertFileDoesNotExist($directory.'/remote-reader');
+            self::assertCount(2, glob($directory.'/remote-*') ?: []);
+        } finally {
+            touch($directory.'/release');
+            foreach ($workers as $worker) {
                 if (is_resource($worker['process'])) {
                     proc_terminate($worker['process']);
                     proc_close($worker['process']);

@@ -659,16 +659,17 @@ final readonly class WpAiBridgeTargetConnectionService
             return null;
         }
 
-        // updated_at records the recovery claim OR terminal failure, not
-        // proof of remote dispatch. Exclude terminal rejection above and
-        // require the timestamp to be inside the existing admission window.
+        // A genuine second claim advances updated_at. A terminal first
+        // rejection consumes the replay slot without claiming recovery;
+        // its updated_at is the original created_at. Current-attempt
+        // failure settlement preserves the real second-claim timestamp.
+        // Neither timestamp proves native dispatch or remote success.
         $claimed = strtotime((string) $intent->updated_at);
-        if ($claimed === false || $claimed < $created || $claimed >= $created + 45 || $claimed > time()) {
+        if ($claimed === false || $claimed <= $created || $claimed >= $created + 45 || $claimed > time()) {
             return null;
         }
-        // Ambiguous failure timestamps are not attempt-specific: a late
-        // first response could be observed while recovery is in flight.
-        // Do not use them to disprove the second claim.
+        // An ambiguous observation cannot prove no late compatible
+        // successor can commit. Keep the existing settlement envelope.
 
         // The first-attempt snapshot is immutable. Recovery has no separate
         // stored timeout; use the existing Owner policy envelope and source
@@ -1066,12 +1067,20 @@ final readonly class WpAiBridgeTargetConnectionService
         $this->withLockedTarget($recordId, function (Target $locked) use ($plan, $reason, $terminal): void {
             $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
-            if ($intent === null || ! $plan['identity']->matchesIntent($intent)) {
+            // Failure belongs to the exact admitted attempt, not just
+            // the shared rotating-token intent. A slow earlier response
+            // must not replace the current recovery's settlement evidence.
+            if ($intent === null || ! $plan['identity']->matchesIntent($intent)
+                || (int) $intent->attempts !== ($plan['is_recovery'] ? 2 : 1)) {
                 return;
             }
-            if ($terminal) {
+            if ($terminal && ! $plan['is_recovery']) {
+                // Consume the one recovery slot without fabricating a
+                // recovery claim. For an admitted second attempt keep its
+                // actual claim timestamp; rejection lives in the existing
+                // lifecycle diagnostic, atomically with the journal.
                 DownstreamOAuthStore::targetRefreshIntents()->where('id', $intent->id)
-                    ->update(['attempts' => 2, 'updated_at' => now()]);
+                    ->update(['attempts' => 2, 'updated_at' => $intent->created_at]);
             }
             $locked->forceFill([
                 'connection_state' => TargetConnectionState::Error,

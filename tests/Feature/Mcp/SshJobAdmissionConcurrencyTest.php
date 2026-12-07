@@ -2,8 +2,12 @@
 
 namespace Tests\Feature\Mcp;
 
+use App\Application\Targets\SshJobCoordinator;
+use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Targets\TargetConnectionState;
+use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
+use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Models\User;
@@ -196,6 +200,111 @@ final class SshJobAdmissionConcurrencyTest extends TestCase
         self::assertSame($future, $matched->admission_expires_at);
         self::assertSame('launch_unknown', $unknown->status);
         self::assertSame('launch_unknown', $matched->status);
+    }
+
+    public function test_receipt_settlement_compare_and_swap_preserves_competing_terminal_evidence_across_connections(): void
+    {
+        // No remote effects in this case: actual native observations and
+        // overlapping status/cancel are covered by SshJobFixtureTest. Here
+        // exercise the real journal CAS with independent committed SQL
+        // connections, including different competing terminal evidence.
+        $dials = 0;
+        $this->app->instance(SshDialAddressPolicy::class, new class(function () use (&$dials): void {
+            $dials++;
+        }) implements SshDialAddressPolicy
+        {
+
+            public function __construct(private readonly \Closure $observe) {}
+
+            public function approvedDialAddresses(SshRegisteredEndpoint $endpoint, ?int $deadlineNs = null): array
+            {
+                ($this->observe)();
+
+                throw new SshTargetConnectionException('egress_denied');
+            }
+        });
+        $owner = User::query()->create([
+            'name' => 'Receipt settlement fixture', 'email' => 'receipt-settlement@example.test',
+            'password' => 'CorrectHorse!234', 'role' => 'owner',
+            'target_scope_mode' => 'all', 'access_enabled' => true,
+        ]);
+        $hostKey = 'ssh-ed25519 '.base64_encode(
+            pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat("\x52", 32),
+        );
+        $target = app(SshTargetRegistration::class)->register(
+            'ssh-receipt-race', 'Receipt journal fixture', 'fixture.example.test', 22,
+            'fixture-user', $hostKey, 'password', 'only-test-credential', null,
+        );
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected])->save();
+        $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->sole();
+        $client = hash('sha256', 'receipt-settlement');
+        $jobs = app(SshJobCoordinator::class);
+        $transition = new \ReflectionMethod(SshJobCoordinator::class, 'transition');
+        $primaryName = DB::getDefaultConnection();
+        $primary = DB::connection();
+        $secondaryName = 'ssh_receipt_competitor';
+        config()->set('database.connections.'.$secondaryName, $primary->getConfig());
+        $secondary = DB::connection($secondaryName);
+        try {
+            self::assertNotSame($primary->getPdo(), $secondary->getPdo());
+            self::assertNotSame($primary->selectOne('SELECT CONNECTION_ID() AS id')->id,
+                $secondary->selectOne('SELECT CONNECTION_ID() AS id')->id);
+            self::assertSame(0, $primary->transactionLevel());
+            self::assertSame(0, $secondary->transactionLevel());
+            foreach (['completed', 'canceled'] as $winner) {
+                $id = (string) Str::ulid();
+                $primary->table('ssh_command_jobs')->insert([
+                    'id' => $id, 'target_record_id' => $target->getKey(), 'user_id' => $owner->getKey(),
+                    'client_identity_hash' => $client, 'request_id' => (string) Str::uuid(),
+                    'script_digest' => hash('sha256', 'synthetic-job-'.$id),
+                    'target_binding_hash' => SshTargetBinding::hash($target, $config),
+                    'unit_mode' => 'user', 'status' => 'cancel_requested', 'runtime_seconds' => 180,
+                    'launch_admitted' => true, 'expires_at' => now()->subMinute(),
+                    'created_at' => now(), 'updated_at' => now(),
+                ]);
+                self::assertFalse($transition->invoke($jobs, $id, 'cancel_requested', 'canceled',
+                    ['terminal_reason' => 'canceled', 'exit_code' => null], true));
+                self::assertSame(0, $jobs->prune());
+
+                // Synthetic committed receipt, not a claim of native stop.
+                // Both independent observers see the same pending state
+                // before either terminal CAS is attempted.
+                $secondary->transaction(static function () use ($secondary, $id): void {
+                    $secondary->table('ssh_command_jobs')->where('id', $id)
+                        ->update(['cancel_stop_acknowledged_at' => now()]);
+                });
+                $stale = $primary->table('ssh_command_jobs')->where('id', $id)->sole();
+                self::assertSame('cancel_requested', $stale->status);
+                self::assertNotNull($stale->cancel_stop_acknowledged_at);
+                self::assertSame((array) $stale, (array) $secondary->table('ssh_command_jobs')->where('id', $id)->sole());
+                self::assertSame(0, $jobs->prune(), 'Receipt without terminal settlement must not authorize prune.');
+
+                DB::setDefaultConnection($secondaryName);
+                $winnerExtra = $winner === 'completed'
+                    ? ['terminal_reason' => 'script_exit', 'exit_code' => 0]
+                    : ['terminal_reason' => 'canceled', 'exit_code' => null];
+                self::assertTrue($transition->invoke($jobs, $id, 'cancel_requested', $winner, $winnerExtra, $winner === 'canceled'));
+                $committed = (array) $secondary->table('ssh_command_jobs')->where('id', $id)->sole();
+                DB::setDefaultConnection($primaryName);
+
+                $loser = $winner === 'completed' ? 'canceled' : 'completed';
+                $loserExtra = $loser === 'completed'
+                    ? ['terminal_reason' => 'script_exit', 'exit_code' => 0]
+                    : ['terminal_reason' => 'canceled', 'exit_code' => null];
+                self::assertFalse($transition->invoke($jobs, $id, $stale->status, $loser, $loserExtra, $loser === 'canceled'));
+                self::assertSame($committed, (array) $primary->table('ssh_command_jobs')->where('id', $id)->sole());
+                self::assertSame($stale->cancel_stop_acknowledged_at, $committed['cancel_stop_acknowledged_at']);
+                self::assertTrue(now()->lt($committed['expires_at']));
+                self::assertSame($winner, $jobs->status($owner, $target->target_id, $client, $id)['status']);
+                self::assertSame($winner, $jobs->cancel($owner, $target->target_id, $client, $id)['status']);
+                self::assertSame(0, $jobs->prune());
+            }
+            self::assertSame(0, $dials, 'Terminal and retained journal-only operations must not dial.');
+        } finally {
+            DB::setDefaultConnection($primaryName);
+            DB::purge($secondaryName);
+            config()->set('database.connections.'.$secondaryName, null);
+        }
     }
 
     private function waitUntil(callable $ready): void
