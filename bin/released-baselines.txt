@@ -1,6 +1,6 @@
-# Verified prior same-major stable releases for v3.4.3, oldest to newest.
+# Verified prior same-major stable releases for v3.4.4, oldest to newest.
 # The rolling direct-update window contains the three actual published v3
 # stable releases; none of the v2 releases belong in this manifest.
-3.4.0
 3.4.1
 3.4.2
+3.4.3
