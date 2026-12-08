@@ -3,6 +3,8 @@
 namespace Tests\Unit\Support;
 
 use App\Support\EnvironmentRequirements;
+use ErrorException;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 
 final class EnvironmentRequirementsTest extends TestCase
@@ -98,6 +100,46 @@ final class EnvironmentRequirementsTest extends TestCase
             }
             @rmdir($publicRoot);
             @rmdir($directory);
+        }
+    }
+
+    #[RunInSeparateProcess]
+    public function test_restricted_signing_paths_produce_failed_requirements_not_php_warnings(): void
+    {
+        // Match Laravel's warning conversion in the web installer/updater.
+        $previousReporting = error_reporting(E_ALL);
+        set_error_handler(static function (int $level, string $message, string $file, int $line): bool {
+            if (error_reporting() & $level) {
+                throw new ErrorException($message, 0, $level, $file, $line);
+            }
+
+            return false;
+        });
+        try {
+            $root = dirname(__DIR__, 3);
+            self::assertNotFalse(ini_set('open_basedir', $root.PATH_SEPARATOR.sys_get_temp_dir()));
+            $checks = (new EnvironmentRequirements)->deploymentSecurityChecks(
+                environment: 'production',
+                applicationUrl: 'https://gateway.example.test',
+                oauthPrivateKeyPath: '/etc/hosts',
+                oauthPublicKeyPath: '/etc/hosts',
+                bridgePrivateKeyPath: '/etc/hosts',
+                bridgePublicKeyPath: '/etc/hosts',
+                publicRoot: $root.'/public',
+                privateFilesystemServed: false,
+                sessionEncrypted: true,
+                sessionSecure: true,
+            );
+            self::assertFalse($checks['OAuth signing keypair is valid and matched']);
+            self::assertFalse($checks['OAuth signing keys are outside the public web root']);
+            self::assertFalse($checks['OAuth signing key file permissions are restricted']);
+            self::assertFalse($checks['Bridge client signing keypair is valid and matched']);
+            self::assertFalse($checks['Bridge client signing keypair is distinct from Gateway OAuth signing keys']);
+            self::assertFalse($checks['Bridge client signing keys are outside the public web root']);
+            self::assertFalse($checks['Bridge client signing key file permissions are restricted']);
+        } finally {
+            restore_error_handler();
+            error_reporting($previousReporting);
         }
     }
 

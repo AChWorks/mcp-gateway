@@ -96,14 +96,16 @@ final class EnvironmentRequirements
         return strtolower((string) parse_url($url, PHP_URL_SCHEME)) === 'https';
     }
 
+    // Unreadable/restricted configured paths must fail the existing checks,
+    // not abort the installer or updater via a PHP filesystem warning.
     private function validKeypair(string $privatePath, string $publicPath): bool
     {
-        if (! is_readable($privatePath) || ! is_readable($publicPath)) {
+        if (! @is_readable($privatePath) || ! @is_readable($publicPath)) {
             return false;
         }
 
-        $privateContents = file_get_contents($privatePath);
-        $publicContents = file_get_contents($publicPath);
+        $privateContents = @file_get_contents($privatePath);
+        $publicContents = @file_get_contents($publicPath);
         if ($privateContents === false || $publicContents === false) {
             return false;
         }
@@ -125,12 +127,12 @@ final class EnvironmentRequirements
 
     private function distinctKeypairs(string $firstPrivatePath, string $secondPrivatePath): bool
     {
-        if (! is_readable($firstPrivatePath) || ! is_readable($secondPrivatePath)) {
+        if (! @is_readable($firstPrivatePath) || ! @is_readable($secondPrivatePath)) {
             return false;
         }
 
-        $firstContents = file_get_contents($firstPrivatePath);
-        $secondContents = file_get_contents($secondPrivatePath);
+        $firstContents = @file_get_contents($firstPrivatePath);
+        $secondContents = @file_get_contents($secondPrivatePath);
         if ($firstContents === false || $secondContents === false) {
             return false;
         }
@@ -158,8 +160,8 @@ final class EnvironmentRequirements
             return false;
         }
 
-        $resolvedPath = realpath($path);
-        $resolvedPublicRoot = realpath($publicRoot);
+        $resolvedPath = @realpath($path);
+        $resolvedPublicRoot = @realpath($publicRoot);
 
         if ($resolvedPath === false || $resolvedPublicRoot === false) {
             return false;
@@ -173,10 +175,10 @@ final class EnvironmentRequirements
     private function safeKeyPermissions(string $path): bool
     {
         if (PHP_OS_FAMILY === 'Windows') {
-            return is_readable($path);
+            return @is_readable($path);
         }
 
-        $permissions = fileperms($path);
+        $permissions = @fileperms($path);
         if ($permissions === false) {
             return false;
         }

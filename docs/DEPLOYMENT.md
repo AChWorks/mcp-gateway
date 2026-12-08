@@ -63,6 +63,54 @@ Install or update **only** from the named official [GitHub Release](https://gith
 
 **WordPress + aaPanel note:** WordPress authenticated authorization and “Stale” health differ. Approved-proxy/DNS policy may require *narrow* PHP LSAPI `open_basedir` access to the actual resolver files, not a global disabling of SSRF/TLS or `open_basedir`. Inspect Owner Operations DNS preflight and actual PHP host configuration before guessing that OAuth was revoked. [Connector guide](CONNECTOR-INTEGRATION-GUIDE.md) owns credential durability. Detailed version-specific assets, issue/review/acceptance evidence and migrations are recoverable from the immutable GitHub Releases, PRs, CI and source—not additional living deployment-status sections.
 
+### Optional native OpenSSH runtime readiness
+
+Private MCP over SSH (stdio, subsystem, or private HTTP) requires the runtime
+described in the [Generic MCP connector guide](GENERIC-MCP-CONNECTOR.md).
+The native preflight is optional: an inaccessible executable/helper or disabled
+process function must not prevent installation, upgrades, other connectors or
+opening Target pages. A private operation that cannot start reports its existing
+`native_ssh_unavailable` error with the observed readiness problem in Activity
+diagnostics. No alternative transport is selected automatically.
+
+For this capability, inspect the **effective PHP runtime serving Gateway**
+(e.g. PHP-FPM or LSAPI), not just an unrestricted root/CLI shell:
+
+- Keep the existing native process lifecycle functions (`proc_open`,
+  `proc_terminate`, `proc_get_status`, `proc_close`) and private socket/pipe
+  functions (`stream_socket_server`, `stream_socket_accept`, `stream_select`,
+  `stream_set_blocking`, `stream_set_timeout`) available to that runtime.
+  The optional FIFO logging function `posix_mkfifo` is not a prerequisite.
+  Missing functions are named in the optional preflight diagnostic; the
+  separate PHP CLI helpers run with their own effective PHP settings.
+  If only `proc_close` is disabled in the process lifecycle, Artisan
+  avoids Symfony's terminal-size subprocess and retains configured dimensions
+  or Symfony's normal defaults; this does not make native transport available.
+- The configured absolute `GATEWAY_MCP_OPENSSH_BINARY` (default
+  `/usr/bin/ssh`) and PHP CLI at that runtime's `PHP_BINDIR/php` must be
+  executable and accessible to PHP. The installed
+  `app/Infrastructure/Connectors/SshDirect/Runtime/askpass.php` and
+  `proxy.php` must be readable.
+- If a site's existing `open_basedir` prevents these checks, preserve all
+  existing allowed paths and add the actual executable paths to that site's
+  PHP configuration. Account for symlink resolution. For example, an aaPanel
+  Nginx/PHP-FPM 8.5 installation may need `/usr/bin/ssh` and
+  `/www/server/php/85/bin/php` appended to its own `.user.ini`. Use the
+  actual installed PHP binary path, not a hardcoded PHP version. Other
+  deployment layouts may use vhost or pool configuration. Do not disable
+  `open_basedir` globally or change other sites.
+- Apply the site's effective PHP settings (account for
+  `user_ini.cache_ttl` or the appropriate pool/vhost reload); verify they
+  persist across panel configuration regeneration and PHP updates.
+
+`php artisan gateway:check` reports the optional preflight for the PHP process
+that runs it. A successful CLI check cannot establish PHP-FPM/LSAPI readiness.
+Verify authenticated Create/Edit/Detail pages and perform an authorized real
+private MCP connection/tool test in the installed web runtime. Executable
+accessibility alone does not prove SSH authentication, forwarding or service
+operation. If private MCP is not needed, its unavailable preflight is not a
+failure of the Gateway baseline.
+
 ## 1. Prerequisites
 
 Before placing application code on the server, prepare:
@@ -637,7 +685,7 @@ The web installer runs this gate automatically before creating the administrator
 php artisan gateway:check
 ```
 
-Every reported item must be `[OK]`. The current application validates, among other things:
+Every required check must be `[OK]`. The optional native OpenSSH preflight is informational (`[INFO]`); it does not change the exit status. The current application validates, among other things:
 
 - PHP `>= 8.4.1`;
 - the `pdo_mysql` extension for MariaDB/MySQL, cURL with DNS pinning support, OpenSSL and Sodium;

@@ -137,11 +137,11 @@ final class GatewayBridgeClientIdentity
 
     private function readKey(string $path, string $kind): string
     {
-        if ($path === '' || ! is_file($path) || ! is_readable($path)) {
+        if ($path === '' || ! @is_file($path) || ! @is_readable($path)) {
             throw new RuntimeException('Gateway Bridge client '.$kind.' key is unavailable.');
         }
 
-        $contents = file_get_contents($path);
+        $contents = @file_get_contents($path);
         if (! is_string($contents) || $contents === '') {
             throw new RuntimeException('Gateway Bridge client '.$kind.' key is unavailable.');
         }
