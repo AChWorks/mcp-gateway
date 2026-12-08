@@ -1,3 +1,18 @@
+# MCP Gateway v3.4.4
+
+**Stable v3.4.4 — Reliable optional native SSH readiness under restricted PHP runtimes.**
+
+- **Target availability:** Create, Detail and Edit no longer fail with an unhandled filesystem warning when PHP's `open_basedir` prevents inspection of an optional OpenSSH or PHP helper executable. Existing non-native connectors remain independent of native private MCP readiness.
+- **Native transport diagnostics:** identify unavailable native process lifecycle and socket functions by name before dispatch, preserving the existing `native_ssh_unavailable`, not-executed and no-send contracts. Optional FIFO logging remains optional; authorization, routes, host-key verification, credential handling and actual transport behavior are unchanged.
+- **Installation and OAuth:** optional native preflight is informational in `gateway:check`, not a required installation dependency. Preserve required signing-key validation and the controlled JWKS unavailable response under restricted file access. Avoid Symfony's terminal-size subprocess when its existing process-close dependency is missing, using its standard defaults only for unset terminal dimensions.
+- **Compatibility and qualification:** no new dependency, schema migration, configuration key, permission, artificial limit, transport fallback or Admin redesign. The runtime correction was independently approved, with actual restricted PHP and PHP-FPM regression evidence and real OpenSSH, browser, database and packaged upgrade tests. Official package publication and installed-host acceptance remain separately verified.
+
+### Installation and update
+
+Use the official checksummed deployment or separate browser Update ZIP. The rolling direct-update window is v3.4.1, v3.4.2 and v3.4.3, subject to exact release-package qualification. No new migration from v3.4.3; earlier supported releases still apply their existing pending migrations. Preserve independently restorable database, code, configuration and signing-key backups. For site-specific PHP settings, see [optional native OpenSSH runtime readiness](docs/DEPLOYMENT.md#optional-native-openssh-runtime-readiness). Publication does not update a running Gateway.
+
+[Runtime regression #409](https://github.com/AChWorks/mcp-gateway/issues/409) · [Reviewed implementation #410](https://github.com/AChWorks/mcp-gateway/pull/410) · [Installed acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330).
+
 # MCP Gateway v3.4.3
 
 **Stable v3.4.3 — Concurrent operations, accurate admission accounting and reliable recovery.**
