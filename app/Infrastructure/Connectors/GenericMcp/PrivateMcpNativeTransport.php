@@ -34,13 +34,33 @@ final readonly class PrivateMcpNativeTransport
 
     public static function available(): bool
     {
-        $binary = (string) config('generic_mcp.openssh_binary');
-        $php = PHP_BINDIR.'/php';
+        return self::availabilityProblem() === null;
+    }
 
-        return function_exists('proc_open') && function_exists('proc_terminate')
-            && str_starts_with($binary, '/') && is_executable($binary)
-            && is_executable($php) && is_readable(base_path('app/Infrastructure/Connectors/SshDirect/Runtime/askpass.php'))
-            && is_readable(base_path('app/Infrastructure/Connectors/SshDirect/Runtime/proxy.php'));
+    /**
+     * Optional, in-process preflight only; it does not prove SSH login or
+     * transport execution. PHP filesystem probes may warn under open_basedir.
+     * Treat those specific probe failures like other inaccessible paths, not
+     * as Laravel exceptions. Keep the existing native runtime requirements.
+     */
+    public static function availabilityProblem(): ?string
+    {
+        if (! function_exists('proc_open') || ! function_exists('proc_terminate')) {
+            return 'PHP process execution is unavailable (proc_open or proc_terminate); check the effective disable_functions setting.';
+        }
+        $binary = (string) config('generic_mcp.openssh_binary');
+        if (! str_starts_with($binary, '/') || ! @is_executable($binary)) {
+            return 'The configured OpenSSH executable is not accessible and executable to PHP; check GATEWAY_MCP_OPENSSH_BINARY, filesystem permissions and effective open_basedir.';
+        }
+        if (! @is_executable(PHP_BINDIR.'/php')) {
+            return 'PHP CLI at PHP_BINDIR/php is not accessible and executable to the current PHP runtime; check filesystem permissions and effective open_basedir.';
+        }
+        if (! @is_readable(base_path('app/Infrastructure/Connectors/SshDirect/Runtime/askpass.php'))
+            || ! @is_readable(base_path('app/Infrastructure/Connectors/SshDirect/Runtime/proxy.php'))) {
+            return 'Native OpenSSH runtime helpers are not readable by PHP; check the installed files, permissions and effective open_basedir.';
+        }
+
+        return null;
     }
 
     /**
@@ -53,8 +73,10 @@ final readonly class PrivateMcpNativeTransport
     public function using(PrivateMcpParent $parent, PrivateMcpService $service,
         OutboundHttpBudget $budget, Closure $guard, callable $operation): mixed
     {
-        if (! self::available()) {
-            throw new SshTargetConnectionException('native_ssh_unavailable');
+        if (($problem = self::availabilityProblem()) !== null) {
+            throw new SshTargetConnectionException('native_ssh_unavailable', [
+                'source_error_details' => ['native_runtime' => $problem],
+            ]);
         }
         $deadline = $budget->deadlineNs;
         if ($deadline === null || $deadline <= hrtime(true)) {

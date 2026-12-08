@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport;
 use App\Support\EnvironmentRequirements;
 use Illuminate\Console\Command;
 
@@ -36,6 +37,11 @@ final class GatewayEnvironmentCheck extends Command
         foreach ($checks as $label => $passed) {
             $this->line(sprintf('%s %s', $passed ? '[OK]' : '[FAIL]', $label));
         }
+
+        $problem = PrivateMcpNativeTransport::availabilityProblem();
+        $this->line($problem === null
+            ? '[INFO] Optional native OpenSSH preflight passed in this PHP runtime; actual transport is not tested.'
+            : '[INFO] Optional native OpenSSH unavailable in this PHP runtime: '.$problem);
 
         return in_array(false, $checks, true) ? self::FAILURE : self::SUCCESS;
     }

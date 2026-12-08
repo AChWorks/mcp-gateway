@@ -13,6 +13,7 @@ use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
+use App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpService;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
@@ -21,10 +22,13 @@ use App\Infrastructure\Mcp\OutboundMcpTransport;
 use App\Models\User;
 use App\Support\OperationDiagnostics;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 final class PrivateMcpBindingTest extends TestCase
@@ -171,6 +175,36 @@ final class PrivateMcpBindingTest extends TestCase
         }
     }
 
+    #[RunInSeparateProcess]
+    public function test_restricted_native_runtime_does_not_break_target_pages(): void
+    {
+        $owner = $this->owner();
+        $parent = $this->parent();
+        $child = app(GenericMcpTargetAdapter::class)->register($this->fields(), $owner);
+        $this->actingAs($owner);
+        config()->set('generic_mcp.openssh_binary', '/usr/bin/ssh');
+
+        self::assertTrue(function_exists('proc_open'));
+        self::assertTrue(function_exists('proc_terminate'));
+        self::assertNotFalse(ini_set('open_basedir', base_path().PATH_SEPARATOR.sys_get_temp_dir()));
+
+        $this->get('/admin/targets/create?connector_type=generic_mcp')->assertOk()
+            ->assertSee('The optional native OpenSSH transport is not available');
+        $this->get('/admin/targets/create?connector_type=ssh_direct')->assertOk();
+        $this->get('/admin/targets/'.$parent->target_id)->assertOk();
+        $this->get('/admin/targets/'.$parent->target_id.'/edit')->assertOk();
+        $this->get('/admin/targets/'.$child->target_id)->assertOk()
+            ->assertSee('native_ssh_unavailable');
+        $this->get('/admin/targets/'.$child->target_id.'/edit')->assertOk()
+            ->assertSee('The optional native OpenSSH transport is not available');
+        $child->forceFill(['connection_state' => 'connected'])->save();
+        $result = app(GenericMcpOperations::class)->catalog($owner, $child->target_id);
+        self::assertSame('native_ssh_unavailable', $result['error']);
+        self::assertSame('not_executed', $result['outcome']);
+        self::assertTrue($result['diagnostics']['request_not_sent']);
+        self::assertStringContainsString('open_basedir', $result['diagnostics']['source_error_details']['native_runtime']);
+    }
+
     public function test_optional_native_runtime_failure_preserves_private_ssh_stage(): void
     {
         $owner = $this->owner();
@@ -183,6 +217,120 @@ final class PrivateMcpBindingTest extends TestCase
         self::assertSame('not_executed', $result['outcome']);
         self::assertSame('private_mcp_ssh', $result['diagnostics']['failure_stage']);
         self::assertTrue($result['diagnostics']['request_not_sent']);
+        self::assertStringContainsString('GATEWAY_MCP_OPENSSH_BINARY', $result['diagnostics']['source_error_details']['native_runtime']);
+    }
+
+    public function test_native_readiness_preserves_the_existing_file_requirements(): void
+    {
+        // An executable fixture is sufficient for this preflight; real SSH
+        // execution is independently exercised by SshPrivateMcpFixtureTest.
+        $file = tempnam(sys_get_temp_dir(), 'native-mcp-probe-');
+        self::assertNotFalse($file);
+        try {
+            config()->set('generic_mcp.openssh_binary', $file);
+            chmod($file, 0600);
+            self::assertStringContainsString('OpenSSH executable', (string) PrivateMcpNativeTransport::availabilityProblem());
+            chmod($file, 0700);
+            self::assertNull(PrivateMcpNativeTransport::availabilityProblem());
+            self::assertTrue(PrivateMcpNativeTransport::available());
+            config()->set('generic_mcp.openssh_binary', basename($file));
+            self::assertFalse(PrivateMcpNativeTransport::available());
+        } finally {
+            unlink($file);
+        }
+    }
+
+    #[RunInSeparateProcess]
+    public function test_php_cli_path_blocked_by_real_open_basedir_is_a_controlled_probe_failure(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'native-mcp-probe-');
+        self::assertNotFalse($file);
+        try {
+            chmod($file, 0700);
+            config()->set('generic_mcp.openssh_binary', $file);
+            self::assertNull(PrivateMcpNativeTransport::availabilityProblem());
+            self::assertNotFalse(ini_set('open_basedir', base_path().PATH_SEPARATOR.sys_get_temp_dir()));
+            self::assertStringContainsString('PHP CLI', (string) PrivateMcpNativeTransport::availabilityProblem());
+            self::assertFalse(PrivateMcpNativeTransport::available());
+        } finally {
+            unlink($file);
+        }
+    }
+
+    public function test_native_helpers_missing_or_restricted_do_not_throw(): void
+    {
+        $base = base_path();
+        $directory = sys_get_temp_dir().'/native-mcp-probe-'.bin2hex(random_bytes(8));
+        $helpers = $directory.'/app/Infrastructure/Connectors/SshDirect/Runtime';
+        self::assertTrue(mkdir($helpers, 0700, true));
+        try {
+            $app = $this->app;
+            $app->setBasePath($directory);
+            config()->set('generic_mcp.openssh_binary', PHP_BINDIR.'/php');
+            self::assertStringContainsString('runtime helpers', (string) PrivateMcpNativeTransport::availabilityProblem());
+            self::assertNotFalse(file_put_contents($helpers.'/askpass.php', '<?php'));
+            self::assertStringContainsString('runtime helpers', (string) PrivateMcpNativeTransport::availabilityProblem());
+            self::assertTrue(symlink('/etc/hosts', $helpers.'/proxy.php'));
+            self::assertTrue(PrivateMcpNativeTransport::available());
+            // Keep the restriction in a child PHP process so the fixture
+            // owner can still unlink the blocked symlink during cleanup.
+            $this->app->setBasePath($base);
+            $script = <<<'PHP'
+                require 'vendor/autoload.php';
+                $app = require 'bootstrap/app.php';
+                $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+                $app->setBasePath($argv[1]);
+                config()->set('generic_mcp.openssh_binary', PHP_BINDIR.'/php');
+                if (ini_set('open_basedir', $argv[2]) === false) {
+                    exit(1);
+                }
+                echo App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport::availabilityProblem();
+                PHP;
+            $allowed = implode(PATH_SEPARATOR, [
+                $base, sys_get_temp_dir(), PHP_BINDIR.'/php', (string) realpath(PHP_BINDIR.'/php'),
+            ]);
+            $process = new Process([PHP_BINARY, '-r', $script, '--', $directory, $allowed], $base);
+            $process->mustRun();
+            self::assertStringContainsString('runtime helpers', $process->getOutput());
+        } finally {
+            $this->app->setBasePath($base);
+            @unlink($helpers.'/proxy.php');
+            @unlink($helpers.'/askpass.php');
+            for ($path = $helpers; $path !== dirname($directory); $path = dirname($path)) {
+                @rmdir($path);
+            }
+        }
+    }
+
+    public function test_disabled_process_functions_do_not_break_the_native_probe(): void
+    {
+        $script = <<<'PHP'
+            require 'vendor/autoload.php';
+            $app = require 'bootstrap/app.php';
+            $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+            echo App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport::availabilityProblem();
+            PHP;
+        foreach (['proc_open', 'proc_terminate'] as $function) {
+            $process = new Process([PHP_BINARY, '-d', 'disable_functions='.$function, '-r', $script], base_path());
+            $process->mustRun();
+            self::assertStringContainsString('PHP process execution is unavailable', $process->getOutput());
+        }
+    }
+
+    public function test_gateway_environment_gate_does_not_require_optional_native_transport(): void
+    {
+        $database = config('database.default');
+        try {
+            config()->set('database.default', 'mariadb');
+            config()->set('generic_mcp.openssh_binary', '/nonexistent-fixture-openssh');
+            self::assertSame(0, Artisan::call('gateway:oauth-keygen', ['--force' => true]));
+            self::assertSame(0, Artisan::call('gateway:bridge-client-keygen', ['--force' => true]));
+            self::assertSame(0, Artisan::call('gateway:check'));
+            self::assertStringContainsString('[INFO] Optional native OpenSSH unavailable', Artisan::output());
+            self::assertStringNotContainsString('[FAIL]', Artisan::output());
+        } finally {
+            config()->set('database.default', $database);
+        }
     }
 
     public function test_independent_relay_is_rejected_for_a_private_service(): void

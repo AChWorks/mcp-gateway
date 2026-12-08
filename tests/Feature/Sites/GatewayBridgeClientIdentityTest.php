@@ -6,6 +6,7 @@ use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use Illuminate\Support\Facades\Artisan;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Tests\TestCase;
 
 final class GatewayBridgeClientIdentityTest extends TestCase
@@ -110,6 +111,17 @@ final class GatewayBridgeClientIdentityTest extends TestCase
         } finally {
             @unlink($otherPrivate);
         }
+    }
+
+    #[RunInSeparateProcess]
+    public function test_jwks_reports_unavailable_when_php_cannot_read_configured_signing_key(): void
+    {
+        config()->set('bridge.keys.public', '/etc/hosts');
+        self::assertNotFalse(ini_set('open_basedir', base_path().PATH_SEPARATOR.sys_get_temp_dir()));
+        $this->getJson('/oauth/jwks.json')
+            ->assertStatus(503)
+            ->assertJson(['error' => 'signing_keys_unavailable'])
+            ->assertHeader('Cache-Control', 'no-store, private');
     }
 
     private function base64UrlDecode(string $value): string
