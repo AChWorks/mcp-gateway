@@ -21,6 +21,7 @@ use App\Support\AtomicFileRateLimiter;
 use App\Support\CorrelationId;
 use Illuminate\Cache\RateLimiter as FrameworkRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Console\Events\ArtisanStarting;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
@@ -49,6 +50,21 @@ class AppServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        // Symfony Console uses proc_open/proc_close to discover terminal
+        // dimensions, even for web installer/updater Artisan calls. A host
+        // with proc_open enabled but proc_close disabled must not lose
+        // ordinary console commands just because terminal discovery fails.
+        if (function_exists('proc_open') && ! function_exists('proc_close') && function_exists('putenv')) {
+            $this->app['events']->listen(ArtisanStarting::class, static function (): void {
+                // Symfony's own fallback dimensions; respect explicit values.
+                foreach (['COLUMNS' => '80', 'LINES' => '50'] as $name => $fallback) {
+                    if (getenv($name) === false) {
+                        putenv($name.'='.$fallback);
+                    }
+                }
+            });
+        }
+
         // Check static OAuth identity uniqueness/origin contract at application boot
         // without a DB or remote-network dependency. Deployment health checks the
         // persisted immutable bindings after migrations.

@@ -45,8 +45,20 @@ final readonly class PrivateMcpNativeTransport
      */
     public static function availabilityProblem(): ?string
     {
-        if (! function_exists('proc_open') || ! function_exists('proc_terminate')) {
-            return 'PHP process execution is unavailable (proc_open or proc_terminate); check the effective disable_functions setting.';
+        // These functions are directly used by the request-local SSH
+        // process and its private askpass socket, including cleanup.
+        // Optional FIFO logging and separate CLI-helper capabilities are
+        // deliberately not required of the web PHP process.
+        $missing = [];
+        foreach (['proc_open', 'proc_terminate', 'proc_get_status', 'proc_close',
+            'stream_socket_server', 'stream_socket_accept', 'stream_select',
+            'stream_set_blocking', 'stream_set_timeout'] as $function) {
+            if (! function_exists($function)) {
+                $missing[] = $function;
+            }
+        }
+        if ($missing !== []) {
+            return 'PHP native process or socket support is unavailable ('.implode(', ', $missing).'); check the effective disable_functions setting.';
         }
         $binary = (string) config('generic_mcp.openssh_binary');
         if (! str_starts_with($binary, '/') || ! @is_executable($binary)) {

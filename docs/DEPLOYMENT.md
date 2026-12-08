@@ -76,7 +76,16 @@ diagnostics. No alternative transport is selected automatically.
 For this capability, inspect the **effective PHP runtime serving Gateway**
 (e.g. PHP-FPM or LSAPI), not just an unrestricted root/CLI shell:
 
-- Keep `proc_open` and `proc_terminate` available to that runtime.
+- Keep the existing native process lifecycle functions (`proc_open`,
+  `proc_terminate`, `proc_get_status`, `proc_close`) and private socket/pipe
+  functions (`stream_socket_server`, `stream_socket_accept`, `stream_select`,
+  `stream_set_blocking`, `stream_set_timeout`) available to that runtime.
+  The optional FIFO logging function `posix_mkfifo` is not a prerequisite.
+  Missing functions are named in the optional preflight diagnostic; the
+  separate PHP CLI helpers run with their own effective PHP settings.
+  If only `proc_close` is disabled in the process lifecycle, Artisan
+  avoids Symfony's terminal-size subprocess and retains configured dimensions
+  or Symfony's normal defaults; this does not make native transport available.
 - The configured absolute `GATEWAY_MCP_OPENSSH_BINARY` (default
   `/usr/bin/ssh`) and PHP CLI at that runtime's `PHP_BINDIR/php` must be
   executable and accessible to PHP. The installed
