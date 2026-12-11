@@ -387,6 +387,8 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//form[@id="target-create-form"]//input[@name="current_password"][not(@disabled)][not(ancestor::fieldset[@disabled])])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_auth_secret"][@type="password"][not(@value)])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_spec_file"][@type="file"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="rest_doc_auth_mode"]/option[@value="api_credentials"])'));
+        self::assertSame(0, (int) $xpath->evaluate('count(//form[@id="target-create-form"]//input[@name="reuse_saved_credential"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//button[@data-target-preflight][not(@disabled)])'));
     }
 

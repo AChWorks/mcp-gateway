@@ -188,8 +188,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 && ! array_key_exists('spec_document', $settings) && $config->spec_document === null) {
                 throw new TargetConnectorFailure(__('Select the OpenAPI document to upload.'), 'rest_spec_file', 'invalid_input');
             }
+            $previousDoc = $config->document_auth;
+            $previousDocBinding = $previousDoc['bindings'][0] ?? [];
             if ($settings['spec_url'] !== null && ! array_key_exists('document_auth', $settings)) {
-                $previousDoc = $config->document_auth;
                 $requestedMode = $input['rest_doc_auth_mode'] ?? null;
                 if ($requestedMode === null) {
                     // Omission retains the current document authentication.
@@ -202,23 +203,33 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                         throw new TargetConnectorFailure(__('Review document authentication for the changed description binding.'), 'rest_doc_auth_mode', 'credential_unavailable');
                     }
                 } elseif ($previousDoc === null || ($previousDoc['origin'] ?? null) !== OpenApiDocumentReferences::origin($settings['spec_url'])
-                    || ($previousDoc['bindings'][0]['mode'] ?? null) !== $requestedMode
+                    || ($previousDocBinding['mode'] ?? null) !== $requestedMode
                     || ($requestedMode === 'basic' && isset($input['rest_doc_auth_username'])
-                        && $input['rest_doc_auth_username'] !== ($previousDoc['bindings'][0]['username'] ?? null))
+                        && $input['rest_doc_auth_username'] !== ($previousDocBinding['username'] ?? null))
                     || ($requestedMode === 'api_key'
-                        && (($previousDoc['bindings'][0]['name'] ?? null) !== ($input['rest_doc_key_name'] ?? null)
-                        || ($previousDoc['bindings'][0]['location'] ?? null) !== ($input['rest_doc_key_location'] ?? null)))) {
+                        && ((array_key_exists('rest_doc_key_name', $input)
+                            && $input['rest_doc_key_name'] !== ($previousDocBinding['name'] ?? null))
+                        || (array_key_exists('rest_doc_key_location', $input)
+                            && $input['rest_doc_key_location'] !== ($previousDocBinding['location'] ?? null))))) {
                     throw new TargetConnectorFailure(__('Changing the document authentication requires replacement credentials.'), 'rest_doc_auth_secret', 'credential_unavailable');
                 }
             }
             $document = $settings['document_auth'] ?? null;
             if (is_array($document) && isset($document['bindings'][0])) {
                 $docBinding = $document['bindings'][0];
-                $previousDoc = $config->document_auth;
-                if ($docBinding['mode'] === 'basic' && ($docBinding['username'] ?? null) === null
-                    && ($previousDoc['origin'] ?? null) === $document['origin']
-                    && ($previousDoc['bindings'][0]['mode'] ?? null) === 'basic') {
-                    $docBinding['username'] = $previousDoc['bindings'][0]['username'] ?? null;
+                if (($previousDoc['origin'] ?? null) === $document['origin']
+                    && ($previousDocBinding['mode'] ?? null) === $docBinding['mode']) {
+                    if ($docBinding['mode'] === 'basic' && ($docBinding['username'] ?? null) === null) {
+                        $docBinding['username'] = $previousDocBinding['username'] ?? null;
+                    } elseif ($docBinding['mode'] === 'api_key') {
+                        // Omitted slot metadata retains the registered slot.
+                        // Explicit values still go through normal validation.
+                        foreach (['name' => 'rest_doc_key_name', 'location' => 'rest_doc_key_location'] as $key => $field) {
+                            if (! array_key_exists($field, $input)) {
+                                $docBinding[$key] = $previousDocBinding[$key] ?? null;
+                            }
+                        }
+                    }
                     $settings['document_auth']['bindings'][0] = $docBinding;
                 }
                 try {
