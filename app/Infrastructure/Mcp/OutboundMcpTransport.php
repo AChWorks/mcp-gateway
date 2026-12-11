@@ -647,13 +647,6 @@ final readonly class OutboundMcpTransport
         return $texts === [] ? [] : OperationDiagnostics::safeContext(['source_error_details' => $texts]);
     }
 
-    public static function redactText(string $text, string $authorization): string
-    {
-        $token = str_starts_with($authorization, 'Bearer ') ? substr($authorization, 7) : '';
-
-        return DiagnosticRedactor::text($token !== '' ? str_replace([$authorization, $token], '[redacted]', $text) : $text);
-    }
-
     public static function safeId(mixed $value, string $authorization = '', int $maxBytes = 128): ?string
     {
         $token = str_starts_with($authorization, 'Bearer ') ? substr($authorization, 7) : '';
