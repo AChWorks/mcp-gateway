@@ -151,10 +151,10 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
 
     public function configurationRevision(Target $target): string
     {
-        return $this->editableRevision($target, $this->config($target), $this->credential($target));
+        return $this->configurationRevisionForSnapshot($target, $this->config($target), $this->credential($target));
     }
 
-    private function editableRevision(Target $target, ArvanApiTargetConfig $config, ?TargetCredential $credential): string
+    public function configurationRevisionForSnapshot(Target $target, ArvanApiTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
             'base_url' => $config->base_url,
@@ -177,7 +177,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                 }
                 $config = $this->config($locked);
                 $credential = $this->credential($locked);
-                if (! hash_equals($this->editableRevision($locked, $config, $credential), (string) $input['configuration_revision'])) {
+                if (! hash_equals($this->configurationRevisionForSnapshot($locked, $config, $credential), (string) $input['configuration_revision'])) {
                     throw new InvalidArgumentException('Target configuration changed. Reload to avoid overwriting current credentials.');
                 }
                 $changedBase = ! hash_equals($config->base_url, $base);

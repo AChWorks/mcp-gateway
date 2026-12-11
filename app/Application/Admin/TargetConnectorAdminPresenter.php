@@ -20,9 +20,9 @@ interface TargetConnectorAdminPresenter
     public function registrationStatus(): string;
 
     /**
-     * A configuration presenter may supply editConfigurationRevision from
-     * the same snapshot as its rendered editable fields. Other presenters
-     * use the adapter's existing configurationRevision method.
+     * For the edit route, a presenter with configuration must supply
+     * editConfigurationRevision from the same loaded records as its
+     * editable fields. Use the existing connector revision calculation.
      *
      * @return array<string,mixed>
      */

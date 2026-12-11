@@ -8,6 +8,7 @@ use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpOAuth;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpBinding;
 use App\Infrastructure\Connectors\GenericMcp\PrivateMcpNativeTransport;
@@ -98,8 +99,13 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
             }
         }
 
+        $credential = GenericMcpTargetConfig::credential($target);
+
         return ['genericMcpConfig' => $config,
-            'genericMcpHasCredential' => GenericMcpTargetConfig::credential($target) !== null,
+            'genericMcpHasCredential' => $credential !== null,
+            'editConfigurationRevision' => request()->routeIs('admin.targets.edit') && $config !== null
+                ? app(GenericMcpTargetAdapter::class)->configurationRevisionForSnapshot($target, $config, $credential)
+                : null,
             'oauthStatus' => $oauthStatus, 'oauthProviderStatus' => $providerStatus,
             'genericMcpParentLabel' => $parentLabel, 'genericMcpParentId' => $parentId,
             'genericMcpPrivateService' => $service, 'genericMcpBindingProblem' => $bindingProblem];

@@ -42,6 +42,7 @@ use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use LogicException;
 use RuntimeException;
 
 final class TargetController extends Controller
@@ -382,7 +383,10 @@ final class TargetController extends Controller
         $presenter = $connectorAdmin->forType($target->connector_type);
         $details = $adapter === null ? [] : ($presenter?->details($target) ?? []);
         $hasConfig = $presenter?->hasConfiguration($details) ?? false;
-        $configurationRevision = $hasConfig ? ($details['editConfigurationRevision'] ?? $adapter?->configurationRevision($target)) : null;
+        $configurationRevision = $hasConfig ? ($details['editConfigurationRevision'] ?? null) : null;
+        if ($hasConfig && ! is_string($configurationRevision)) {
+            throw new LogicException('Connector editor did not provide its configuration snapshot revision.');
+        }
         $configurationDraftStale = $configurationRevision !== null
             && $this->reconcileConfigurationDraft(request(), $configurationRevision);
 

@@ -34,7 +34,7 @@ final readonly class SshTargetReconfiguration
     {
         $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->firstOrFail();
 
-        return $this->configurationRevision($target, $config, $this->credential($target));
+        return $this->configurationRevisionForSnapshot($target, $config, $this->credential($target));
     }
 
     /** @param array<string,mixed> $input */
@@ -117,7 +117,7 @@ final readonly class SshTargetReconfiguration
             if ($locked->connector_type !== 'ssh_direct'
                 || ! hash_equals(
                     (string) $input['configuration_revision'],
-                    $this->configurationRevision($locked, $config, $credential),
+                    $this->configurationRevisionForSnapshot($locked, $config, $credential),
                 )) {
                 throw new TargetConnectorFailure(__('The SSH Target changed since this form was opened. Reload and review the current settings.'), 'configuration_revision');
             }
@@ -270,7 +270,7 @@ final readonly class SshTargetReconfiguration
         });
     }
 
-    private function configurationRevision(Target $target, SshTargetConfig $config, ?TargetCredential $credential): string
+    public function configurationRevisionForSnapshot(Target $target, SshTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
             'host' => $config->host,

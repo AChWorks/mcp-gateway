@@ -7,24 +7,31 @@ use App\Application\Targets\SshFileRuntime;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetRegistration;
 use App\Application\Targets\SshVerificationState;
+use App\Application\Targets\TargetConnectorRegistry;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
 use App\Domain\Targets\TargetGroup;
+use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetConfig;
 use App\Infrastructure\Http\DnsResolver;
 use App\Models\User;
 use GuzzleHttp\Promise\PromiseInterface;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use phpseclib4\Crypt\EC;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class TargetConfigurationAdminTest extends TestCase
@@ -556,6 +563,164 @@ final class TargetConfigurationAdminTest extends TestCase
                     && ($details['error_code'] ?? null) === 'unsafe_target';
             },
         );
+    }
+
+    public static function configurationSnapshotConnectors(): array
+    {
+        return [
+            'REST' => ['generic_rest'],
+            'SSH' => ['ssh_direct'],
+            'MCP' => ['generic_mcp'],
+            'ArvanCloud' => ['arvancloud'],
+            'WordPress' => ['wp_ai_bridge'],
+        ];
+    }
+
+    #[DataProvider('configurationSnapshotConnectors')]
+    public function test_configuration_editor_keeps_rendered_fields_and_revision_from_one_snapshot(string $type): void
+    {
+        // This is a local configuration concurrency test, not a credential
+        // reuse, connection verification or downstream authentication test.
+        $this->actingAs($this->user('owner'));
+        $target = Target::query()->create([
+            'target_id' => 'snapshot-fixture', 'display_name' => 'Snapshot fixture',
+            'connector_type' => $type, 'connection_state' => TargetConnectionState::Disconnected,
+        ]);
+        [$config, $viewKey, $column, $field, $updates, $form] = $this->snapshotFixture($target);
+        $config->refresh();
+        $oldValue = $config->getAttribute($column);
+        $newValue = $updates[$column];
+        $adapter = app(TargetConnectorRegistry::class)->forTarget($target);
+        $original = $adapter->configurationRevision($target);
+        $path = '/admin/targets/snapshot-fixture/edit';
+        $interleaved = false;
+
+        // Change only a non-secret fixture record immediately after the
+        // first editable record has been loaded. The GET must not attach
+        // a later revision to its earlier fields.
+        Event::listen('eloquent.retrieved: '.$config::class, static function (Model $loaded) use (
+            $target, $updates, &$interleaved,
+        ): void {
+            if ($interleaved || $loaded->getAttribute('target_record_id') !== $target->getKey()) {
+                return;
+            }
+            $interleaved = true;
+            DB::table($loaded->getTable())->where('target_record_id', $target->getKey())->update($updates);
+        });
+
+        $page = $this->get($path)->assertOk()
+            ->assertViewHas($viewKey, static fn (Model $loaded): bool => $loaded->getAttribute($column) === $oldValue)
+            ->assertViewHas('configurationRevision', $original)
+            ->assertViewHas('editConfigurationRevision', $original);
+        self::assertTrue($interleaved);
+        self::assertSame($original, $this->revision($page->getContent()));
+        $this->assertConfigurationFieldValue($page, $field, $oldValue);
+        $current = $adapter->configurationRevision($target->fresh());
+        self::assertNotSame($original, $current);
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+
+        // The rejected old form must recover with the actual current fields,
+        // never the stale draft accompanied by a newly issued revision.
+        $rejection = $this->from($path)->put('/admin/targets/snapshot-fixture/configuration', [
+            ...$form, $field => $oldValue, 'configuration_revision' => $original,
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect($path)->assertSessionHasErrors('configuration_revision');
+        $recovered = $this->get((string) $rejection->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationDraftStale', true)
+            ->assertViewHas('configurationRevision', $current)
+            ->assertViewHas($viewKey, static fn (Model $loaded): bool => $loaded->getAttribute($column) === $newValue);
+        self::assertSame($newValue, $config->fresh()->getAttribute($column));
+        self::assertSame($current, $this->revision($recovered->getContent()));
+        $this->assertConfigurationFieldValue($recovered, $field, $newValue);
+
+        // A current ordinary save remains usable, with no credential or
+        // provider requests and no spurious revision change.
+        $this->put('/admin/targets/snapshot-fixture/configuration', [
+            ...$form, $field => $newValue, 'configuration_revision' => $current,
+            'current_password' => 'CorrectHorse!234',
+        ])->assertAdminRedirect('/admin/targets/snapshot-fixture')->assertSessionHasNoErrors();
+        self::assertSame($current, $adapter->configurationRevision($target->fresh()));
+        self::assertSame(0, TargetCredential::query()->count());
+        Http::assertNothingSent();
+    }
+
+    /**
+     * Credential-free, disconnected records for testing local editor
+     * concurrency. No downstream transport or secret material is involved.
+     *
+     * @return array{Model,string,string,string,array<string,mixed>,array<string,mixed>}
+     */
+    private function snapshotFixture(Target $target): array
+    {
+        $id = $target->getKey();
+        $old = 'https://old.example.test';
+        $new = 'https://new.example.test';
+
+        return match ($target->connector_type) {
+            'generic_rest' => [
+                GenericRestTargetConfig::query()->create([
+                    'target_record_id' => $id, 'base_url' => $old.'/api', 'auth_mode' => 'none',
+                    'auth_options' => [], 'binding_id' => (string) Str::ulid(),
+                    'reference_origins' => [], 'probe_path' => '/previous',
+                ]),
+                'restConfig', 'probe_path', 'rest_probe_path', ['probe_path' => '/current'],
+                ['rest_base_url' => $old.'/api', 'rest_auth_mode' => 'none', 'rest_spec_source' => 'none'],
+            ],
+            'ssh_direct' => [
+                SshTargetConfig::query()->create([
+                    'target_record_id' => $id, 'host' => 'ssh.example.test', 'port' => 22,
+                    'username' => 'fixture', 'auth_method' => 'password',
+                    'pinned_host_key' => $this->hostKey(),
+                ]),
+                'sshConfig', 'port', 'ssh_port', ['port' => 2222],
+                ['ssh_host' => 'ssh.example.test', 'ssh_username' => 'fixture', 'ssh_auth_method' => 'password',
+                    'ssh_host_key' => $this->hostKey(), 'ssh_trust_confirmed' => 'yes'],
+            ],
+            'generic_mcp' => [
+                GenericMcpTargetConfig::query()->create([
+                    'target_record_id' => $id, 'endpoint_url' => $old.'/mcp',
+                    'auth_mode' => 'none', 'binding_id' => (string) Str::ulid(),
+                ]),
+                'genericMcpConfig', 'endpoint_url', 'mcp_endpoint_url', ['endpoint_url' => $new.'/mcp'],
+                ['mcp_transport' => 'https', 'mcp_auth_mode' => 'none'],
+            ],
+            'arvancloud' => [
+                ArvanApiTargetConfig::query()->create([
+                    'target_record_id' => $id, 'base_url' => $old.'/api', 'probe_path' => '/previous',
+                ]),
+                'arvanConfig', 'probe_path', 'api_probe_path', ['probe_path' => '/current'],
+                ['api_base_url' => $old.'/api'],
+            ],
+            'wp_ai_bridge' => [
+                WpAiBridgeTargetConfig::query()->create([
+                    'target_record_id' => $id, ...$this->wordpressSnapshot($old),
+                ]),
+                'wpConfig', 'base_url', 'base_url', $this->wordpressSnapshot($new), [],
+            ],
+            default => throw new \LogicException('Unknown snapshot fixture.'),
+        };
+    }
+
+    /** @return array<string,string> */
+    private function wordpressSnapshot(string $base): array
+    {
+        return [
+            'base_url' => $base, 'base_url_hash' => hash('sha256', $base),
+            'mcp_resource_url' => $base.'/wp-json/wp-ai-bridge/v1/mcp',
+            'oauth_issuer_url' => $base,
+            'oauth_authorization_url' => $base.'/authorize',
+            'oauth_token_url' => $base.'/token',
+            'oauth_revocation_url' => $base.'/revoke',
+        ];
+    }
+
+    private function assertConfigurationFieldValue(TestResponse $response, string $field, mixed $value): void
+    {
+        $dom = new \DOMDocument;
+        $dom->loadHTML($response->getContent(), LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new \DOMXPath($dom);
+        self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="'.$field.'"])'));
+        self::assertSame((string) $value, $xpath->evaluate('string(//input[@name="'.$field.'"]/@value)'));
     }
 
     private function ssh(): Target
