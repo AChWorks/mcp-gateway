@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use Composer\Autoload\ClassLoader;
+use Illuminate\Foundation\Application;
+
 /**
  * Test-only receipt for the runtime actually loaded in the current PHP
  * request. Never include raw paths, configuration or request data.
@@ -9,11 +12,11 @@ declare(strict_types=1);
 function syntheticRuntimeIdentity(string $root): string
 {
     $root = realpath($root);
-    if ($root === false || ! class_exists(\Illuminate\Foundation\Application::class, false)) {
+    if ($root === false || ! class_exists(Application::class, false)) {
         return 'unavailable';
     }
 
-    $loader = \Composer\Autoload\ClassLoader::getRegisteredLoaders()[$root.'/vendor'] ?? null;
+    $loader = ClassLoader::getRegisteredLoaders()[$root.'/vendor'] ?? null;
     if ($loader === null) {
         return 'unavailable';
     }
@@ -29,7 +32,7 @@ function syntheticRuntimeIdentity(string $root): string
     ksort($classMap, SORT_STRING);
 
     return json_encode([
-        'framework' => \Illuminate\Foundation\Application::VERSION,
+        'framework' => Application::VERSION,
         'classmap_sha256' => hash('sha256', json_encode($classMap, JSON_THROW_ON_ERROR)),
     ], JSON_THROW_ON_ERROR);
 }

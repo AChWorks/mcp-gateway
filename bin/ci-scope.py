@@ -908,7 +908,7 @@ class Plan:
         self.updater()
         self.lint.update(path for path in self.files if matches(
             path, "app/*.php", "bootstrap/*.php", "config/*.php", "database/*.php",
-            "routes/*.php", "tests/*.php", "public/*.php"))
+            "routes/*.php", "tests/*.php", "public/*.php", "bin/*.php"))
 
     def direct_test_references(self, path: str):
         # Explicit domain scopes cover indirect interactions. Add tests with
@@ -1007,7 +1007,7 @@ class Plan:
         if path in (".env.example", "app/Support/SimpleWebInstaller.php") or (matches(path, "app/*", "config/*", "bootstrap/*", "routes/*", "database/*") and contract_changed):
             self.flags.add("configuration")
         if path in self.files and path.endswith(".php") and matches(
-            path, "app/*", "bootstrap/*", "config/*", "database/*", "routes/*", "tests/*", "public/*"
+            path, "app/*", "bootstrap/*", "config/*", "database/*", "routes/*", "tests/*", "public/*", "bin/*"
         ):
             self.lint.add(path)
         if path == "RELEASE_NOTES.md":

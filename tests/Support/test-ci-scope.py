@@ -938,6 +938,21 @@ class RoutingTest(unittest.TestCase):
         self.assertTrue(p["package"])
         self.assertFalse(p["updater"])
 
+    def test_packaging_and_updater_php_files_receive_pint(self):
+        paths = sorted(path for path in self.files if scope.matches(path, "bin/*.php"))
+        self.assertIn("bin/test-v3-updater-runtime-identity.php", paths)
+        for path in paths:
+            with self.subTest(path=path):
+                selected = self.plan(path)
+                self.assertTrue(selected["php"])
+                self.assertEqual([path], selected["lint"])
+                self.assertFalse(selected["tests"])
+                self.assertFalse(selected["analyse"])
+        plan = scope.Plan(self.files)
+        plan.full()
+        self.assertTrue(set(paths).issubset(plan.output()["lint"]))
+        self.assertFalse(self.plan("bin/test-v3-updater-http.sh")["lint"])
+
     def test_fixture_does_not_trigger_independent_reverse_e2e(self):
         p = self.plan("tests/Support/ssh-fixture.sh")
         self.assertTrue(p["ssh_fixture"])
@@ -1051,7 +1066,7 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(path=path):
                 selected = self.plan(path, contract_changed=False)
                 self.assertTrue(all(selected[flag] for flag in flags))
-                self.assertFalse(selected["php"])
+                self.assertEqual(path.endswith(".php"), selected["php"])
                 self.assertTrue(all(scope.remove_proven(selected, selected, selected)[flag] for flag in flags))
         selected = self.plan("bin/test_released_baseline_parity.py", contract_changed=False)
         self.assertTrue(selected["release_metadata"])
