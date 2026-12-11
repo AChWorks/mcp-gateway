@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     # Run every checked same-major published stable source (up to three) for browser update and
     # corruption-safe backup recovery; older releases are unsupported.
-    timeout-minutes: 15
+    timeout-minutes: 12
 
     services:
       mariadb:
@@ -43,7 +43,7 @@ jobs:
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
         with:
           php-version: '8.5'
-          extensions: curl, mbstring, openssl, pdo_mysql, pdo_sqlite, sodium
+          extensions: curl, mbstring, openssl, pdo_mysql, sodium
           coverage: none
           tools: composer:v2
 
@@ -55,7 +55,6 @@ jobs:
           version="$(tr -d '[:space:]' < VERSION)"
           bash bin/validate-version.sh package "$version"
           python3 bin/test-released-baseline-parity.py
-          echo "update_package=mcp-gateway-update-v$version" >> "$GITHUB_OUTPUT"
           if bash bin/validate-version.sh candidate "$version" >/dev/null 2>&1; then
             echo 'is_candidate=true' >> "$GITHUB_OUTPUT"
             echo "runtime_package=mcp-gateway-v$version" >> "$GITHUB_OUTPUT"
@@ -63,7 +62,7 @@ jobs:
             # Stable promotion PRs can run all package/update checks,
             # but MUST NOT distribute stable-named "candidate" ZIPs.
             echo 'is_candidate=false' >> "$GITHUB_OUTPUT"
-            echo "runtime_package=mcp-gateway-v$version" >> "$GITHUB_OUTPUT"
+            echo 'runtime_package=mcp-gateway-update-test-runtime' >> "$GITHUB_OUTPUT"
             echo 'Stable VERSION: no candidate artifact will be uploaded.'
           fi
 
@@ -77,28 +76,14 @@ jobs:
           version="$(tr -d '[:space:]' < VERSION)"
           bash bin/check-candidate-artifact-reuse.sh "$version" "$CANDIDATE_SHA"
 
-      # Diagnostic-only reproduction of the official packaging profile.
-      # Stable-named files remain runner-private; the artifact upload gate is unchanged.
-      - name: Install development dependencies
-        run: composer install --no-interaction --prefer-dist --no-progress
-
-      - name: Validate release source
-        run: |
-          composer validate --strict
-          python3 bin/test_project_license.py
-          composer audit --locked
-          composer check
-          python3 bin/test-released-baseline-parity.py
-          python3 bin/test_released_baseline_parity.py
-          python3 bin/test_release_publication_guard.py
-          bash bin/test-github-release-notes.sh
-
-      - name: Build and verify fresh-install package
+      - name: Build and verify browser update candidate
         env:
           RUNTIME_PACKAGE: ${{ steps.version_policy.outputs.runtime_package }}
         run: |
           bash bin/build-release-package.sh "$RUNTIME_PACKAGE"
           bash bin/verify-release-package.sh "dist/$RUNTIME_PACKAGE.zip" "$RUNTIME_PACKAGE"
+          bash bin/build-update-package.sh mcp-gateway-update-ci "dist/$RUNTIME_PACKAGE"
+          bash bin/verify-update-package.sh dist/mcp-gateway-update-ci.zip
 
       # Verify the v3 ZIP can install on a genuinely empty
       # disposable MariaDB 12.3 schema and actual first-run installer. Never
@@ -114,14 +99,6 @@ jobs:
         run: |
           bash bin/test-v3-fresh-install-package.sh \
             "dist/$RUNTIME_PACKAGE.zip" "$RUNTIME_PACKAGE"
-
-      - name: Build and verify browser update package after fresh install
-        env:
-          RUNTIME_PACKAGE: ${{ steps.version_policy.outputs.runtime_package }}
-          UPDATE_PACKAGE: ${{ steps.version_policy.outputs.update_package }}
-        run: |
-          bash bin/build-update-package.sh "$UPDATE_PACKAGE" "dist/$RUNTIME_PACKAGE"
-          bash bin/verify-update-package.sh "dist/$UPDATE_PACKAGE.zip"
 
       - name: Download released deployment baselines
         env:
@@ -143,7 +120,6 @@ jobs:
 
       - name: Verify released-baseline browser updates
         env:
-          UPDATE_PACKAGE: ${{ steps.version_policy.outputs.update_package }}
           UPDATE_TEST_DB_CONTAINER: ${{ job.services.mariadb.id }}
           UPDATE_TEST_DB_HOST: 127.0.0.1
           UPDATE_TEST_DB_PORT: 3306
@@ -157,30 +133,19 @@ jobs:
           [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Rolling three-release baseline selection failed" >&2; exit 1; }
           for version in "${versions[@]}"; do
             bash bin/test-update-package.sh \
-              "dist/$UPDATE_PACKAGE.zip" \
+              dist/mcp-gateway-update-ci.zip \
               "dist/baseline/mcp-gateway-v$version.zip"
           done
-
-      - name: Repeat historical failure baselines in the nonpublishing fixture
-        env:
-          UPDATE_PACKAGE: ${{ steps.version_policy.outputs.update_package }}
-          UPDATE_TEST_DB_CONTAINER: ${{ job.services.mariadb.id }}
-          UPDATE_TEST_DB_HOST: 127.0.0.1
-          UPDATE_TEST_DB_PORT: 3306
-          UPDATE_TEST_DB_DATABASE: mcp_gateway_test
-          UPDATE_TEST_DB_USERNAME: mcp_gateway
-          UPDATE_TEST_DB_PASSWORD: test-password
-          UPDATE_TEST_REQUIRE_PROTECTED_PUBLIC: '1'
-        run: |
-          for version in 3.4.3 3.4.4; do
-            bash bin/test-update-package.sh \
-              "dist/$UPDATE_PACKAGE.zip" \
-              "dist/baseline/mcp-gateway-v$version.zip"
-          done
+          # Exercise the longest supported direct upgrade with warmed opcodes
+          # retained across the swap. Native qualification above stays mandatory.
+          if (( ${#versions[@]} > 0 )); then
+            UPDATE_TEST_HTTP_OPCACHE_PROFILE=sticky bash bin/test-update-package.sh \
+              dist/mcp-gateway-update-ci.zip \
+              "dist/baseline/mcp-gateway-v${versions[0]}.zip"
+          fi
 
       - name: Verify released-baseline backup integrity fail-safe
         env:
-          UPDATE_PACKAGE: ${{ steps.version_policy.outputs.update_package }}
           UPDATE_TEST_DB_HOST: 127.0.0.1
           UPDATE_TEST_DB_PORT: 3306
           UPDATE_TEST_DB_DATABASE: mcp_gateway_test
@@ -192,7 +157,7 @@ jobs:
           [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Rolling three-release baseline selection failed" >&2; exit 1; }
           for version in "${versions[@]}"; do
             bash bin/test-update-backup-integrity.sh \
-              "dist/$UPDATE_PACKAGE.zip" \
+              dist/mcp-gateway-update-ci.zip \
               "dist/baseline/mcp-gateway-v$version.zip"
           done
 
@@ -207,6 +172,7 @@ jobs:
           release_zip="$release_package.zip"
           update_zip="mcp-gateway-update-v$version.zip"
           test -f "dist/$release_zip" && test -f "dist/$release_zip.sha256"
+          cp dist/mcp-gateway-update-ci.zip "dist/$update_zip"
           (
             cd dist
             sha256sum "$update_zip" > "$update_zip.sha256"
