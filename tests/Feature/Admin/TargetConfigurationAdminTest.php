@@ -315,6 +315,46 @@ final class TargetConfigurationAdminTest extends TestCase
         self::assertSame('password', SshTargetConfig::query()->sole()->auth_method);
     }
 
+    public function test_ssh_account_edit_preserves_local_authority_and_requires_fresh_verification(): void
+    {
+        $owner = $this->user('owner');
+        $this->actingAs($owner);
+        $target = $this->ssh();
+        $config = SshTargetConfig::query()->sole();
+        $credential = TargetCredential::query()->sole();
+        $revision = $this->editRevision($target->target_id);
+        $target->forceFill(['connection_state' => TargetConnectionState::Connected,
+            'connected_at' => now(), 'last_tested_at' => now()])->save();
+
+        // Configuration-only fixture: no socket, authentication or command.
+        $beforeMaterial = hash('sha256', json_encode(app(SshTargetVault::class)->open($target, $config, $credential), JSON_THROW_ON_ERROR));
+        $this->put('/admin/targets/ssh-demo/configuration', $this->sshUpdate($revision, [
+            'ssh_username' => 'fixture-next',
+        ]))->assertSessionHasErrors('ssh_auth_method');
+        self::assertSame($credential->dispatchFingerprint(), $credential->fresh()->dispatchFingerprint());
+        self::assertSame($config->username, $config->fresh()->username);
+
+        $this->put('/admin/targets/ssh-demo/configuration', $this->sshUpdate($revision, [
+            'ssh_username' => 'fixture-next', 'reuse_saved_credential' => 'yes',
+        ]))->assertAdminRedirect('/admin/targets/ssh-demo')->assertSessionHasNoErrors();
+        $current = SshTargetConfig::query()->sole();
+        $saved = TargetCredential::query()->sole();
+        self::assertSame($target->getKey(), $current->target_record_id);
+        self::assertSame('fixture-next', $current->username);
+        self::assertSame($config->pinned_host_key, $current->pinned_host_key);
+        self::assertSame($credential->getKey(), $saved->getKey());
+        self::assertSame($credential->authority_revision + 1, $saved->authority_revision);
+        self::assertNotSame($credential->dispatchFingerprint(), $saved->dispatchFingerprint());
+        self::assertTrue(hash_equals($beforeMaterial, hash('sha256', json_encode(
+            app(SshTargetVault::class)->open($target, $current, $saved), JSON_THROW_ON_ERROR))));
+        self::assertSame(TargetConnectionState::Disconnected, $target->fresh()->connection_state);
+        self::assertNull($target->fresh()->last_tested_at);
+        self::assertNull($current->observed_at);
+        self::assertNotSame($revision, $this->editRevision($target->target_id));
+        self::assertSame(1, $target->credentials()->count());
+        Http::assertNothingSent();
+    }
+
     public function test_noop_owner_ssh_edit_does_not_invalidate_verified_login_or_reencrypt_secrets(): void
     {
         $this->actingAs($this->user('owner'));

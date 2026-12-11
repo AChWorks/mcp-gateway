@@ -5,6 +5,9 @@ declare(strict_types=1);
 use App\Application\Targets\RestOAuthAccess;
 use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
+use App\Domain\Targets\TargetCredential;
+use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
+use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
 use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
@@ -301,6 +304,7 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
         $catalogReuse = $mode === 'direct'
             ? qualifyInstalledRestCatalogReuse($root, $static, $owner, $adapter, $call, $invoke, $check)
             : null;
+        $arvanReuse = $mode === 'direct' ? qualifyInstalledArvanEdit($root, $owner, $check) : null;
         $wireRequests = count($events()) - count($before);
         $observedChannels = $channels() - $channelStart;
         $check($wireRequests > 0 && $observedChannels === ($mode === 'relay' ? $wireRequests : 0),
@@ -315,12 +319,52 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             'numeric_exact_text_and_redacted_mutation' => true, 'binary_bytes' => strlen($bytes), 'binary_sha256' => hash('sha256', $bytes),
             'target_owned_oauth_cached_and_reacquired' => true, 'mutation_no_replay' => true,
             'api_document_owner_reuse' => $catalogReuse,
+            'arvan_compatible_edit' => $arvanReuse,
             'service_document_grant_reuse_and_recovery' => $mode === 'direct',
             'service_registration_reapproved_without_reentry' => $mode === 'relay',
             'scoped_operator_checked' => $mode === 'direct', 'personal_oauth' => $personal, 'gateway_peer_https_requests' => $wireRequests,
             'observed_peer_socks_channels' => $observedChannels];
     } finally {
         $client->disconnect();
+    }
+}
+
+/** Verify a normal read-only Arvan probe on the existing synthetic HTTPS peer. */
+function qualifyInstalledArvanEdit(string $root, User $owner, Closure $check): array
+{
+    $adapter = app(ArvanApiTargetAdapter::class);
+    $authorize = static fn (): bool => $owner->fresh()?->access_enabled === true;
+    $input = ['api_base_url' => 'https://11.22.33.48/rest/arvan/v1', 'api_probe_path' => '/health'];
+    $target = $adapter->register([
+        ...$input, 'target_id' => 'mixed-arvan-edit', 'display_name' => 'Disposable Arvan edit',
+        'api_key' => installedRestSecret($root, 'arvan'),
+    ], $owner, $authorize);
+    $credential = static fn (): TargetCredential => $target->credentials()->targetOwned()->sole();
+    try {
+        $adapter->test($target, $authorize);
+        $target->refresh();
+        $check($target->getRawOriginal('connection_state') === 'connected', 'Initial Arvan fixture authentication failed.');
+        $before = $credential();
+        $next = 'https://11.22.33.48/rest/arvan/v2';
+        $adapter->updateConfiguration($target, [
+            ...$input, 'api_base_url' => $next, 'configuration_revision' => $adapter->configurationRevision($target),
+            'reuse_saved_credential' => 'yes',
+        ], $authorize, $owner);
+        $target->refresh();
+        $current = $credential();
+        $config = ArvanApiTargetConfig::query()->where('target_record_id', $target->getKey())->sole();
+        $check($config?->base_url === $next && $current->getKey() === $before->getKey()
+            && $current->authority_revision === $before->authority_revision + 1
+            && $target->getRawOriginal('connection_state') === 'disconnected',
+            'Arvan fixture edit did not preserve record identity and reset verification.');
+        $adapter->test($target, $authorize);
+        $check($target->fresh()->getRawOriginal('connection_state') === 'connected',
+            'Edited Arvan fixture did not authenticate.');
+
+        return ['compatible_edit_verified' => true, 'same_credential_record' => true, 'fresh_probe' => true];
+    } finally {
+        // Remove only the record created by this disposable fixture stage.
+        $target->delete();
     }
 }
 

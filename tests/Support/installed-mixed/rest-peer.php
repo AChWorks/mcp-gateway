@@ -118,6 +118,15 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
         $record('head');
         $reply($auth === '' && $cookie === '' ? 401 : 400);
     }
+    // Independent read-only Arvan-shaped peer in the existing fixture.
+    if (in_array($path, ['/rest/arvan/v1/health', '/rest/arvan/v2/health'], true)) {
+        $record('arvan health');
+        if ($method !== 'GET' || $cookie !== ''
+            || ! hash_equals('Apikey '.installedRestSecret($root, 'arvan'), $auth)) {
+            $reply(401);
+        }
+        $reply(200, ['status' => true]);
+    }
     if (str_starts_with($path, '/rest/service/')) {
         $suffix = substr($path, strlen('/rest/service'));
         $record('service '.$method.' '.(in_array($suffix, ['/health', '/reject', '/openapi.json'], true) ? $suffix : '/unexpected'));

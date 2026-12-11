@@ -5,11 +5,14 @@ namespace Tests\Feature\Targets;
 use App\Application\Mcp\OperationDiagnosticsMcpToolHandlers;
 use App\Application\Mcp\SshCommandMcpToolHandlers;
 use App\Application\Operations\OperationalSettings;
+use App\Application\Targets\SshTargetConnectionService;
+use App\Application\Targets\SshTargetReconfiguration;
 use App\Application\Targets\SshTargetRegistration;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
+use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -67,6 +70,38 @@ final class SshCommandFixtureTest extends TestCase
         self::assertSame('/wA=', $result['result']['stdout']);
         self::assertSame(2, $result['result']['stdout_bytes']);
         self::assertSame(0, $result['result']['exit_code']);
+    }
+
+    public function test_saved_fixture_key_passphrase_correction_allows_normal_verification(): void
+    {
+        // Only the existing disposable loopback peer and fixture account.
+        // Exercise the ordinary Verify workflow, not command execution.
+        $owner = $this->owner();
+        $target = app(SshTargetRegistration::class)->register(
+            'ssh-passphrase-fixture', 'Passphrase fixture', 'fixture.example.test',
+            (int) $this->env('SSH_FIXTURE_PORT_MODERN'), $this->env('SSH_FIXTURE_USER'),
+            trim((string) file_get_contents($this->env('SSH_FIXTURE_ED25519_HOST_PUB'))),
+            'private_key', (string) file_get_contents($this->env('SSH_FIXTURE_RSA_LOGIN_KEY')), null,
+        );
+        $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->sole();
+        $credential = $target->credentials()->sole();
+        $edit = app(SshTargetReconfiguration::class);
+        self::assertTrue($edit->update($target, [
+            'configuration_revision' => $edit->revision($target),
+            'ssh_host' => $config->host, 'ssh_port' => $config->port,
+            'ssh_username' => $config->username, 'ssh_host_key' => $config->pinned_host_key,
+            'ssh_trust_confirmed' => 'yes', 'ssh_auth_method' => 'private_key',
+            'ssh_passphrase' => $this->env('SSH_FIXTURE_KEY_PASSPHRASE'),
+        ], static fn (): bool => $owner->fresh()?->access_enabled === true, $owner));
+        $current = $target->credentials()->sole();
+        self::assertSame($credential->getKey(), $current->getKey());
+        self::assertSame($credential->authorityFingerprint(), $current->authorityFingerprint());
+        self::assertNotSame($credential->materialFingerprint(), $current->materialFingerprint());
+        self::assertSame(TargetConnectionState::Disconnected, $target->fresh()->connection_state);
+        self::assertSame($config->username, $config->fresh()->username);
+        self::assertSame($config->pinned_host_key, $config->fresh()->pinned_host_key);
+        self::assertSame('127.0.0.1', app(SshTargetConnectionService::class)->test($target->fresh()));
+        self::assertSame(TargetConnectionState::Connected, $target->fresh()->connection_state);
     }
 
     public function test_owner_512_kib_stdout_and_stderr_windows_preserve_real_remote_exit(): void

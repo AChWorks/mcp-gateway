@@ -26,11 +26,11 @@ if (str_starts_with($path, '/rest/') || $path === '/.well-known/oauth-authorizat
 }
 require __DIR__.'/generic-mcp-oauth-peer.php';
 $personal = InstalledPersonalOAuthPeer::handle($root, $request);
-if ($personal === null && ! in_array($path, ['/modern', '/legacy'], true)) {
+if ($personal === null && ! in_array($path, ['/modern', '/modern/', '/legacy'], true)) {
     http_response_code(404);
     exit;
 }
-$modern = $personal !== null || $path === '/modern';
+$modern = $personal !== null || in_array($path, ['/modern', '/modern/'], true);
 $authorization = $request->getHeaderLine('Authorization');
 $secret = trim((string) file_get_contents($root.'/secrets/generic-mcp-token'));
 if ($personal === null && (($modern && ($secret === '' || ! hash_equals('Bearer '.$secret, $authorization)))
