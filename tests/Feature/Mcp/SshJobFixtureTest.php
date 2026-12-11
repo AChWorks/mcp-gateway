@@ -1251,9 +1251,11 @@ SH;
         $jobs = app(SshJobCoordinator::class);
         // Only this disposable Job delays its TERM handler. The actual
         // systemd Stop outlives the Gateway's existing 8s native command
-        // deadline. No transport result or production manager is modified.
+        // deadline. The finite handler must not be shortened by another
+        // TERM during the control-group signal sweep. No transport result
+        // or production manager is modified.
         $script = <<<'SH'
-trap 'printf stop-observed > "$0.term"; sleep 12; exit 0' TERM
+trap 'trap "" TERM; printf stop-observed > "$0.term"; sleep 12; exit 0' TERM
 printf ready > "$0.ready"
 while :; do sleep 1; done
 SH;
@@ -1273,11 +1275,14 @@ SH;
 
         $began = hrtime(true);
         $cancel = $jobs->cancel($owner, $target->target_id, $client, $id);
-        self::assertSame('cancel_requested', $cancel['status'], json_encode($cancel));
-        self::assertSame('outcome_unknown', $cancel['remote_error_code'] ?? null, json_encode($cancel));
+        $elapsed = hrtime(true) - $began;
+        $receipt = DB::table('ssh_command_jobs')->where('id', $id)->value('cancel_stop_acknowledged_at');
+        $diagnostic = json_encode(['cancel' => $cancel, 'elapsed_ms' => intdiv($elapsed, 1_000_000), 'stop_receipt_present' => $receipt !== null]);
+        self::assertSame('cancel_requested', $cancel['status'], $diagnostic);
+        self::assertSame('outcome_unknown', $cancel['remote_error_code'] ?? null, $diagnostic);
         self::assertFalse($cancel['complete']);
-        self::assertGreaterThanOrEqual(7_000_000_000, hrtime(true) - $began);
-        self::assertNull(DB::table('ssh_command_jobs')->where('id', $id)->value('cancel_stop_acknowledged_at'));
+        self::assertGreaterThanOrEqual(7_000_000_000, $elapsed, $diagnostic);
+        self::assertNull($receipt, $diagnostic);
 
         // The signal marker is independent positive evidence of actual
         // dispatch, rather than a pre-dispatch TCP refusal. Wait for actual

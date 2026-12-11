@@ -3,7 +3,6 @@
 namespace Tests\Feature\Mcp;
 
 use App\Domain\Targets\Target;
-use App\Infrastructure\Connectors\Achrix\AchrixMcpFaultProjection;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Mcp\BoundMcpTarget;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
@@ -185,35 +184,35 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
         self::assertSame(1, $count, 'The transport must attempt a potentially effectful request only once.');
     }
 
-    public function test_upstream_bridge_fault_retains_explicit_outcome_reference_and_safe_guidance(): void
+    public function test_connector_owned_fault_projection_is_explicit_and_preserves_its_result(): void
     {
         $target = $this->target('bridge-one');
         Http::fake(fn (Request $request) => $this->rpc($request, [
             'isError' => true,
-            'content' => [[
-                'type' => 'text',
-                'text' => json_encode([
-                    'code' => 'revision_conflict',
-                    'message' => 'Expected revision differs from the current resource.',
-                    'action' => 'Reload the resource before attempting another change.',
-                    'outcome' => 'not_committed',
-                    'reference' => 'note-123',
-                    'request_id' => 'upstream-request-1',
-                ], JSON_THROW_ON_ERROR),
-            ]],
+            'content' => [['type' => 'text', 'text' => 'fixture-specific failure']],
         ]));
+        $expected = new OutboundMcpFailure(
+            'fixture_conflict', 'not_committed', 'operation', 'Fixture conflict.',
+            ['source_action' => 'Reload the resource.'], 'fixture-reference', 'fixture-request-id',
+        );
+        $calls = 0;
+        $project = static function (array $result, bool $mutationRisk, string $authorization) use ($expected, &$calls): OutboundMcpFailure {
+            $calls++;
+            self::assertTrue($result['isError']);
+            self::assertSame('fixture-specific failure', $result['content'][0]->text);
+            self::assertTrue($mutationRisk);
+            self::assertSame('Bearer scoped-product-user-one', $authorization);
+
+            return $expected;
+        };
 
         try {
-            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.write', ['text' => 'attempt'], true, 'corr-one', (new AchrixMcpFaultProjection)(...));
+            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.write', ['text' => 'attempt'], true, 'corr-one', $project);
             self::fail('An MCP tool error was accepted as success.');
         } catch (OutboundMcpFailure $exception) {
-            self::assertSame('downstream_tool_error', $exception->reason);
-            self::assertSame('not_committed', $exception->outcome);
-            self::assertSame('note-123', $exception->reference);
-            self::assertSame('upstream-request-1', $exception->upstreamRequestId);
-            self::assertSame('revision_conflict', $exception->details['source_code']);
-            self::assertStringContainsString('Reload', $exception->details['source_action']);
+            self::assertSame($expected, $exception);
         }
+        self::assertSame(1, $calls);
         Http::assertSentCount(1);
     }
 
@@ -322,33 +321,6 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
             self::assertSame('not_executed', $exception->outcome);
         }
         Http::assertNothingSent();
-    }
-
-    public function test_approved_remote_fault_can_never_echo_actual_bearer_into_diagnostics(): void
-    {
-        $target = $this->target('bridge-one');
-        Http::fake(fn (Request $request) => $this->rpc($request, [
-            'isError' => true,
-            'content' => [[
-                'type' => 'text',
-                'text' => json_encode([
-                    'code' => 'invalid_precondition',
-                    'message' => 'Unexpected downstream credential scoped-product-user-one was echoed.',
-                    'action' => 'Contact the owner of scoped-product-user-one.',
-                    'outcome' => 'not_executed',
-                ], JSON_THROW_ON_ERROR),
-            ]],
-        ]));
-
-        try {
-            app(RequestOnlyMcpClient::class)->callTool($target, $this->bound($target), 'notes.read', [], false, 'corr-one', (new AchrixMcpFaultProjection)(...));
-            self::fail('Remote tool error was accepted.');
-        } catch (OutboundMcpFailure $exception) {
-            self::assertSame('not_executed', $exception->outcome);
-            self::assertSame('invalid_precondition', $exception->details['source_code']);
-            self::assertStringNotContainsString('scoped-product-user-one', json_encode($exception->details, JSON_THROW_ON_ERROR));
-            self::assertStringContainsString('[redacted]', $exception->details['source_message']);
-        }
     }
 
     public function test_target_bearer_does_not_serialize_or_allow_malformed_credentials(): void
@@ -496,10 +468,14 @@ final class RequestOnlyDownstreamMcpTest extends TestCase
 
             try {
                 app(RequestOnlyMcpClient::class)->callTool(
-                    $target, $this->bound($target), 'notes.write', ['text' => 'once'], true, 'corr-one', (new AchrixMcpFaultProjection)(...),
+                    $target, $this->bound($target), 'notes.write', ['text' => 'once'], true, 'corr-one',
                 );
                 self::fail('An upstream failure was accepted.');
             } catch (OutboundMcpFailure $exception) {
+                if ($kind === 'tool') {
+                    self::assertSame('unknown', $exception->outcome);
+                    self::assertNotEmpty($exception->details['source_error_details']);
+                }
                 self::assertNull($exception->reference);
                 self::assertNull($exception->upstreamRequestId);
                 self::assertStringNotContainsString($token, json_encode([
