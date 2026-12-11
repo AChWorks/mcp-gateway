@@ -79,7 +79,7 @@
 @can('targets.configure', $target)
 @if (! empty($configurationRevision))
     <details id="target-connection-settings" class="panel panel-wide target-enrollment admin-collapsible-panel"
-        @if (session('target_configuration_failed') || ($errors->any() && old('configuration_revision') !== null)
+        @if ($configurationDraftStale || session('target_configuration_failed') || ($errors->any() && old('configuration_revision') !== null)
             || (in_array($target->connector_type, ['arvancloud', 'generic_rest'], true) && request()->query('section') === 'api-connection')
             || ($target->connector_type === 'generic_mcp' && request()->query('section') === 'mcp-connection')) open @endif>
         <summary><h2 class="admin-disclosure-heading">{{ __('Advanced connector connection settings') }}</h2></summary>

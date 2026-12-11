@@ -2,6 +2,7 @@
 
 namespace App\Application\Admin;
 
+use App\Application\Targets\WpAiBridgeTargetReconfiguration;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
@@ -42,15 +43,20 @@ final class WordpressTargetAdminPresenter implements TargetConnectorAdminPresent
         $id = $target->getKey();
         $credential = TargetCredential::query()->targetOwned()
             ->where('target_record_id', $id)->where('connector_type', 'wp_ai_bridge')
-            ->where('purpose', WpAiBridgeTargetVault::PURPOSE)->first(['id']);
+            ->where('purpose', WpAiBridgeTargetVault::PURPOSE)->first(['id', 'authority_revision']);
         $revocation = DownstreamOAuthStore::targetRevocationIntents()
             ->where('target_record_id', $id)
             ->first(['id', 'kind', 'phase', 'credential_id', 'generation', 'token_total', 'token_confirmed', 'created_at', 'updated_at']);
         $refresh = DownstreamOAuthStore::targetRefreshIntents()
             ->where('target_record_id', $id)->first(['id', 'created_at']);
 
+        $config = WpAiBridgeTargetConfig::query()->where('target_record_id', $id)->first();
+
         return [
-            'wpConfig' => WpAiBridgeTargetConfig::query()->where('target_record_id', $id)->first(),
+            'wpConfig' => $config,
+            'editConfigurationRevision' => request()->routeIs('admin.targets.edit') && $config !== null
+                ? app(WpAiBridgeTargetReconfiguration::class)->configurationRevisionForSnapshot($target, $config, $credential)
+                : null,
             'hasCredential' => $credential !== null,
             // Read-only, non-secret expiry and generation help avoid offering
             // a cancellation action when local proof already makes it impossible.

@@ -17,6 +17,17 @@ function installedRestEvents(string $root): array
     return is_file($path) ? (file($path, FILE_IGNORE_NEW_LINES) ?: []) : [];
 }
 
+/** Small read-only document used only by the disposable fixture. */
+function installedRestCatalogDocument(): array
+{
+    return ['openapi' => '3.1.0', 'info' => ['title' => 'Fixture catalog', 'version' => '1'],
+        'paths' => ['/items/{id}' => ['get' => ['parameters' => [
+            ['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']],
+            ['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true,
+                'schema' => ['type' => 'array', 'items' => ['$ref' => '../catalog-types.json#/Tag']]],
+        ], 'responses' => ['200' => ['description' => 'Fixture']]]]]];
+}
+
 function installedRestPeer(string $root, ServerRequestInterface $request): never
 {
     $path = $request->getUri()->getPath();
@@ -55,9 +66,24 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
         file_put_contents($root.'/peer/rest-current-token', $token, LOCK_EX);
         $reply(200, ['token_type' => 'Bearer', 'access_token' => $token, 'expires_in' => 3600, 'scope' => 'read']);
     }
+    if (in_array($path, ['/rest/public/openapi.json', '/rest/catalog-types.json'], true)) {
+        $record($path === '/rest/catalog-types.json' ? 'catalog public reference' : 'catalog public root');
+        if ($method !== 'GET' || $auth !== '' || $cookie !== '') {
+            $reply(400);
+        }
+        $reply(200, $path === '/rest/catalog-types.json' ? ['Tag' => ['type' => 'string']] : installedRestCatalogDocument());
+    }
     if (in_array($path, ['/rest/spec.json', '/rest/types.json'], true)) {
         $record($path === '/rest/spec.json' ? 'spec' : 'ref');
-        if ($method !== 'GET' || $cookie !== '' || ! hash_equals('Bearer '.installedRestSecret($root, 'document'), $auth)) {
+        $headerMode = $root.'/peer/rest-document-header';
+        $header = is_file($headerMode)
+            ? (trim((string) file_get_contents($headerMode)) === 'updated' ? 'X-Fixture-Document-Updated' : 'X-Fixture-Document')
+            : null;
+        $documentValue = installedRestSecret($root, 'document');
+        $valid = $header === null
+            ? hash_equals('Bearer '.$documentValue, $auth)
+            : $auth === '' && hash_equals($documentValue, $request->getHeaderLine($header));
+        if ($method !== 'GET' || $cookie !== '' || ! $valid) {
             $reply(401);
         }
         if ($path === '/rest/types.json') {
@@ -92,13 +118,28 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
         $record('head');
         $reply($auth === '' && $cookie === '' ? 401 : 400);
     }
+    // Independent read-only Arvan-shaped peer in the existing fixture.
+    if (in_array($path, ['/rest/arvan/v1/health', '/rest/arvan/v2/health'], true)) {
+        $record('arvan health');
+        if ($method !== 'GET' || $cookie !== ''
+            || ! hash_equals('Apikey '.installedRestSecret($root, 'arvan'), $auth)) {
+            $reply(401);
+        }
+        $reply(200, ['status' => true]);
+    }
     if (str_starts_with($path, '/rest/service/')) {
         $suffix = substr($path, strlen('/rest/service'));
-        $record('service '.$method.' '.(in_array($suffix, ['/health', '/reject'], true) ? $suffix : '/unexpected'));
+        $record('service '.$method.' '.(in_array($suffix, ['/health', '/reject', '/openapi.json'], true) ? $suffix : '/unexpected'));
         $tokenFile = $root.'/peer/rest-current-token';
         $token = is_file($tokenFile) ? trim((string) file_get_contents($tokenFile)) : '';
         if ($token === '' || $cookie !== '' || ! hash_equals('Bearer '.$token, $auth)) {
             $reply(401);
+        }
+        if ($suffix === '/openapi.json' && $method === 'GET') {
+            $reply(200, ['openapi' => '3.1.0', 'info' => ['title' => 'Service catalog', 'version' => '1'],
+                'paths' => ['/health' => ['get' => ['parameters' => [
+                    ['name' => 'probe', 'in' => 'query', 'schema' => ['type' => 'string']],
+                ], 'responses' => ['200' => ['description' => 'Fixture']]]]]]);
         }
         if ($suffix === '/reject' && $method === 'POST') {
             header('WWW-Authenticate: Bearer error="invalid_token"');
@@ -111,10 +152,13 @@ function installedRestPeer(string $root, ServerRequestInterface $request): never
     }
     if (str_starts_with($path, '/rest/api/')) {
         $suffix = substr($path, strlen('/rest/api'));
-        $record('api '.$method.' '.(in_array($suffix, ['/health', '/items/item-1', '/binary', '/form', '/media', '/numbers'], true) ? $suffix : '/unexpected'));
-        $secret = installedRestSecret($root, 'api');
+        $record('api '.$method.' '.(in_array($suffix, ['/health', '/items/item-1', '/binary', '/form', '/media', '/numbers', '/openapi.json'], true) ? $suffix : '/unexpected'));
+        $secret = installedRestSecret($root, is_file($root.'/peer/rest-api-rotated') ? 'api-rotated' : 'api');
         if (! hash_equals('Bearer '.$secret, $auth) || ! hash_equals('fixture_auth='.installedRestSecret($root, 'cookie'), $cookie)) {
             $reply(401);
+        }
+        if ($suffix === '/openapi.json' && $method === 'GET') {
+            $reply(200, installedRestCatalogDocument());
         }
         if ($suffix === '/health' && $method === 'GET') {
             $reply(200, ['healthy' => true]);

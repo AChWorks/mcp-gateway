@@ -7,11 +7,13 @@ use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\TargetConnectorFailure;
+use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
@@ -554,6 +556,599 @@ final class RestApiConnectorTest extends TestCase
         self::assertSame('user_oauth', GenericRestTargetConfig::forTarget($target)->auth_mode);
         self::assertNull(GenericRestTargetConfig::credential($target));
         Http::assertSentCount(2);
+    }
+
+    public function test_configuration_revision_uses_the_rendered_configuration_snapshot(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $original = $adapter->configurationRevision($target);
+
+        $this->actingAs($owner)->get('/admin/targets/rest-fixture/edit?section=api-connection')
+            ->assertOk()->assertViewHas('configurationRevision', $original)
+            ->assertViewHas('editConfigurationRevision', $original);
+
+        // A later ordinary settings edit must not retroactively change the
+        // revision of the configuration snapshot already rendered.
+        GenericRestTargetConfig::query()->whereKey($target->getKey())->update(['probe_path' => '/health']);
+        self::assertSame($original, $adapter->configurationRevisionForSnapshot($target, $config, null));
+        self::assertNotSame($original, $adapter->configurationRevision($target));
+    }
+
+    public function test_configuration_recovery_does_not_overlay_a_stale_probe_draft_on_a_new_revision(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $path = '/admin/targets/rest-fixture/edit?section=api-connection';
+        $page = $this->actingAs($owner)->get($path)->assertOk();
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+        $original = $adapter->configurationRevision($target);
+
+        // A newer, unrelated non-secret settings edit succeeds first.
+        $adapter->updateConfiguration($target, $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/current',
+        ]));
+        $current = $adapter->configurationRevision($target);
+        self::assertNotSame($original, $current);
+        $result = $this->from($path)->put('/admin/targets/rest-fixture/configuration', $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/older-draft',
+            'current_password' => 'CorrectHorse!234',
+        ]))->assertAdminRedirect($path)->assertSessionHasErrors('configuration_revision');
+
+        $this->get((string) $result->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationRevision', $current)
+            ->assertSee('value="/current"', false)
+            ->assertDontSee('value="/older-draft"', false);
+        self::assertSame('/current', GenericRestTargetConfig::forTarget($target)->probe_path);
+        Http::assertNothingSent();
+    }
+
+    public function test_configuration_draft_recovery_checks_revision_even_after_early_validation_failure(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $path = '/admin/targets/rest-fixture/edit?section=api-connection';
+        $page = $this->actingAs($owner)->get($path)->assertOk();
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+        $original = $adapter->configurationRevision($target);
+
+        $draft = $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/draft',
+            'rest_spec_source' => 'invalid', 'current_password' => 'CorrectHorse!234',
+        ]);
+        $reject = fn () => $this->from($path)->put('/admin/targets/rest-fixture/configuration', $draft)
+            ->assertAdminRedirect($path)->assertSessionHasErrors('rest_spec_source');
+        $same = $reject();
+        $this->get((string) $same->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationDraftStale', false)
+            ->assertSee('value="/draft"', false);
+        $later = $reject();
+
+        // The rejected POST was current when sent, but a second tab saves
+        // before the first tab claims its one-use validation feedback.
+        $adapter->updateConfiguration($target, $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/newer',
+        ]));
+        $this->get((string) $later->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationDraftStale', true)
+            ->assertSee('value="/newer"', false)
+            ->assertSee('The previous draft was not applied.')
+            ->assertDontSee('value="/draft"', false);
+        Http::assertNothingSent();
+    }
+
+    public function test_separate_document_authentication_is_retained_on_unrelated_settings_edits(): void
+    {
+        [$target] = $this->fixture([
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => 'fixture-document-value',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $catalogRevision = GenericRestTargetConfig::forTarget($target)->catalogRevision();
+        $edit = fn (array $fields) => $this->input([
+            'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            ...$fields,
+        ]);
+        $adapter->updateConfiguration($target, $edit(['rest_probe_path' => '/health']));
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $adapter->updateConfiguration($target, $edit([
+            'rest_probe_path' => '/ready', 'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => '',
+        ]));
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $adapter->updateConfiguration($target, $edit(['rest_doc_auth_mode' => 'none']));
+        self::assertNull(GenericRestTargetConfig::forTarget($target)->document_auth);
+        self::assertNotSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        Http::assertNothingSent();
+    }
+
+    public function test_ordinary_rest_recovery_preserves_target_access_and_separate_catalog(): void
+    {
+        $fields = [
+            'rest_auth_mode' => 'bearer', 'rest_probe_path' => '/health',
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_reference_origins' => 'https://schema.example.test',
+        ];
+        [$target, $owner] = $this->fixture([
+            ...$fields, 'rest_auth_secret' => 'fixture-original',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => 'fixture-document',
+            'ai_guidance' => 'Preserve this fixture guidance.',
+        ]);
+        $group = TargetGroup::query()->create(['name' => 'Recovery fixture scope']);
+        DB::table('target_group_targets')->insert(['target_group_id' => $group->id, 'target_record_id' => $target->id]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $catalogRevision = GenericRestTargetConfig::forTarget($target)->catalogRevision();
+        $route = $target->transportAuthorityFingerprint();
+        $expected = 'fixture-original';
+        Http::fake(function (Request $request) use (&$expected) {
+            self::assertSame('https://api.example.test/v1/health', $request->url());
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer '.$expected));
+
+            return Http::response(['accepted' => true]);
+        });
+
+        $this->actingAs($owner);
+        $base = '/admin/targets/'.$target->target_id;
+        $this->post($base.'/test', ['rest_check' => 'authenticated'])->assertAdminRedirect($base);
+        self::assertSame('connected', $target->fresh()->getRawOriginal('connection_state'));
+        $this->post($base.'/disconnect')->assertAdminRedirect($base);
+        self::assertNull(GenericRestTargetConfig::credential($target));
+        self::assertSame('disconnected', $target->fresh()->getRawOriginal('connection_state'));
+        Http::assertSentCount(1);
+
+        $this->get($base.'/edit?section=api-connection')->assertOk()->assertDontSee('fixture-original');
+        $this->put($base.'/configuration', $this->input([
+            ...$fields, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_auth_secret' => 'fixture-reconfigured', 'current_password' => 'CorrectHorse!234',
+        ]))->assertAdminRedirect($base);
+        self::assertNotNull(GenericRestTargetConfig::credential($target));
+        self::assertSame('disconnected', $target->fresh()->getRawOriginal('connection_state'));
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        self::assertSame('/health', GenericRestTargetConfig::forTarget($target)->probe_path);
+        self::assertSame($target->id, Target::query()->sole()->id);
+        self::assertSame($target->target_id, $target->fresh()->target_id);
+        self::assertSame($target->display_name, $target->fresh()->display_name);
+        self::assertSame($target->ai_guidance, $target->fresh()->ai_guidance);
+        self::assertSame($route, $target->fresh()->transportAuthorityFingerprint());
+        $this->assertDatabaseHas('target_group_targets', ['target_group_id' => $group->id, 'target_record_id' => $target->id]);
+        Http::assertSentCount(1);
+
+        $expected = 'fixture-reconfigured';
+        $this->post($base.'/test', ['rest_check' => 'authenticated'])->assertAdminRedirect($base);
+        self::assertSame('connected', $target->fresh()->getRawOriginal('connection_state'));
+        Http::assertSentCount(2);
+    }
+
+    public function test_primary_key_edit_retains_omitted_metadata_at_the_registered_binding(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'api_key', 'rest_key_location' => 'header',
+            'rest_key_name' => 'X-Fixture', 'rest_auth_secret' => 'fixture-original',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $credential = GenericRestTargetConfig::credential($target);
+        $edit = fn (array $changes = []) => $this->input([
+            'rest_auth_mode' => 'api_key',
+            'configuration_revision' => $adapter->configurationRevision($target),
+            ...$changes,
+        ]);
+
+        $adapter->updateConfiguration($target, $edit(['rest_probe_path' => '/health']));
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->auth_options, $current->auth_options);
+        self::assertSame($config->binding_id, $current->binding_id);
+        self::assertSame('/health', $current->probe_path);
+        self::assertSame($credential->dispatchFingerprint(), GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        Http::assertNothingSent();
+
+        $expected = 'fixture-original';
+        Http::fake(function (Request $request) use (&$expected) {
+            self::assertSame('https://api.example.test/v1/health', $request->url());
+            self::assertTrue($request->hasHeader('X-Fixture', $expected));
+
+            return Http::response(['accepted' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/health')['ok']);
+
+        $adapter->updateConfiguration($target, $edit([
+            'rest_probe_path' => '/health', 'rest_auth_secret' => 'fixture-replacement',
+        ]));
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->auth_options, $current->auth_options);
+        self::assertNotSame($credential->dispatchFingerprint(), GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        self::assertSame($config->base_url, $current->base_url);
+        Http::assertSentCount(1);
+
+        $expected = 'fixture-replacement';
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/health')['ok']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_separate_document_key_edit_retains_omitted_metadata_and_validates_replacement(): void
+    {
+        $fields = [
+            'rest_auth_mode' => 'bearer', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/openapi.json', 'rest_doc_auth_mode' => 'api_key',
+        ];
+        [$target, $owner] = $this->fixture([
+            ...$fields, 'rest_auth_secret' => 'fixture-api-value',
+            'rest_doc_key_location' => 'header', 'rest_doc_key_name' => 'X-Document',
+            'rest_doc_auth_secret' => 'fixture-document-original',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $revision = GenericRestTargetConfig::forTarget($target)->catalogRevision();
+        $apiFingerprint = GenericRestTargetConfig::credential($target)->dispatchFingerprint();
+        $edit = fn (array $changes = []) => $this->input([
+            ...$fields, 'configuration_revision' => $adapter->configurationRevision($target), ...$changes,
+        ]);
+        $name = 'X-Document';
+        $value = 'fixture-document-original';
+        Http::fake(function (Request $request) use (&$name, &$value) {
+            self::assertSame('https://spec.example.test/openapi.json', $request->url());
+            self::assertTrue($request->hasHeader($name, $value));
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response(['openapi' => '3.1.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+                'paths' => ['/items' => ['get' => ['responses' => ['200' => ['description' => 'OK']]]]]]);
+        });
+        $check = fn () => self::assertTrue(app(RestApiOperations::class)->catalog($owner, $target->target_id)['ok']);
+
+        $adapter->updateConfiguration($target, $edit());
+        self::assertSame($revision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $check();
+
+        $adapter->updateConfiguration($target, $edit(['rest_doc_auth_secret' => 'fixture-document-rotated']));
+        $value = 'fixture-document-rotated';
+        $check();
+
+        $revision = GenericRestTargetConfig::forTarget($target)->catalogRevision();
+        try {
+            $adapter->updateConfiguration($target, $edit(['rest_doc_key_name' => 'X-Document-Next']));
+            self::fail('Changing a separate document binding without its replacement was accepted.');
+        } catch (TargetConnectorFailure $exception) {
+            self::assertSame('credential_unavailable', $exception->reason);
+        }
+        self::assertSame($revision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $check();
+
+        $adapter->updateConfiguration($target, $edit([
+            'rest_doc_key_name' => 'X-Document-Next', 'rest_doc_auth_secret' => 'fixture-document-next',
+        ]));
+        $name = 'X-Document-Next';
+        $value = 'fixture-document-next';
+        $check();
+        self::assertSame($apiFingerprint, GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+    }
+
+    public function test_separate_document_edit_requires_its_own_owner_reuse_selection(): void
+    {
+        $fields = [
+            'rest_auth_mode' => 'bearer', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/openapi.json', 'rest_doc_auth_mode' => 'api_key',
+        ];
+        [$target, $owner] = $this->fixture([
+            ...$fields, 'rest_auth_secret' => 'fixture-api-value',
+            'rest_doc_key_location' => 'header', 'rest_doc_key_name' => 'X-Document',
+            'rest_doc_auth_secret' => 'fixture-document-value',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $original = $config->document_auth;
+        $catalogRevision = $config->catalogRevision();
+        $apiFingerprint = GenericRestTargetConfig::credential($target)->dispatchFingerprint();
+        $revision = $adapter->configurationRevision($target);
+        $edit = fn (array $changes = []) => $this->input([
+            ...$fields, 'configuration_revision' => $revision,
+            'rest_doc_key_name' => 'X-Document-Updated', ...$changes,
+        ]);
+
+        foreach ([
+            [$edit(['reuse_saved_credential' => 'yes']), $owner],
+            [$edit(['rest_doc_reuse_saved_credential' => 'yes']), null],
+            [$edit(['rest_doc_reuse_saved_credential' => 'yes', 'rest_spec_url' => 'https://other.example.test/openapi.json']), $owner],
+            [$edit(['rest_doc_reuse_saved_credential' => 'yes', 'rest_doc_auth_mode' => 'bearer']), $owner],
+        ] as [$input, $actor]) {
+            try {
+                $adapter->updateConfiguration($target, $input, actor: $actor);
+                self::fail('An incompatible or unapproved document edit was accepted.');
+            } catch (TargetConnectorFailure $exception) {
+                self::assertSame('credential_unavailable', $exception->reason);
+            }
+            self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        }
+
+        // Ordinary same-binding save: no rotation or API change.
+        $adapter->updateConfiguration($target, $edit([
+            'rest_doc_key_name' => 'X-Document', 'rest_doc_reuse_saved_credential' => 'yes',
+        ]), actor: $owner);
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+
+        // Test the local Admin configuration transaction only. No provider
+        // request or changed-binding dispatch is made by this fixture.
+        $this->actingAs($owner)->put('/admin/targets/rest-fixture/configuration', $edit([
+            'rest_doc_reuse_saved_credential' => 'yes', 'current_password' => 'wrong-fixture-password',
+        ]))->assertSessionHasErrors('current_password');
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'rest_doc_reuse_saved_credential' => 'yes', 'current_password' => 'CorrectHorse!234',
+        ]))->assertAdminRedirect('/admin/targets/rest-fixture');
+
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->spec_url, $current->spec_url);
+        self::assertSame($original['origin'], $current->document_auth['origin']);
+        self::assertSame('X-Document-Updated', $current->document_auth['bindings'][0]['name']);
+        self::assertSame('header', $current->document_auth['bindings'][0]['location']);
+        self::assertTrue(hash_equals($original['bindings'][0]['secret'], $current->document_auth['bindings'][0]['secret']));
+        self::assertNotSame($catalogRevision, $current->catalogRevision());
+        self::assertSame($apiFingerprint, GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        self::assertSame($config->binding_id, $current->binding_id);
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'rest_doc_reuse_saved_credential' => 'yes', 'current_password' => 'CorrectHorse!234',
+        ]))->assertSessionHasErrors('configuration_revision');
+        self::assertSame($current->catalogRevision(), GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        Http::assertNothingSent();
+    }
+
+    public function test_blank_basic_document_username_retains_the_existing_account_during_replacement(): void
+    {
+        $fields = [
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_doc_auth_mode' => 'basic',
+        ];
+        [$target] = $this->fixture([
+            ...$fields, 'rest_doc_auth_username' => 'fixture-document-user',
+            'rest_doc_auth_secret' => 'fixture-original',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $adapter->updateConfiguration($target, $this->input([
+            ...$fields, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_doc_auth_username' => null,
+        ]));
+        self::assertSame($config->catalogRevision(), GenericRestTargetConfig::forTarget($target)->catalogRevision());
+
+        $adapter->updateConfiguration($target, $this->input([
+            ...$fields, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_doc_auth_username' => null, 'rest_doc_auth_secret' => 'fixture-replacement',
+        ]));
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->spec_url, $current->spec_url);
+        self::assertSame('fixture-document-user', $current->document_auth['bindings'][0]['username']);
+        self::assertNotSame($config->catalogRevision(), $current->catalogRevision());
+        Http::assertNothingSent();
+    }
+
+    public function test_saved_credentials_can_be_edited_independently_without_reentering_other_bindings(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'basic', 'rest_auth_username' => 'fixture-user', 'rest_auth_secret' => 'fixture-initial',
+            'rest_extra_auth' => [
+                ['mode' => 'api_key', 'location' => 'header', 'name' => 'X-First', 'secret' => 'fixture-first'],
+                ['mode' => 'api_key', 'location' => 'header', 'name' => 'X-Second', 'secret' => 'fixture-second'],
+            ],
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $edit = fn (array $fields = []) => $this->input([
+            'rest_auth_mode' => 'basic', 'configuration_revision' => $adapter->configurationRevision($target), ...$fields,
+        ]);
+        $this->actingAs($owner)->get('/admin/targets/rest-fixture/edit?section=api-connection')
+            ->assertOk()->assertSee('Saved additional credential 1')->assertSee('Saved additional credential 2')
+            ->assertDontSee('fixture-initial')->assertDontSee('fixture-first')->assertDontSee('fixture-second')
+            ->assertDontSee('fixture-user');
+        $primary = 'fixture-initial';
+        $first = 'fixture-first';
+        $second = 'fixture-second';
+        $third = null;
+        Http::fake(function (Request $request) use (&$primary, &$first, &$second, &$third) {
+            self::assertTrue($request->hasHeader('Authorization', 'Basic '.base64_encode('fixture-user:'.$primary)));
+            foreach (['X-First' => $first, 'X-Second' => $second, 'X-Third' => $third] as $name => $value) {
+                self::assertTrue($value === null ? ! $request->hasHeader($name) : $request->hasHeader($name, $value));
+            }
+
+            return Http::response(['accepted' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        $check = fn () => self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items')['ok']);
+        $check();
+        $original = GenericRestTargetConfig::credential($target)->dispatchFingerprint();
+        $adapter->updateConfiguration($target, $edit());
+        self::assertSame($original, GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        $adapter->updateConfiguration($target, $edit(['rest_auth_secret' => 'fixture-primary-updated']));
+        $primary = 'fixture-primary-updated';
+        $check();
+        $revision = $adapter->configurationRevision($target);
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'current_password' => 'CorrectHorse!234',
+            'rest_saved_auth' => [1 => ['secret' => 'fixture-first-updated']],
+        ]))->assertAdminRedirect('/admin/targets/rest-fixture');
+        $first = 'fixture-first-updated';
+        $check();
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'current_password' => 'CorrectHorse!234', 'configuration_revision' => $revision,
+            'rest_saved_auth' => [1 => ['remove' => '1']],
+        ]))->assertSessionHasErrors('configuration_revision');
+        $check();
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'current_password' => 'CorrectHorse!234',
+            'rest_saved_auth' => [1 => ['remove' => '1', 'secret' => 'fixture-conflicting']],
+        ]))->assertSessionHasErrors('rest_saved_auth');
+        self::assertStringNotContainsString('fixture-conflicting', json_encode(session()->getOldInput()));
+        $check();
+        $adapter->updateConfiguration($target, $edit([
+            'rest_saved_auth' => [2 => ['remove' => '1']],
+            'rest_extra_auth' => [['mode' => 'api_key', 'location' => 'header', 'name' => 'X-Third', 'secret' => 'fixture-third']],
+        ]));
+        $second = null;
+        $third = 'fixture-third';
+        $check();
+    }
+
+    public function test_live_description_reuses_current_api_authentication_without_forwarding_to_references(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-current-token',
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://api.example.test/openapi.json',
+            'rest_doc_auth_mode' => 'api_credentials', 'rest_reference_origins' => 'https://schema.example.test',
+        ]);
+        $token = 'fixture-current-token';
+        Http::fake(function (Request $request) use (&$token) {
+            $url = $request->url();
+            if (in_array($url, ['https://api.example.test/openapi.json', 'https://api.example.test/v1/items'], true)) {
+                self::assertTrue($request->hasHeader('Authorization', 'Bearer '.$token));
+            } else {
+                self::assertFalse($request->hasHeader('Authorization'));
+            }
+
+            return match ($url) {
+                'https://api.example.test/openapi.json' => Http::response([
+                    'openapi' => '3.1.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+                    'paths' => ['/items' => ['$ref' => 'items.json']],
+                ]),
+                'https://api.example.test/items.json' => Http::response([
+                    'get' => ['parameters' => [['$ref' => 'https://schema.example.test/parameter.json']],
+                        'responses' => ['200' => ['description' => 'OK']]],
+                ]),
+                'https://schema.example.test/parameter.json' => Http::response(['name' => 'optional', 'in' => 'query', 'schema' => ['type' => 'string']]),
+                'https://api.example.test/v1/items' => Http::response(['accepted' => true]),
+                default => Http::response([], 404),
+            };
+        });
+        $ops = app(RestApiOperations::class);
+        $check = function () use ($ops, $owner, $target, &$token): void {
+            $result = $ops->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/items');
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertTrue($result['definition_projections'][0]['complete'], json_encode($result));
+            self::assertStringNotContainsString($token, json_encode($result));
+            self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []])['ok']);
+        };
+        $check();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $edit = [
+            'rest_auth_mode' => 'bearer', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://api.example.test/openapi.json',
+            'rest_doc_auth_mode' => 'api_credentials', 'rest_reference_origins' => 'https://schema.example.test',
+        ];
+        $before = GenericRestTargetConfig::forTarget($target)->catalogRevision();
+        $omitted = $edit;
+        unset($omitted['rest_doc_auth_mode']);
+        $adapter->updateConfiguration($target, $this->input([...$omitted, 'configuration_revision' => $adapter->configurationRevision($target)]));
+        self::assertSame($before, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $adapter->updateConfiguration($target, $this->input([...$edit, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_auth_secret' => 'fixture-rotated-token']));
+        $token = 'fixture-rotated-token';
+        self::assertSame($before, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        self::assertSame(['origin' => 'https://api.example.test', 'source' => 'api_credentials'], GenericRestTargetConfig::forTarget($target)->document_auth);
+        $check();
+        $this->actingAs($owner)->put('/admin/targets/rest-fixture/configuration', $this->input([
+            ...$edit, 'rest_spec_url' => 'https://schema.example.test/other.json', 'current_password' => 'CorrectHorse!234',
+            'configuration_revision' => $adapter->configurationRevision($target),
+        ]))->assertSessionHasErrors('rest_doc_auth_mode');
+        self::assertSame($before, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+    }
+
+    public function test_service_oauth_document_reuse_observes_invalid_token_and_reacquires_without_reentry(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'client_credentials', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://api.example.test/openapi.json', 'rest_doc_auth_mode' => 'api_credentials',
+        ]);
+        $oauth = app(GenericRestOAuth::class);
+        $metadata = ['issuer' => 'https://auth.example.test', 'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']];
+        $oauth->configure($target, fn () => true, $oauth->revision($target), $metadata['issuer'], $metadata,
+            'fixture-client', 'client_secret_basic', 'fixture-client-private', ['read'], null);
+        $tokens = 0;
+        $reject = false;
+        Http::fake(function (Request $request) use (&$tokens, &$reject) {
+            if ($request->url() === 'https://auth.example.test/token') {
+                $tokens++;
+                self::assertTrue($request->hasHeader('Authorization', 'Basic '.base64_encode('fixture-client:fixture-client-private')));
+
+                return Http::response(['token_type' => 'Bearer', 'access_token' => 'fixture-service-'.$tokens, 'expires_in' => 3600]);
+            }
+            self::assertSame('https://api.example.test/openapi.json', $request->url());
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-service-'.$tokens));
+            if ($reject) {
+                return Http::response([], 401, ['WWW-Authenticate' => 'Bearer error="invalid_token"']);
+            }
+
+            return Http::response(['openapi' => '3.1.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+                'paths' => ['/items' => ['get' => ['responses' => ['200' => ['description' => 'OK']]]]]]);
+        });
+        $ops = app(RestApiOperations::class);
+        self::assertTrue($ops->catalog($owner, $target->target_id)['ok']);
+        self::assertSame(1, $tokens);
+        $reject = true;
+        self::assertFalse($ops->catalog($owner, $target->target_id)['ok']);
+        self::assertSame(1, $tokens);
+        $reject = false;
+        self::assertTrue($ops->catalog($owner, $target->target_id)['ok']);
+        self::assertSame(2, $tokens);
+        DownstreamOAuthProfile::invalidateConfiguredRoute($target);
+        $oauth->configure($target, fn () => true, $oauth->revision($target), $metadata['issuer'], $metadata,
+            'fixture-client', 'client_secret_basic', null, ['read'], null);
+        self::assertTrue($ops->catalog($owner, $target->target_id)['ok']);
+        self::assertSame(3, $tokens);
+    }
+
+    public function test_oauth_route_reapproval_preserves_registration_without_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials']);
+        $oauth = app(GenericRestOAuth::class);
+        $routes = app(TargetTransportBinding::class);
+        $metadata = ['issuer' => 'https://auth.example.test', 'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']];
+        $guard = static fn (): bool => $owner->access_enabled;
+        Http::fake();
+        $oauth->configure($target, $guard, $oauth->revision($target), $metadata['issuer'], $metadata,
+            'fixture-client', 'client_secret_basic', Str::random(32), ['read'], null);
+        $initial = DownstreamOAuthProfile::forTarget($target);
+        self::assertNotNull($initial);
+        $registration = hash('sha256', json_encode($initial->encrypted_profile['registration'], JSON_THROW_ON_ERROR));
+        $binding = GenericRestTargetConfig::forTarget($target)->binding_id;
+        $targetId = $target->getKey();
+        self::assertTrue($initial->matches($target, $binding));
+
+        // A saved route record only: no listener, tunnel or remote provider.
+        $relay = ConnectionRelay::query()->create([
+            'relay_id' => 'metadata-fixture', 'display_name' => 'Metadata fixture',
+            'control_host' => 'relay.example.test', 'control_port' => 22, 'control_user' => 'fixture',
+            'control_host_key' => 'ssh-ed25519 '.base64_encode(pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat('a', 32)),
+            'local_socks_port' => 46081,
+        ]);
+        DB::table('connection_relays')->where('id', $relay->id)->update(['enabled' => true]);
+
+        $previous = $initial;
+        foreach ([$relay->relay_id, null] as $selection) {
+            $target->refresh();
+            self::assertTrue($routes->change($target, $routes->revision($target), $selection));
+            $target->refresh();
+            $unapproved = DownstreamOAuthProfile::forTarget($target);
+            self::assertNotNull($unapproved);
+            self::assertFalse($unapproved->matches($target, $binding));
+            self::assertSame('', $unapproved->route_hash);
+            self::assertSame($targetId, $target->getKey());
+            self::assertSame($binding, GenericRestTargetConfig::forTarget($target)->binding_id);
+
+            $oauth->configure($target, $guard, $oauth->revision($target), $metadata['issuer'], $metadata,
+                'fixture-client', 'client_secret_basic', null, ['read'], null);
+            $approved = DownstreamOAuthProfile::forTarget($target);
+            self::assertNotNull($approved);
+            self::assertTrue($approved->matches($target, $binding));
+            self::assertNotSame($previous->revision, $approved->revision);
+            self::assertSame($initial->callback_key, $approved->callback_key);
+            self::assertNotSame($previous->encrypted_profile['grant_binding'], $approved->encrypted_profile['grant_binding']);
+            self::assertTrue(hash_equals($registration, hash('sha256', json_encode(
+                $approved->encrypted_profile['registration'], JSON_THROW_ON_ERROR))));
+            $previous = $approved;
+        }
+
+        self::assertSame(1, DownstreamOAuthProfile::query()->whereKey($targetId)->count());
+        self::assertSame(0, $target->credentials()->count());
+        Http::assertNothingSent();
     }
 
     public function test_external_document_references_and_authentication_are_independent_of_api_authority(): void

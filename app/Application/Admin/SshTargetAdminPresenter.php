@@ -2,6 +2,7 @@
 
 namespace App\Application\Admin;
 
+use App\Application\Targets\SshTargetReconfiguration;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
@@ -50,15 +51,20 @@ final class SshTargetAdminPresenter implements TargetConnectorAdminPresenter
         $id = $target->getKey();
         $config = SshTargetConfig::query()->where('target_record_id', $id)->first();
 
+        $credential = TargetCredential::query()->targetOwned()
+            ->where('target_record_id', $id)->where('connector_type', 'ssh_direct')
+            ->where('purpose', SshTargetVault::PURPOSE)->first(['id', 'authority_revision']);
+
         return [
             'sshConfig' => $config,
+            'editConfigurationRevision' => request()->routeIs('admin.targets.edit') && $config !== null
+                ? app(SshTargetReconfiguration::class)->configurationRevisionForSnapshot($target, $config, $credential)
+                : null,
             'managedReverse' => SshManagedReverseEnrollment::query()->where('target_record_id', $id)->first(),
             'sshFingerprint' => $config instanceof SshTargetConfig
                 ? SshHostKeyPin::fromLine($config->pinned_host_key)->fingerprint()
                 : null,
-            'sshHasCredential' => TargetCredential::query()->targetOwned()
-                ->where('target_record_id', $id)->where('connector_type', 'ssh_direct')
-                ->where('purpose', SshTargetVault::PURPOSE)->exists(),
+            'sshHasCredential' => $credential !== null,
         ];
     }
 

@@ -56,8 +56,36 @@ function qualifyGenericMcpSeed(string $root, string $mode): array
             }
         }
         $adapter->test($target);
+        $reused = false;
+        if ($mode === 'register' && $profile === 'modern') {
+            $state = json_decode((string) file_get_contents($root.'/secrets/state.json'), true, 512, JSON_THROW_ON_ERROR);
+            $owner = User::query()->findOrFail($state['owner_id']);
+            $original = GenericMcpTargetConfig::credential($target);
+            $config = GenericMcpTargetConfig::forTarget($target);
+            $targetId = $target->getKey();
+            // The existing HTTPS peer serves the same fixture on both
+            // canonical paths. This is a normal connection verification.
+            $next = $config->endpoint_url.'/';
+            $adapter->updateConfiguration($target, [
+                'configuration_revision' => $adapter->configurationRevision($target),
+                'mcp_endpoint_url' => $next, 'mcp_auth_mode' => 'bearer',
+                'reuse_saved_credential' => 'yes',
+            ], static fn (): bool => $owner->fresh()?->access_enabled === true, $owner);
+            $target->refresh();
+            $saved = GenericMcpTargetConfig::credential($target);
+            if ($original === null || $saved === null || $saved->getKey() !== $original->getKey()
+                || $saved->authority_revision !== $original->authority_revision + 1
+                || GenericMcpTargetConfig::forTarget($target)?->endpoint_url !== $next
+                || $target->getRawOriginal('connection_state') !== 'disconnected'
+                || $target->getKey() !== $targetId) {
+                throw new RuntimeException('Generic MCP compatible edit did not preserve record identity and reset verification.');
+            }
+            $adapter->test($target);
+            $reused = true;
+        }
         $records[$profile] = ['target' => $id, 'route' => $target->fresh()->transportKind(),
-            'connected' => $target->fresh()->getRawOriginal('connection_state') === 'connected'];
+            'connected' => $target->fresh()->getRawOriginal('connection_state') === 'connected',
+            'compatible_endpoint_edit_verified' => $reused];
         if (! $records[$profile]['connected']) {
             throw new RuntimeException('Generic connection was not verified.');
         }

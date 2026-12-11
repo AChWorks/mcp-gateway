@@ -7,6 +7,7 @@ use App\Application\Targets\TargetConfigurationRevision;
 use App\Application\Targets\TargetConnectorAdapter;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
+use App\Application\Targets\TargetCredentialReuse;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEndpointReachability;
 use App\Application\Targets\TargetEnrollmentPreflight;
@@ -144,15 +145,16 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             'api_spec_url' => ['nullable', 'string', 'url:https', 'max:1024'],
             'api_probe_path' => ['nullable', 'string', 'max:1024', 'starts_with:/'],
             'api_key' => ['nullable', 'string', 'max:4096'],
+            ...TargetCredentialReuse::configurationRules(),
         ];
     }
 
     public function configurationRevision(Target $target): string
     {
-        return $this->editableRevision($target, $this->config($target), $this->credential($target));
+        return $this->configurationRevisionForSnapshot($target, $this->config($target), $this->credential($target));
     }
 
-    private function editableRevision(Target $target, ArvanApiTargetConfig $config, ?TargetCredential $credential): string
+    public function configurationRevisionForSnapshot(Target $target, ArvanApiTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
             'base_url' => $config->base_url,
@@ -168,24 +170,27 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             $spec = $this->validatedSpec($input['api_spec_url'] ?? null);
             $probe = $this->validatedProbe($input['api_probe_path'] ?? null);
 
-            DB::transaction(function () use ($target, $input, $base, $spec, $probe, $authorize): void {
+            DB::transaction(function () use ($target, $input, $base, $spec, $probe, $authorize, $actor): void {
                 $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
                 if ($authorize !== null && ! $authorize()) {
                     throw new TargetConnectorFailure(__('This action is unauthorized.'), null, 'forbidden');
                 }
                 $config = $this->config($locked);
                 $credential = $this->credential($locked);
-                if (! hash_equals($this->editableRevision($locked, $config, $credential), (string) $input['configuration_revision'])) {
+                if (! hash_equals($this->configurationRevisionForSnapshot($locked, $config, $credential), (string) $input['configuration_revision'])) {
                     throw new InvalidArgumentException('Target configuration changed. Reload to avoid overwriting current credentials.');
                 }
                 $changedBase = ! hash_equals($config->base_url, $base);
                 $changedProbe = $config->probe_path !== $probe;
                 $newKey = (string) ($input['api_key'] ?? '');
                 if ($changedBase && $newKey === '') {
-                    throw new TargetConnectorFailure(
-                        __('Changing the API base URL requires a new Machine User API key. Enter it below and save again.'),
-                        'api_key', 'invalid_input',
-                    );
+                    if ($credential === null || ! TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->base_url, $base)) {
+                        throw new TargetConnectorFailure(
+                            __('Changing the API base URL requires a Machine User API key or explicitly approved reuse on the same HTTPS origin.'),
+                            'api_key', 'invalid_input',
+                        );
+                    }
+                    $newKey = $this->vault->open($locked, $config, $credential);
                 }
                 $config->forceFill(['base_url' => $base, 'spec_url' => $spec, 'probe_path' => $probe])->save();
                 if ($newKey !== '') {

@@ -83,6 +83,14 @@ final class TargetConfigurationController extends Controller
      */
     private function safeInput(Request $request, array $fields): array
     {
-        return TargetFormInput::replayable($request, $fields);
+        $revision = $request->input('configuration_revision');
+
+        // A safe draft is meaningful only with the revision it was submitted
+        // against. Never flash arbitrary input as a revision identifier.
+        return [
+            ...TargetFormInput::replayable($request, $fields),
+            'configuration_revision' => is_string($revision) && preg_match('/\A[a-f0-9]{64}\z/D', $revision) === 1
+                ? $revision : '',
+        ];
     }
 }

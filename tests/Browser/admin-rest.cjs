@@ -10,8 +10,8 @@ const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
 
 async function layout(page, label) {
-    await page.waitForFunction(() => document.readyState === 'complete' &&
-        getComputedStyle(document.querySelector('main')).display !== 'none');
+    await page.waitForLoadState('load');
+    await page.locator('main').waitFor({state: 'visible'});
     for (const width of [360, 390, 768, 1440]) {
         await page.setViewportSize({width, height: 950});
         for (const colorScheme of ['light', 'dark']) {
@@ -141,6 +141,53 @@ async function serviceWorkflow(page, variant) {
     console.log('PASS: REST service ' + variant + ': server validation, discovery, blank retention, rotation, rejected token/no GET, recovery, local disconnect, no secret echo');
 }
 
+// Presentation-only coverage for the independent document credential.
+async function documentEditor(page, variant) {
+    const id = 'browser-rest-document-' + variant;
+    const target = base + '/admin/targets/' + id;
+    const create = name => page.locator('#rest-create-' + name);
+    await page.goto(base + '/admin/targets/create?connector_type=generic_rest');
+    await page.locator('#target_id').fill(id);
+    await page.locator('#display_name').fill('Browser REST document ' + variant);
+    await create('rest_base_url').fill('https://rest.browser.test/v1');
+    await create('rest_auth_mode').selectOption('bearer');
+    await create('rest_auth_secret').fill('browser-document-api-fixture');
+    await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
+    await create('rest_spec_source').selectOption('url');
+    await create('rest_spec_url').fill('https://rest.browser.test/openapi.json');
+    await create('rest_doc_auth_mode').selectOption('api_key');
+    await create('rest_doc_key_name').fill('X-Document-Fixture');
+    await create('rest_doc_auth_secret').fill('browser-document-value-fixture');
+    assert.equal(await page.locator('input[name="rest_doc_reuse_saved_credential"]').count(), 0);
+    await confirmOwnerPassword(page, '#rest-create-current_password', variant);
+    await page.getByRole('button', {name: 'Register Target', exact: true}).click();
+    await page.waitForURL(url => url.pathname === new URL(target).pathname);
+    await page.goto(target + '/edit?section=api-connection');
+    await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
+    const apiReuse = page.getByLabel('Reuse saved credential for compatible connection changes', {exact: true});
+    const docReuse = page.getByLabel('Reuse saved document credential', {exact: true});
+    assert.equal(await apiReuse.isChecked(), false);
+    assert.equal(await docReuse.isChecked(), false);
+    assert.equal(await page.locator('#rest-edit-rest_doc_auth_secret').inputValue(), '');
+    assert.equal(await docReuse.getAttribute('aria-describedby'), 'rest-reuse-document-auth-help');
+    assert.ok(!(await page.content()).includes('browser-document-value-fixture'));
+    assert.ok(!(await page.content()).includes('browser-document-api-fixture'));
+    await layout(page, variant + ' independent document credential');
+    if (variant === 'js') {
+        const mode = page.locator('#rest-edit-rest_doc_auth_mode');
+        await mode.selectOption('none');
+        assert.equal(await docReuse.isEnabled(), false);
+        assert.equal(await docReuse.isVisible(), false);
+        await mode.selectOption('api_key');
+        assert.equal(await docReuse.isEnabled(), true);
+    }
+    await docReuse.check();
+    assert.equal(await apiReuse.isChecked(), false);
+    await docReuse.uncheck();
+    // Do not save changed authentication metadata or dispatch any request.
+    console.log('PASS: independent document credential presentation, ' + variant + ', responsive themes and separate unchecked intent');
+}
+
 (async () => {
     const browser = await chromium.launch({headless: true});
     try {
@@ -203,6 +250,18 @@ async function serviceWorkflow(page, variant) {
             await page.getByRole('heading', {name: 'GET /health', exact: true}).waitFor();
             await captureAdmin(page, 'rest-' + variant + '-discovery-detail');
             await page.goto(target + '/edit?section=api-connection');
+            await page.getByText('Additional authentication bindings (optional)', {exact: true}).click();
+            const saved = page.getByRole('group', {name: 'Saved additional credential 1'});
+            await saved.waitFor();
+            assert.match(await saved.innerText(), /X-Fixture/);
+            assert.equal(await saved.getByLabel('Replacement credential value').inputValue(), '');
+            assert.equal(await saved.getByLabel('Remove this saved binding').isChecked(), false);
+            assert.equal(await page.getByLabel('Reuse saved credential for compatible connection changes').isChecked(), false);
+            const documentMode = page.locator('#rest-edit-rest_doc_auth_mode');
+            assert.equal(await documentMode.locator('option[value="api_credentials"]').count(), 1);
+            // Inspect the editor without saving any changed destination or binding.
+            await layout(page, variant + ' saved bindings');
+            await page.getByText('Additional authentication bindings (optional)', {exact: true}).click();
             await captureAdmin(page, 'rest-' + variant + '-api-edit');
             await page.locator('#rest-edit-rest_auth_mode').selectOption('user_oauth');
             if (variant === 'js') assert.equal(await page.locator('#rest-edit-rest_auth_secret').isEnabled(), false);
@@ -240,6 +299,7 @@ async function serviceWorkflow(page, variant) {
             await page.getByText('Not linked', {exact: true}).first().waitFor();
             await captureAdmin(page, 'rest-' + variant + '-account-disconnected');
             await serviceWorkflow(page, variant);
+            await documentEditor(page, variant);
             assert.deepEqual(errors, []);
             await context.close();
             console.log('PASS: REST ' + variant + ': enrollment, uploaded catalog, auth mode, provider review, denial/retry, personal disconnect, responsive themes');
