@@ -5,7 +5,9 @@
 - **Credential edits:** retain unchanged saved credentials; independently retain, replace, add or explicitly remove applicable REST bindings. Omitted inputs do not erase existing values. Compatible changes use explicit Owner-approved reuse where required by the connector; identity, destination, trust and verification remain separately enforced.
 - **OpenAPI authentication:** explicitly use the current compatible API credential owner for authorized document discovery without copying its token; preserve independent document credentials, unauthenticated URLs and uploaded documents. Rotation follows the credential owner.
 - **Connector continuity:** consistent SSH, Generic REST, Generic MCP and ArvanCloud configuration updates, including compatible endpoint changes, SSH passphrase correction and existing OAuth registration/reapproval semantics. Configuration drafts are bound to the loaded revision; stale edits cannot silently overwrite a newer configuration.
-- **Storage and recovery:** preserve existing connector-owned vaults, Target identity and access assignments. No new database schema, dependency, duplicate secret store or obsolete-format reader. Genuinely incompatible credentials can be explicitly reconfigured through existing recovery actions when needed; do not reset valid credentials indiscriminately.
+- **Storage and recovery:** preserve existing connector-owned vaults, Target identity and access assignments. No new database schema, duplicate secret store or obsolete-format reader. Genuinely incompatible credentials can be explicitly reconfigured through existing recovery actions when needed; do not reset valid credentials indiscriminately.
+
+- **Dependency security:** refresh the affected Laravel, HTTP client, JWT, Markdown, date/time and SSH library versions within their supported major families. No new direct dependency; Carbon now requires the transitive Symfony time polyfill. Preserve the existing PHP compatibility contract and verify the locked runtime with Composer's live security audit before publication.
 
 ### Installation and update
 
