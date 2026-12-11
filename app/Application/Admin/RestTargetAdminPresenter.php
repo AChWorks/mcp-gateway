@@ -5,6 +5,7 @@ namespace App\Application\Admin;
 use App\Application\Targets\RestOAuthAccess;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetVault;
 use App\Infrastructure\Http\OutboundRequestException;
@@ -52,18 +53,24 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
         $credential = GenericRestTargetConfig::credential($target);
         $savedBindings = [];
         $bindingsUnavailable = false;
+        $configurationRevision = null;
         // Only the authorized configuration page needs slot descriptors.
         // Never project saved usernames, secret values or ciphertext.
-        if (request()->routeIs('admin.targets.edit') && $config !== null && $credential !== null) {
-            try {
-                $savedBindings = app(GenericRestTargetVault::class)->descriptors($target, $config, $credential);
-            } catch (OutboundRequestException|RuntimeException) {
-                $bindingsUnavailable = true;
+        if (request()->routeIs('admin.targets.edit') && $config !== null) {
+            $configurationRevision = app(GenericRestTargetAdapter::class)
+                ->configurationRevisionForSnapshot($target, $config, $credential);
+            if ($credential !== null) {
+                try {
+                    $savedBindings = app(GenericRestTargetVault::class)->descriptors($target, $config, $credential);
+                } catch (OutboundRequestException|RuntimeException) {
+                    $bindingsUnavailable = true;
+                }
             }
         }
 
         return ['restConfig' => $config, 'restHasCredential' => $credential !== null,
             'restSavedBindings' => $savedBindings, 'restBindingsUnavailable' => $bindingsUnavailable,
+            'editConfigurationRevision' => $configurationRevision,
             'restOAuthReady' => $config !== null && $profile !== null && $profile->matches($target, $config->binding_id)
                 && ($profile->encrypted_profile['mode'] ?? null) === $config->auth_mode && ($profile->encrypted_profile['state'] ?? null) === 'ready',
             'restHasServiceProfile' => $config?->auth_mode === 'client_credentials' && ($profile?->encrypted_profile['mode'] ?? null) === 'client_credentials',

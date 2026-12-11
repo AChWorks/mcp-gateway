@@ -384,7 +384,7 @@ final class TargetController extends Controller
 
         return view('admin.targets.edit', [
             'target' => $target,
-            'configurationRevision' => $hasConfig ? $adapter?->configurationRevision($target) : null,
+            'configurationRevision' => $hasConfig ? ($details['editConfigurationRevision'] ?? $adapter?->configurationRevision($target)) : null,
             'connectorUi' => $presenter?->definition(),
             'connectionRelays' => $canConfigure ? $relays->selectable() : collect(),
             'selectedRelay' => ! $canConfigure || $target->getAttribute('relay_record_id') === null ? null

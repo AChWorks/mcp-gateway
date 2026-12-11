@@ -160,10 +160,11 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     {
         $config = $this->authority->configuration($target);
 
-        return $this->revision($target, $config, GenericRestTargetConfig::credential($target));
+        return $this->configurationRevisionForSnapshot($target, $config, GenericRestTargetConfig::credential($target));
     }
 
-    private function revision(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential): string
+    /** Bind form descriptors and their revision to the same loaded records. */
+    public function configurationRevisionForSnapshot(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
             'binding_id' => $config->binding_id, 'base_url' => $config->base_url,
@@ -180,7 +181,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             $this->admit($authorize);
             $config = $this->authority->configuration($locked);
             $credential = GenericRestTargetConfig::credential($locked);
-            if (! hash_equals($this->revision($locked, $config, $credential), (string) ($input['configuration_revision'] ?? ''))) {
+            if (! hash_equals($this->configurationRevisionForSnapshot($locked, $config, $credential), (string) ($input['configuration_revision'] ?? ''))) {
                 throw new TargetConnectorFailure(__('REST settings changed. Reload before saving.'), 'configuration_revision', 'target_changed');
             }
             if (($input['rest_spec_source'] ?? 'none') === 'upload'

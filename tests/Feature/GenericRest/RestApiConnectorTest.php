@@ -556,6 +556,24 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_configuration_revision_uses_the_rendered_configuration_snapshot(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $original = $adapter->configurationRevision($target);
+
+        $this->actingAs($owner)->get('/admin/targets/rest-fixture/edit?section=api-connection')
+            ->assertOk()->assertViewHas('configurationRevision', $original)
+            ->assertViewHas('editConfigurationRevision', $original);
+
+        // A later ordinary settings edit must not retroactively change the
+        // revision of the configuration snapshot already rendered.
+        GenericRestTargetConfig::query()->whereKey($target->getKey())->update(['probe_path' => '/health']);
+        self::assertSame($original, $adapter->configurationRevisionForSnapshot($target, $config, null));
+        self::assertNotSame($original, $adapter->configurationRevision($target));
+    }
+
     public function test_saved_credentials_can_be_edited_independently_without_reentering_other_bindings(): void
     {
         [$target, $owner] = $this->fixture([

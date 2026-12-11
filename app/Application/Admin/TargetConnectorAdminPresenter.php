@@ -19,7 +19,13 @@ interface TargetConnectorAdminPresenter
 
     public function registrationStatus(): string;
 
-    /** @return array<string,mixed> */
+    /**
+     * A configuration presenter may supply editConfigurationRevision from
+     * the same snapshot as its rendered editable fields. Other presenters
+     * use the adapter's existing configurationRevision method.
+     *
+     * @return array<string,mixed>
+     */
     public function details(Target $target): array;
 
     /**
