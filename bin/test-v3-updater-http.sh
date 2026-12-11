@@ -9,13 +9,35 @@ python3 "$(dirname "$0")/test-v3-updater-http-diagnostics.py" --self-test
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 base="http://127.0.0.1:$port"
 proto="X-Forwarded-Proto: https"
+cp "$(dirname "$0")/test-v3-updater-runtime-identity.php" "$tmp/runtime-identity.php"
+runtime_identity() {
+  php -d opcache.enable=0 -r '
+    require $argv[1];
+    require $argv[2]."/vendor/autoload.php";
+    class_exists(Illuminate\Foundation\Application::class);
+    echo syntheticRuntimeIdentity($argv[2]);' "$tmp/runtime-identity.php" "$1"
+}
+baseline_identity="$(runtime_identity "$site")"
+target_identity="$(runtime_identity "$site/update/payload")"
+[[ "$baseline_identity" != unavailable && "$target_identity" != unavailable ]]
 cat > "$tmp/router.php" <<'PHP'
 <?php
+require __DIR__.'/runtime-identity.php';
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
+$receipt = $path === '/up' ? 'health' : (
+    $path === '/update/' && ($_POST['action'] ?? null) === 'finish' ? 'finish' : null
+);
+if ($receipt !== null) {
+    register_shutdown_function(static function () use ($receipt): void {
+        if (http_response_code() === 200) {
+            error_log('Synthetic loaded runtime '.$receipt.' '.syntheticRuntimeIdentity(dirname($_SERVER['DOCUMENT_ROOT'])));
+        }
+    });
+}
 // Test-only configuration receipt, no environment or request data.
 if ($path === '/up') {
     $settings = [];
-    foreach (['opcache.enable_cli', 'opcache.validate_timestamps', 'opcache.revalidate_freq',
+    foreach (['opcache.enable', 'opcache.enable_cli', 'opcache.validate_timestamps', 'opcache.revalidate_freq',
         'opcache.file_update_protection', 'opcache.file_cache_only', 'opcache.use_cwd',
         'opcache.max_accelerated_files', 'opcache.memory_consumption', 'realpath_cache_ttl'] as $name) {
         $settings[$name] = ini_get($name);
@@ -32,7 +54,17 @@ $file = rtrim($_SERVER['DOCUMENT_ROOT'], '/').$path;
 if ($path !== '/' && (is_file($file) || is_dir($file))) return false;
 require $_SERVER['DOCUMENT_ROOT'].'/index.php';
 PHP
-(cd "$site" && exec php -S "127.0.0.1:$port" -t public "$tmp/router.php") >"$tmp/http.log" 2>&1 &
+# Native profile remains the default. The sticky profile deliberately keeps
+# warmed opcodes eligible for reuse across the file swap, without changing
+# the package or the updater's authentication/recovery assertions.
+php_args=()
+case "${UPDATE_TEST_HTTP_OPCACHE_PROFILE:-native}" in
+  native) ;;
+  sticky) php_args=(-d opcache.enable=1 -d opcache.validate_timestamps=1 -d opcache.revalidate_freq=30 -d opcache.file_update_protection=0) ;;
+  disabled) php_args=(-d opcache.enable=0) ;;
+  *) echo "Unknown disposable HTTP OPcache profile" >&2; exit 2 ;;
+esac
+(cd "$site" && exec php "${php_args[@]}" -S "127.0.0.1:$port" -t public "$tmp/router.php") >"$tmp/http.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 
@@ -42,7 +74,13 @@ for i in {1..50}; do
   sleep 0.2
 done
 [[ "$ready" == 1 ]] || { echo "Gateway HTTP fixture did not start" >&2; tail -n 8 "$tmp/http.log" >&2; exit 1; }
-grep -m1 "Synthetic PHP runtime:" "$tmp/http.log"
+profile="$(grep -m1 "Synthetic PHP runtime:" "$tmp/http.log")"
+printf '%s\n' "$profile"
+case "${UPDATE_TEST_HTTP_OPCACHE_PROFILE:-native}" in
+  sticky) grep -F '"cache_enabled":true' <<< "$profile" >/dev/null ;;
+  disabled) grep -F '"cache_enabled":false' <<< "$profile" >/dev/null ;;
+esac
+grep -F "Synthetic loaded runtime health $baseline_identity" "$tmp/http.log" >/dev/null
 
 csrf_from() { grep -o 'name="_token" value="[^"]*"' "$1" | head -n 1 | sed -E 's/.*value="([^"]*)"/\1/'; }
 login() {
@@ -187,6 +225,17 @@ if [[ "$finish" != 200 ]]; then
 fi
 grep -F 'MCP Gateway Updated' "$tmp/finish.html" >/dev/null
 grep -F "MCP Gateway $from → $to" "$tmp/finish.html" >/dev/null
+if ! grep -F "Synthetic loaded runtime finish $target_identity" "$tmp/http.log" >/dev/null; then
+  echo "Finish executed a different runtime generation: expected $target_identity" >&2
+  grep -F 'Synthetic loaded runtime finish ' "$tmp/http.log" >&2 || true
+  exit 1
+fi
 health="$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/up")"
 [[ "$health" == 200 ]] || { echo "Post-upgrade /up HTTP $health" >&2; exit 1; }
+if ! tail -n 12 "$tmp/http.log" | grep -F "Synthetic loaded runtime health $target_identity" >/dev/null; then
+  echo "Post-upgrade health executed a different runtime generation: expected $target_identity" >&2
+  grep -F 'Synthetic loaded runtime health ' "$tmp/http.log" >&2 || true
+  exit 1
+fi
+echo "PASS: Finish and health loaded the candidate framework and autoload classmap: $target_identity."
 echo "PASS: v3 authenticated HTTP update, guest/role/stale denial, CSRF, cookies, Stage 303, browser continuation, replay, recovery, Finish, health."
