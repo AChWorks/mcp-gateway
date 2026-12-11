@@ -1162,10 +1162,11 @@ final class WebUpdater
 
     private function replaceManagedFiles(): void
     {
+        $invalidate = $this->runtimeOpcodeInvalidator();
         foreach (self::MANAGED_ROOT as $entry) {
             $target = $this->basePath.'/'.$entry;
-            $this->removePath($target);
-            $this->copyPath($this->packagePath.'/payload/'.$entry, $target);
+            $this->removePath($target, $invalidate);
+            $this->copyPath($this->packagePath.'/payload/'.$entry, $target, invalidate: $invalidate);
         }
 
         // Only two application-owned script leaves. Never replace bin/ itself:
@@ -1177,15 +1178,15 @@ final class WebUpdater
         foreach (array_keys(self::MANAGED_BIN_PINS) as $script) {
             $target = $bin.'/'.$script;
             if (file_exists($target) || is_link($target)) {
-                $this->removePath($target);
+                $this->removePath($target, $invalidate);
             }
-            $this->copyPath($this->packagePath.'/payload/bin/'.$script, $target);
+            $this->copyPath($this->packagePath.'/payload/bin/'.$script, $target, invalidate: $invalidate);
         }
 
-        $this->replaceManagedPublicFiles();
+        $this->replaceManagedPublicFiles($invalidate);
     }
 
-    private function replaceManagedPublicFiles(): void
+    private function replaceManagedPublicFiles(?\Closure $invalidate): void
     {
         if (! is_dir($this->basePath.'/public/update')) {
             throw new RuntimeException('Temporary public updater disappeared before file replacement.');
@@ -1201,14 +1202,14 @@ final class WebUpdater
 
             if (file_exists($target) || is_link($target)) {
                 try {
-                    $this->removePath($target);
+                    $this->removePath($target, $invalidate);
                 } catch (Throwable $exception) {
                     throw new RuntimeException('Could not replace Gateway-managed public path: public/'.$relative.'.', 0, $exception);
                 }
             }
 
             if (is_file($source)) {
-                $this->copyPath($source, $target);
+                $this->copyPath($source, $target, invalidate: $invalidate);
             }
         }
     }
@@ -1288,12 +1289,13 @@ final class WebUpdater
     private function restoreFiles(string $backup, string $from, string $to): void
     {
         $this->assertBackupCredible($backup, $from, $to);
+        $invalidate = $this->runtimeOpcodeInvalidator();
         $managedPublicPaths = $this->managedPublicPaths($backup.'/'.self::MANAGED_PUBLIC_PATHS_FILE);
 
         foreach (self::MANAGED_ROOT as $entry) {
-            $this->removePath($this->basePath.'/'.$entry);
+            $this->removePath($this->basePath.'/'.$entry, $invalidate);
             if (file_exists($backup.'/files/'.$entry)) {
-                $this->copyPath($backup.'/files/'.$entry, $this->basePath.'/'.$entry);
+                $this->copyPath($backup.'/files/'.$entry, $this->basePath.'/'.$entry, invalidate: $invalidate);
             }
         }
 
@@ -1307,10 +1309,10 @@ final class WebUpdater
                 if (! is_file($target) || is_link($target)) {
                     throw new RuntimeException('Cannot restore managed script over an unsafe path: bin/'.$script.'.');
                 }
-                $this->removePath($target);
+                $this->removePath($target, $invalidate);
             }
             if (is_file($backup.'/files/bin/'.$script)) {
-                $this->copyPath($backup.'/files/bin/'.$script, $target);
+                $this->copyPath($backup.'/files/bin/'.$script, $target, invalidate: $invalidate);
             }
         }
 
@@ -1324,14 +1326,14 @@ final class WebUpdater
 
             if (file_exists($target) || is_link($target)) {
                 try {
-                    $this->removePath($target);
+                    $this->removePath($target, $invalidate);
                 } catch (Throwable $exception) {
                     throw new RuntimeException('Could not restore Gateway-managed public path: public/'.$relative.'.', 0, $exception);
                 }
             }
 
             if (is_file($source)) {
-                $this->copyPath($source, $target);
+                $this->copyPath($source, $target, invalidate: $invalidate);
             }
         }
     }
@@ -1741,8 +1743,35 @@ final class WebUpdater
         return $paths;
     }
 
+    /**
+     * The Stage request has already loaded the previous runtime. PHP opcode
+     * caches can retain those scripts beyond unlink/copy and across requests.
+     * Invalidate only this installation's managed files, never the shared
+     * host cache. A disabled/unavailable optional cache API remains supported.
+     *
+     * @return (\Closure(string): void)|null
+     */
+    private function runtimeOpcodeInvalidator(): ?\Closure
+    {
+        if (! function_exists('opcache_get_status') || ! function_exists('opcache_invalidate')) {
+            return null;
+        }
+
+        $status = @opcache_get_status(false);
+        if (! is_array($status) || empty($status['opcache_enabled'])) {
+            return null;
+        }
+
+        return static function (string $path): void {
+            clearstatcache(true, $path);
+            if (! @opcache_invalidate($path, true)) {
+                throw new RuntimeException('Could not invalidate a Gateway-managed runtime file in the active PHP opcode cache.');
+            }
+        };
+    }
+
     /** @param list<string> $excludeNames */
-    private function copyPath(string $source, string $target, array $excludeNames = []): void
+    private function copyPath(string $source, string $target, array $excludeNames = [], ?\Closure $invalidate = null): void
     {
         if (is_link($source)) {
             throw new RuntimeException('Refusing to copy a symbolic link.');
@@ -1757,6 +1786,9 @@ final class WebUpdater
             }
             if (str_ends_with($target, '/bootstrap/cache/config.php') && ! chmod($target, 0600)) {
                 throw new RuntimeException('Cannot preserve private Laravel configuration-cache permissions.');
+            }
+            if ($invalidate !== null) {
+                $invalidate($target);
             }
 
             return;
@@ -1775,16 +1807,21 @@ final class WebUpdater
             if ($item === '.' || $item === '..' || in_array($item, $excludeNames, true)) {
                 continue;
             }
-            $this->copyPath($source.'/'.$item, $target.'/'.$item);
+            $this->copyPath($source.'/'.$item, $target.'/'.$item, invalidate: $invalidate);
         }
     }
 
-    private function removePath(string $path): void
+    private function removePath(string $path, ?\Closure $invalidate = null): void
     {
         if (! file_exists($path) && ! is_link($path)) {
             return;
         }
         if (is_link($path) || is_file($path)) {
+            // A removed script may not exist in the incoming runtime. Do not
+            // follow symlinks into operator-owned paths for invalidation.
+            if ($invalidate !== null && ! is_link($path)) {
+                $invalidate($path);
+            }
             if (! @unlink($path)) {
                 throw new RuntimeException('Could not remove path: '.$path.'.');
             }
@@ -1799,7 +1836,7 @@ final class WebUpdater
             if ($item === '.' || $item === '..') {
                 continue;
             }
-            $this->removePath($path.'/'.$item);
+            $this->removePath($path.'/'.$item, $invalidate);
         }
         if (! @rmdir($path)) {
             throw new RuntimeException('Could not remove directory: '.$path.'.');

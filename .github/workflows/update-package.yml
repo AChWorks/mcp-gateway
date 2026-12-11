@@ -136,6 +136,13 @@ jobs:
               dist/mcp-gateway-update-ci.zip \
               "dist/baseline/mcp-gateway-v$version.zip"
           done
+          # Exercise the longest supported direct upgrade with warmed opcodes
+          # retained across the swap. Native qualification above stays mandatory.
+          if (( ${#versions[@]} > 0 )); then
+            UPDATE_TEST_HTTP_OPCACHE_PROFILE=sticky bash bin/test-update-package.sh \
+              dist/mcp-gateway-update-ci.zip \
+              "dist/baseline/mcp-gateway-v${versions[0]}.zip"
+          fi
 
       - name: Verify released-baseline backup integrity fail-safe
         env:

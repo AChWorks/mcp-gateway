@@ -1,8 +1,9 @@
 # MCP Gateway v3.5.1
 
-**Stable v3.5.1 — Retire obsolete AChrix integration code.**
+**Stable v3.5.1 — Retire obsolete AChrix integration code and correct browser-updater runtime cache continuity.**
 
 - **Runtime cleanup:** remove the unused Go-era AChrix-specific fault projection and its unused helper. Existing registered connectors, shared MCP transport, authorization, credential redaction, uncertain-outcome handling and no-replay semantics remain intact.
+- **Browser updater:** invalidate the opcode cache for Gateway-managed files during replacement and restoration when the PHP cache API is active. Verify the runtime actually loaded by HTTP Finish and health checks, not only the files on disk. No shared-host cache reset or new dependency.
 - **Future interoperability:** the redesigned AChrix CMS integration remains deferred until its supported contract is ready; evaluate the existing Generic MCP and Generic REST connectors before introducing any dedicated adapter. No retired integration or compatibility shim is retained.
 - **Qualification:** preserve the independently approved runtime retirement in [PR #413](https://github.com/AChWorks/mcp-gateway/pull/413), including its generic regression coverage and isolated CI fixture corrections. No new dependency, schema migration, configuration requirement, permission, UI change or product usage restriction relative to v3.5.0. The credential-editing and audited dependencies in v3.5.0 are included unchanged.
 
