@@ -13,6 +13,7 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\SshDirect\SshDialAddressPolicy;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
+use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -102,6 +103,62 @@ final class SshCommandFixtureTest extends TestCase
         self::assertSame($config->pinned_host_key, $config->fresh()->pinned_host_key);
         self::assertSame('127.0.0.1', app(SshTargetConnectionService::class)->test($target->fresh()));
         self::assertSame(TargetConnectionState::Connected, $target->fresh()->connection_state);
+    }
+
+    public function test_approved_fixture_account_edit_retains_material_and_authenticates_new_account(): void
+    {
+        if (getenv('GITHUB_ACTIONS') !== 'true') {
+            $this->markTestSkipped('Second synthetic account is available only in the hosted disposable fixture.');
+        }
+
+        $owner = $this->owner();
+        $originalUser = $this->env('SSH_FIXTURE_USER');
+        $nextUser = $this->env('SSH_FIXTURE_EDIT_USER');
+        self::assertNotSame($originalUser, $nextUser);
+        $target = app(SshTargetRegistration::class)->register(
+            'ssh-account-edit-fixture', 'Account edit fixture', 'fixture.example.test',
+            (int) $this->env('SSH_FIXTURE_PORT_MODERN'), $originalUser,
+            trim((string) file_get_contents($this->env('SSH_FIXTURE_ED25519_HOST_PUB'))),
+            'password', $this->env('SSH_FIXTURE_PASSWORD'), null,
+        );
+        $verify = app(SshTargetConnectionService::class);
+        $authorize = static fn (): bool => $owner->fresh()?->access_enabled === true;
+        self::assertSame('127.0.0.1', $verify->test($target->fresh(), $authorize));
+        self::assertSame(TargetConnectionState::Connected, $target->fresh()->connection_state);
+
+        $config = SshTargetConfig::query()->where('target_record_id', $target->getKey())->sole();
+        $credential = $target->credentials()->sole();
+        $vault = app(SshTargetVault::class);
+        $material = hash('sha256', json_encode($vault->open($target, $config, $credential), JSON_THROW_ON_ERROR));
+        $edit = app(SshTargetReconfiguration::class);
+        self::assertTrue($edit->update($target->fresh(), [
+            'configuration_revision' => $edit->revision($target->fresh()),
+            'ssh_host' => $config->host, 'ssh_port' => $config->port,
+            'ssh_username' => $nextUser, 'ssh_host_key' => $config->pinned_host_key,
+            'ssh_trust_confirmed' => 'yes', 'ssh_auth_method' => 'password',
+            'reuse_saved_credential' => 'yes',
+        ], $authorize, $owner));
+
+        $current = $config->fresh();
+        $saved = $target->credentials()->sole();
+        self::assertSame($nextUser, $current->username);
+        self::assertSame($config->pinned_host_key, $current->pinned_host_key);
+        self::assertSame($credential->getKey(), $saved->getKey());
+        self::assertSame($credential->authority_revision + 1, $saved->authority_revision);
+        self::assertSame(1, $target->credentials()->count());
+        self::assertTrue(hash_equals($material, hash('sha256', json_encode(
+            $vault->open($target->fresh(), $current, $saved), JSON_THROW_ON_ERROR))));
+        self::assertSame(TargetConnectionState::Disconnected, $target->fresh()->connection_state);
+        self::assertNull($target->fresh()->last_tested_at);
+        self::assertNull($current->observed_at);
+
+        // Normal pinned authentication only; no command or external Target.
+        self::assertSame('127.0.0.1', $verify->test($target->fresh(), $authorize));
+        self::assertSame(TargetConnectionState::Connected, $target->fresh()->connection_state);
+        self::assertNotNull($target->fresh()->last_tested_at);
+        $log = (string) file_get_contents($this->env('SSH_FIXTURE_LOG_MODERN'));
+        self::assertTrue(str_contains($log, 'Accepted password for '.$nextUser.' from '),
+            'The disposable OpenSSH peer did not record successful authentication of the edited fixture identity.');
     }
 
     public function test_owner_512_kib_stdout_and_stderr_windows_preserve_real_remote_exit(): void

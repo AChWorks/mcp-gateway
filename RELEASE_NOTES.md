@@ -1,3 +1,18 @@
+# MCP Gateway v3.5.0
+
+**Stable v3.5.0 — Consistent saved credential editing and recovery.**
+
+- **Credential edits:** retain unchanged saved credentials; independently retain, replace, add or explicitly remove applicable REST bindings. Omitted inputs do not erase existing values. Compatible changes use explicit Owner-approved reuse where required by the connector; identity, destination, trust and verification remain separately enforced.
+- **OpenAPI authentication:** explicitly use the current compatible API credential owner for authorized document discovery without copying its token; preserve independent document credentials, unauthenticated URLs and uploaded documents. Rotation follows the credential owner.
+- **Connector continuity:** consistent SSH, Generic REST, Generic MCP and ArvanCloud configuration updates, including compatible endpoint changes, SSH passphrase correction and existing OAuth registration/reapproval semantics. Configuration drafts are bound to the loaded revision; stale edits cannot silently overwrite a newer configuration.
+- **Storage and recovery:** preserve existing connector-owned vaults, Target identity and access assignments. No new database schema, dependency, duplicate secret store or obsolete-format reader. Genuinely incompatible credentials can be explicitly reconfigured through existing recovery actions when needed; do not reset valid credentials indiscriminately.
+
+### Installation and update
+
+Use the official checksummed deployment ZIP or separate browser Update ZIP once published. The rolling direct-update window is v3.4.2, v3.4.3 and v3.4.4, subject to exact release-package qualification. This package introduces no new schema migration. Retain independently restorable database, code, configuration and signing-key backups. Publication does not update a running Gateway.
+
+[Credential editing contract #414](https://github.com/AChWorks/mcp-gateway/issues/414) · [Implementation #415](https://github.com/AChWorks/mcp-gateway/pull/415) · [Installed acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330).
+
 # MCP Gateway v3.4.4
 
 **Stable v3.4.4 — Reliable optional native SSH readiness under restricted PHP runtimes.**
