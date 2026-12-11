@@ -10,6 +10,7 @@ use App\Application\Targets\TargetConfigurationRevision;
 use App\Application\Targets\TargetConnectorAdapter;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
+use App\Application\Targets\TargetCredentialReuse;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEnrollmentPreflight;
 use App\Application\Targets\TargetOAuthCallbackResult;
@@ -152,6 +153,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
         return [
             'configuration_revision' => ['required', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/D'],
             ...$this->rules(false),
+            ...TargetCredentialReuse::configurationRules(),
         ];
     }
 
@@ -159,10 +161,10 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
     {
         $config = $this->config($target);
 
-        return $this->revision($target, $config, GenericMcpTargetConfig::credential($target));
+        return $this->configurationRevisionForSnapshot($target, $config, GenericMcpTargetConfig::credential($target));
     }
 
-    private function revision(Target $target, GenericMcpTargetConfig $config, ?TargetCredential $credential): string
+    public function configurationRevisionForSnapshot(Target $target, GenericMcpTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
             'endpoint' => $config->endpoint_url, 'auth_mode' => $config->auth_mode, 'binding_id' => $config->binding_id,
@@ -179,7 +181,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
             $this->admit($authorize);
             $config = $this->config($locked);
             $credential = GenericMcpTargetConfig::credential($locked);
-            if (! hash_equals($this->revision($locked, $config, $credential), (string) $input['configuration_revision'])) {
+            if (! hash_equals($this->configurationRevisionForSnapshot($locked, $config, $credential), (string) $input['configuration_revision'])) {
                 throw new TargetConnectorFailure(__('Target configuration changed. Reload before editing.'), 'configuration_revision', 'target_changed');
             }
             $private = $this->privateFields($service, $input, $actor);
@@ -187,7 +189,15 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
                 || $config->transport !== $private['transport'] || $config->ssh_target_record_id !== $private['ssh_target_record_id']
                 || $config->ssh_binding !== $private['ssh_binding'] || $config->private_service !== $private['private_service'];
             if ($mode === 'bearer' && $token === '' && ($changed || $credential === null)) {
-                $this->missingToken();
+                if ($credential === null || $config->auth_mode !== 'bearer' || $config->isPrivate() || $service !== null
+                    || ! TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->endpoint_url, $endpoint)) {
+                    $this->missingToken();
+                }
+                try {
+                    $token = $this->vault->open($locked, $config, $credential);
+                } catch (RuntimeException) {
+                    $this->missingToken();
+                }
             }
             if (! $changed && $token === '') {
                 return;

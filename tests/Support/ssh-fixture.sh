@@ -33,6 +33,14 @@ stop_fixture() {
   done
   shopt -u nullglob
 
+  # The second login is owned only by this disposable hosted CI run.
+  if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && -f "${root}/fixture-edit-user" ]]; then
+    edit_user="$(cat "${root}/fixture-edit-user")"
+    if [[ "${edit_user}" == "mcpfxb${GITHUB_RUN_ID}" ]] && id "${edit_user}" >/dev/null 2>&1; then
+      sudo userdel -r "${edit_user}" >/dev/null 2>&1 || true
+    fi
+  fi
+
   fixture_user=""
   if [[ -f "${root}/fixture-user" ]]; then
     fixture_user="$(cat "${root}/fixture-user")"
@@ -78,6 +86,12 @@ command -v ssh-keygen >/dev/null 2>&1 || {
 run_id="${GITHUB_RUN_ID:-$$}"
 fixture_user="mcpfx${run_id}"
 fixture_user="${fixture_user:0:30}"
+# Only the hosted ephemeral runner receives the second synthetic identity.
+# Local or self-hosted execution keeps the original one-account fixture.
+fixture_edit_user=""
+if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ ]]; then
+  fixture_edit_user="mcpfxb${GITHUB_RUN_ID}"
+fi
 root="${RUNNER_TEMP:-/tmp}/mcp-gateway-ssh-fixture-${run_id}"
 password='GatewaySshFixture!234'
 key_passphrase='fixture-key-passphrase'
@@ -94,6 +108,11 @@ if [[ -e "${root}" ]]; then
 fi
 if id "${fixture_user}" >/dev/null 2>&1; then
   echo "Refusing to reuse an existing SSH fixture user: ${fixture_user}" >&2
+  exit 1
+fi
+
+if [[ -n "${fixture_edit_user}" ]] && id "${fixture_edit_user}" >/dev/null 2>&1; then
+  echo 'Refusing to reuse an existing account-edit fixture identity.' >&2
   exit 1
 fi
 
@@ -118,6 +137,14 @@ sudo chmod 0440 "${sudoers}"
 sudo visudo -cf "${sudoers}" >/dev/null
 
 printf '%s:%s\n' "${fixture_user}" "${password}" | sudo chpasswd
+
+# Both synthetic identities explicitly accept the fixture-only password.
+# The second identity has no sudo grant, forwarding key or relay role.
+if [[ -n "${fixture_edit_user}" ]]; then
+  sudo useradd -m -s /bin/bash "${fixture_edit_user}"
+  printf '%s' "${fixture_edit_user}" > "${root}/fixture-edit-user"
+  printf '%s:%s\n' "${fixture_edit_user}" "${password}" | sudo chpasswd
+fi
 
 ssh-keygen -q -t ed25519 -N '' -f "${root}/host_ed25519"
 ssh-keygen -q -t rsa -b 3072 -N '' -f "${root}/host_rsa"
@@ -181,7 +208,11 @@ start_daemon() {
   local host_key_prefix=host
   local keys_file=.ssh/authorized_keys
   local login_grace=15
+  local allowed_users="${fixture_user}"
   if [[ "$name" == "modern" ]]; then
+    if [[ -n "${fixture_edit_user}" ]]; then
+      allowed_users+=" ${fixture_edit_user}"
+    fi
     # Delayed setup qualification spends 9s on identification/KEX and 9s
     # on login. Only this disposable daemon needs a longer host lifetime;
     # the client-selected deadlines and negative cases remain unchanged.
@@ -223,7 +254,7 @@ ChallengeResponseAuthentication no
 PermitEmptyPasswords no
 PermitRootLogin no
 UsePAM no
-AllowUsers ${fixture_user}
+AllowUsers ${allowed_users}
 AllowAgentForwarding no
 AllowTcpForwarding ${allow_forwarding}
 GatewayPorts no
@@ -489,6 +520,7 @@ if [[ -n "${env_file}" ]]; then
 SSH_FIXTURE_ENABLED=1
 SSH_FIXTURE_ROOT=${root}
 SSH_FIXTURE_USER=${fixture_user}
+SSH_FIXTURE_EDIT_USER=${fixture_edit_user}
 SSH_FIXTURE_PASSWORD=${password}
 SSH_FIXTURE_KEY_PASSPHRASE=${key_passphrase}
 SSH_FIXTURE_RSA_LOGIN_KEY=${root}/login_rsa

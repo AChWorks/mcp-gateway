@@ -387,7 +387,45 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//form[@id="target-create-form"]//input[@name="current_password"][not(@disabled)][not(ancestor::fieldset[@disabled])])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_auth_secret"][@type="password"][not(@value)])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_spec_file"][@type="file"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="rest_doc_auth_mode"]/option[@value="api_credentials"])'));
+        self::assertSame(0, (int) $xpath->evaluate('count(//form[@id="target-create-form"]//input[@name="reuse_saved_credential" or @name="rest_doc_reuse_saved_credential"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//button[@data-target-preflight][not(@disabled)])'));
+    }
+
+    public function test_rest_document_reuse_is_an_independent_write_only_edit_control(): void
+    {
+        $owner = $this->owner();
+        $this->actingAs($owner);
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host, ?int $deadlineNs = null): array
+            {
+                return str_ends_with($host, '.example.test') ? ['1.1.1.1'] : [];
+            }
+        });
+        foreach (['basic', 'api_credentials', 'none'] as $mode) {
+            $target = app(GenericRestTargetAdapter::class)->register([
+                'target_id' => 'rest-document-ui-'.str_replace('_', '-', $mode),
+                'display_name' => 'Document UI fixture',
+                'rest_base_url' => 'https://api.example.test/v1',
+                'rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-api-material',
+                'rest_spec_source' => 'url', 'rest_spec_url' => 'https://api.example.test/openapi.json',
+                'rest_doc_auth_mode' => $mode,
+                'rest_doc_auth_username' => 'fixture-document-user',
+                'rest_doc_auth_secret' => 'fixture-document-material',
+            ], $owner);
+            $html = $this->get('/admin/targets/'.$target->target_id.'/edit?section=api-connection')
+                ->assertOk()->assertDontSee('fixture-api-material')->assertDontSee('fixture-document-material')
+                ->assertDontSee('fixture-document-user')->getContent();
+            $dom = new \DOMDocument;
+            $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+            $xpath = new \DOMXPath($dom);
+            self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="reuse_saved_credential"][@type="checkbox"][not(@checked)])'));
+            self::assertSame($mode === 'basic' ? 1 : 0, (int) $xpath->evaluate(
+                'count(//label[contains(., "Reuse saved document credential")]//input[@name="rest_doc_reuse_saved_credential"][@type="checkbox"][not(@checked)][@aria-describedby="rest-reuse-document-auth-help"])',
+            ));
+            self::assertSame(1, (int) $xpath->evaluate('count(//input[@name="rest_doc_auth_secret"][@type="password"][not(@value)])'));
+        }
     }
 
     public function test_rest_manual_oauth_provider_help_matches_the_registered_grant(): void

@@ -78,14 +78,36 @@ final readonly class RestApiOperations
             }
             $secrets = [];
             $credential = GenericRestTargetConfig::credential($target);
-            if ($credential !== null) {
+            $apiAuthentication = null;
+            $observeApiResponse = null;
+            if ($config->usesApiDocumentAuth()) {
+                // Use the current owner and exact credential/grant fence, not
+                // a copy of the value. Public/separate catalogs remain independent.
+                $guard = $this->authority->guard($target, $config, $route,
+                    $this->combinedGuard($authorize, $discoveryGuard), $credential,
+                    checkCredential: true, checkCatalog: true);
+                $guard();
+                if (GenericRestOAuth::isOAuth($config->auth_mode)) {
+                    $oauth = $this->oauth->prepare($target, $config, $user, $this->combinedGuard($authorize, $discoveryGuard));
+                    $apiAuthentication = $oauth->auth;
+                    $observeApiResponse = $oauth->observe;
+                    $secrets = $oauth->additionalSecrets;
+                    $baseGuard = $guard;
+                    $guard = static function () use ($baseGuard, $oauth): void {
+                        $baseGuard();
+                        ($oauth->guard)();
+                    };
+                } else {
+                    $apiAuthentication = $this->vault->open($target, $config, $credential);
+                }
+            } elseif ($credential !== null) {
                 try {
                     $secrets = $this->vault->open($target, $config, $credential)->secrets();
                 } catch (RuntimeException) {
                     // Catalog admission is independent of API authentication.
                 }
             }
-            $references = $this->catalogSource->open($config, $route, $guard, $secrets);
+            $references = $this->catalogSource->open($config, $route, $guard, $secrets, $apiAuthentication, $observeApiResponse);
             $page = $this->catalog->page($references->root(), $offset, $limit, summaryOnly: $summaryOnly, exactMethod: $exactMethod,
                 exactPath: $exactPath, summaryFilter: $summaryFilter, withProjection: true, includeWireMetadata: true, references: $references);
             $guard();

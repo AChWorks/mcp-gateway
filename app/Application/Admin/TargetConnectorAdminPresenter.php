@@ -19,7 +19,13 @@ interface TargetConnectorAdminPresenter
 
     public function registrationStatus(): string;
 
-    /** @return array<string,mixed> */
+    /**
+     * For the edit route, a presenter with configuration must supply
+     * editConfigurationRevision from the same loaded records as its
+     * editable fields. Use the existing connector revision calculation.
+     *
+     * @return array<string,mixed>
+     */
     public function details(Target $target): array;
 
     /**

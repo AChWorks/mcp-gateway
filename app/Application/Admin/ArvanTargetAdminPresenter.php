@@ -5,6 +5,7 @@ namespace App\Application\Admin;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Domain\Targets\TargetCredential;
+use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetAdapter;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetConfig;
 use App\Infrastructure\Connectors\ArvanCloud\ArvanApiTargetVault;
 
@@ -36,10 +37,16 @@ final class ArvanTargetAdminPresenter implements TargetConnectorAdminPresenter
 
     public function details(Target $target): array
     {
+        $config = ArvanApiTargetConfig::query()->where('target_record_id', $target->getKey())->first();
+        $credential = TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
+            ->where('connector_type', 'arvancloud')->where('purpose', ArvanApiTargetVault::PURPOSE)->first(['id', 'authority_revision']);
+
         return [
-            'arvanConfig' => ArvanApiTargetConfig::query()->where('target_record_id', $target->getKey())->first(),
-            'arvanHasCredential' => TargetCredential::query()->targetOwned()->where('target_record_id', $target->getKey())
-                ->where('connector_type', 'arvancloud')->where('purpose', ArvanApiTargetVault::PURPOSE)->exists(),
+            'arvanConfig' => $config,
+            'arvanHasCredential' => $credential !== null,
+            'editConfigurationRevision' => request()->routeIs('admin.targets.edit') && $config !== null
+                ? app(ArvanApiTargetAdapter::class)->configurationRevisionForSnapshot($target, $config, $credential)
+                : null,
         ];
     }
 

@@ -1657,6 +1657,13 @@ async function roleSensitiveDirtyForms(browser) {
             && new URL(response.url()).pathname.startsWith('/admin/users/'));
         await page.getByRole('button', { name: 'Save user access', exact: true }).click();
         assert.equal((await waitSave).status(), 302, 'User save must use native POST/redirect/GET');
+        await page.waitForLoadState('load');
+        const outcome = await page.evaluate(() => ({
+            heading: document.querySelector('main h1')?.textContent?.trim(),
+            rejected: Boolean(document.querySelector('[data-user-save-failed]')),
+            invalidFields: [...document.querySelectorAll('form[data-user-role-form] [aria-invalid="true"]')].map(field => field.id),
+        }));
+        assert.equal(outcome.rejected, false, 'Fixture user rename was rejected: ' + JSON.stringify(outcome));
         await page.getByRole('heading', { name: savedName, exact: true }).waitFor();
         assert.equal(await page.locator('form[data-user-role-form]').getAttribute('data-admin-dirty'), null);
         await page.reload();

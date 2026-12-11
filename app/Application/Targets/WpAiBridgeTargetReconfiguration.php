@@ -35,7 +35,7 @@ final readonly class WpAiBridgeTargetReconfiguration
         $config = WpAiBridgeTargetConfig::query()
             ->where('target_record_id', $target->getKey())->firstOrFail();
 
-        return $this->configurationRevision($target, $config, $this->credential($target));
+        return $this->configurationRevisionForSnapshot($target, $config, $this->credential($target));
     }
 
     /** @param array<string,mixed> $input */
@@ -108,7 +108,7 @@ final readonly class WpAiBridgeTargetReconfiguration
                 if ($locked->connector_type !== 'wp_ai_bridge'
                     || ! hash_equals(
                         (string) $input['configuration_revision'],
-                        $this->configurationRevision($locked, $config, $credential),
+                        $this->configurationRevisionForSnapshot($locked, $config, $credential),
                     )) {
                     throw new TargetConnectorFailure(__('The WordPress Target changed during validation. Reload it.'), 'configuration_revision');
                 }
@@ -160,7 +160,7 @@ final readonly class WpAiBridgeTargetReconfiguration
         }
     }
 
-    private function configurationRevision(Target $target, WpAiBridgeTargetConfig $config, ?TargetCredential $credential): string
+    public function configurationRevisionForSnapshot(Target $target, WpAiBridgeTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
             'base_url' => $config->base_url,

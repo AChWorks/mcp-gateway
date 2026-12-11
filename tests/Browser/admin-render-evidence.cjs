@@ -34,8 +34,8 @@ async function assertSharedControlGeometry(page, scenario) {
 }
 
 async function captureAdmin(page, scenario, screenshot = true) {
-    await page.waitForFunction(() => document.readyState === 'complete'
-        && document.querySelector('main'));
+    await page.waitForLoadState('load');
+    await page.locator('main').waitFor({state: 'attached'});
     await assertSharedControlGeometry(page, scenario);
     const dimensions = await page.evaluate(() => ({
         width: innerWidth, overflow: document.documentElement.scrollWidth - innerWidth,

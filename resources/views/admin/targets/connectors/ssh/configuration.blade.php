@@ -5,7 +5,7 @@
     <input type="hidden" name="configuration_revision" value="{{ $configurationRevision }}">
     @error('configuration_revision')<p class="form-error" role="alert" id="ssh-configuration-revision-error">{{ $message }}</p>@enderror
     @error('configuration')<p class="form-error" role="alert" id="ssh-configuration-error">{{ $message }}</p>@enderror
-    <p class="field-help" id="ssh-configuration-help">{{ __('Changing the SSH port, host, username, host key or login secret clears the old connection verification. Verify the new host and login afterward. Leave secret fields empty to retain the current encrypted login credential only when the login method, verified host key and username are unchanged.') }}</p>
+    <p class="field-help" id="ssh-configuration-help">{{ __('Changing the SSH port, host, username, host key or login secret clears the old connection verification. Verify the new host and login afterward. Leave secret fields empty to retain the current encrypted login credential when the login method, verified host key and username are unchanged. The Owner can explicitly retain it for a changed username on the same verified server.') }}</p>
     <div class="target-field-grid">
         <div class="field">
             <label for="ssh_edit_host">{{ __('SSH host or IP address') }}</label>
@@ -92,11 +92,12 @@
             <textarea id="ssh_edit_private_key" name="ssh_private_key" rows="5" maxlength="16384"
                 spellcheck="false" autocomplete="off" @error('ssh_private_key') aria-invalid="true" aria-describedby="ssh_edit_private_key-error" @enderror></textarea>
             @error('ssh_private_key')<p class="form-error" role="alert" id="ssh_edit_private_key-error">{{ $message }}</p>@enderror
-            <label for="ssh_edit_passphrase">{{ __('Passphrase for a newly submitted encrypted key') }}</label>
+            <label for="ssh_edit_passphrase">{{ __('SSH private key passphrase (optional if unchanged)') }}</label>
             <input id="ssh_edit_passphrase" type="password" name="ssh_passphrase" maxlength="4096"
                 autocomplete="new-password" @error('ssh_passphrase') aria-invalid="true" aria-describedby="ssh_edit_passphrase-error" @enderror>
             @error('ssh_passphrase')<p class="form-error" role="alert" id="ssh_edit_passphrase-error">{{ $message }}</p>@enderror
         </div>
+        @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $sshHasCredential, 'reuseId' => 'ssh-reuse-login', 'reuseHelp' => __('For a different username on the same independently verified server, keep the saved login credential only if it is valid for that account. A different server key or authentication method requires its own login material.')])
     </div>
     <div class="field">
         <label for="ssh_config_owner_password">{{ __('Your current Gateway password') }}</label>
