@@ -10,8 +10,8 @@ const base = process.env.GATEWAY_BROWSER_BASE_URL;
 if (!/^http:\/\/127\.0\.0\.1:\d{2,5}$/.test(base || '')) throw Error('Local fixture only');
 
 async function layout(page, label) {
-    await page.waitForFunction(() => document.readyState === 'complete' &&
-        getComputedStyle(document.querySelector('main')).display !== 'none');
+    await page.waitForLoadState('load');
+    await page.locator('main').waitFor({state: 'visible'});
     for (const width of [360, 390, 768, 1440]) {
         await page.setViewportSize({width, height: 950});
         for (const colorScheme of ['light', 'dark']) {
@@ -203,6 +203,18 @@ async function serviceWorkflow(page, variant) {
             await page.getByRole('heading', {name: 'GET /health', exact: true}).waitFor();
             await captureAdmin(page, 'rest-' + variant + '-discovery-detail');
             await page.goto(target + '/edit?section=api-connection');
+            await page.getByText('Additional authentication bindings (optional)', {exact: true}).click();
+            const saved = page.getByRole('group', {name: 'Saved additional credential 1'});
+            await saved.waitFor();
+            assert.match(await saved.innerText(), /X-Fixture/);
+            assert.equal(await saved.getByLabel('Replacement credential value').inputValue(), '');
+            assert.equal(await saved.getByLabel('Remove this saved binding').isChecked(), false);
+            assert.equal(await page.getByLabel('Reuse saved credential for compatible connection changes').isChecked(), false);
+            const documentMode = page.locator('#rest-edit-rest_doc_auth_mode');
+            assert.equal(await documentMode.locator('option[value="api_credentials"]').count(), 1);
+            // Inspect the editor without saving any changed destination or binding.
+            await layout(page, variant + ' saved bindings');
+            await page.getByText('Additional authentication bindings (optional)', {exact: true}).click();
             await captureAdmin(page, 'rest-' + variant + '-api-edit');
             await page.locator('#rest-edit-rest_auth_mode').selectOption('user_oauth');
             if (variant === 'js') assert.equal(await page.locator('#rest-edit-rest_auth_secret').isEnabled(), false);
