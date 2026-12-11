@@ -115,7 +115,7 @@ final readonly class GenericRestOAuth
         $old = DownstreamOAuthProfile::forTarget($target);
         $prior = $old->encrypted_profile ?? [];
         $oldClient = $prior['registration'] ?? [];
-        if ($secret === null && $old !== null && $old->matches($target, $config->binding_id)
+        if ($secret === null && $old !== null && $old->binding_id === $config->binding_id
             && ($oldClient['client_id'] ?? null) === $clientId && ($oldClient['auth_method'] ?? null) === $method
             && ($oldClient['issuer'] ?? null) === $issuer && ($prior['provider']['token_endpoint'] ?? null) === ($metadata['token_endpoint'] ?? null)) {
             $secret = $oldClient['client_secret'] ?? null;

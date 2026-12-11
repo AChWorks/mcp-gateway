@@ -12,6 +12,7 @@ use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Infrastructure\Connectors\SshDirect\SshReverseRoutePolicy;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Infrastructure\Connectors\SshDirect\SshTargetVault;
+use App\Models\User;
 use App\Support\CorrelationId;
 use Closure;
 use Illuminate\Support\Facades\DB;
@@ -37,7 +38,7 @@ final readonly class SshTargetReconfiguration
     }
 
     /** @param array<string,mixed> $input */
-    public function update(Target $target, array $input, ?Closure $authorize = null): bool
+    public function update(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): bool
     {
         try {
             $endpoint = SshRegisteredEndpoint::fromInput(
@@ -69,13 +70,13 @@ final readonly class SshTargetReconfiguration
         $passphrase = $input['ssh_passphrase'] ?? null;
         if (($password !== null && $method !== 'password')
             || ($key !== null && $method !== 'private_key')
-            || ($passphrase !== null && ($method !== 'private_key' || $key === null))) {
-            throw new TargetConnectorFailure(__('Supply login material only for the selected method. A new key passphrase requires resubmitting the private key.'), 'ssh_auth_method');
+            || ($passphrase !== null && $method !== 'private_key')) {
+            throw new TargetConnectorFailure(__('Supply login material only for the selected method.'), 'ssh_auth_method');
         }
 
         return DB::transaction(function () use (
             $target, $input, $endpoint, $pin, $method, $password, $key, $passphrase,
-            $routeMode, $reversePort, $tunnelIdentity, $authorize,
+            $routeMode, $reversePort, $tunnelIdentity, $authorize, $actor,
         ): bool {
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             if ($authorize !== null && ! $authorize()) {
@@ -127,7 +128,7 @@ final readonly class SshTargetReconfiguration
                 || $pin->canonicalLine() !== $config->pinned_host_key
                 || $method !== $config->auth_method;
             $replacement = $method === 'password' ? $password : $key;
-            $loginChanged = $identityChanged || $replacement !== null;
+            $loginChanged = $identityChanged || $replacement !== null || $passphrase !== null;
             $bindingChanged = $loginChanged || $routeChanged;
             $currentBindingRevision = (int) ($config->binding_revision ?? 0);
             if ($identityChanged && $currentBindingRevision >= 4294967295) {
@@ -148,12 +149,13 @@ final readonly class SshTargetReconfiguration
                 if ($method !== $config->auth_method && $replacement === null) {
                     throw new TargetConnectorFailure(__('Changing the login method requires the new password or private key.'), 'ssh_auth_method');
                 }
-                // A delegated editor must not redirect a stored password to a new
-                // server identity or login account. Port/route/hostname changes
-                // that retain the exact verified key and username may retain it.
+                // An unchanged verified peer may keep its login material.
+                // A different account on that peer needs explicit Owner
+                // approval; a different server key is not identity continuity.
+                $accountChanged = $endpoint->username !== $config->username;
                 if ($replacement === null && ($pin->canonicalLine() !== $config->pinned_host_key
-                    || $endpoint->username !== $config->username)) {
-                    throw new TargetConnectorFailure(__('Changing the verified server key or SSH username requires a new login credential.'), 'ssh_auth_method');
+                    || ($accountChanged && ! TargetCredentialReuse::selectedByOwner($input, $actor)))) {
+                    throw new TargetConnectorFailure(__('Changing the verified server key or SSH account requires a new login credential or explicitly approved reuse on the same verified server.'), 'ssh_auth_method');
                 }
                 if (! $credential instanceof TargetCredential && $replacement === null) {
                     throw new TargetConnectorFailure(__('This Target has no SSH credential. Enter a new password or private key.'), 'ssh_auth_method');
@@ -171,54 +173,62 @@ final readonly class SshTargetReconfiguration
                 }
                 $secret = $replacement ?? $material['secret'];
                 $newPassphrase = $method === 'private_key'
-                    ? ($replacement !== null ? $passphrase : ($material['passphrase'] ?? null))
+                    ? ($replacement !== null ? $passphrase : ($passphrase ?? ($material['passphrase'] ?? null)))
                     : null;
 
-                if ($method === 'private_key' && $replacement !== null) {
+                if ($method === 'private_key' && ($replacement !== null || $passphrase !== null)) {
                     try {
                         PublicKeyLoader::loadPrivateKey($secret, $newPassphrase);
                     } catch (Throwable) {
-                        throw new TargetConnectorFailure(__('The new SSH private key or passphrase is invalid.'), 'ssh_private_key');
+                        throw new TargetConnectorFailure(__('The SSH private key or passphrase is invalid.'), $replacement === null ? 'ssh_passphrase' : 'ssh_private_key');
                     }
                 }
 
-                // The vault seals against the NEW exact endpoint/auth/host-pin
-                // binding. Do not reuse ciphertext from the old endpoint.
-                $next = new SshTargetConfig([
-                    'target_record_id' => $locked->getKey(),
-                    'host' => $endpoint->host,
-                    'port' => $endpoint->port,
-                    'username' => $endpoint->username,
-                    'auth_method' => $method,
-                    'pinned_host_key' => $pin->canonicalLine(),
-                    'binding_revision' => $nextBindingRevision,
-                ]);
-                try {
-                    $encrypted = $this->vault->seal($locked, $next, $secret, $newPassphrase);
-                } catch (RuntimeException) {
-                    throw new TargetConnectorFailure(__('The new SSH credential is invalid.'), 'ssh_private_key');
+                if (! $identityChanged && $replacement === null && $newPassphrase === ($material['passphrase'] ?? null)) {
+                    if (! $routeChanged) {
+                        return false;
+                    }
+                    $loginChanged = false;
                 }
 
-                if ($credential instanceof TargetCredential) {
-                    if ($replacement !== null) {
-                        $credential->supersedeAuthority($encrypted);
-                    } else {
-                        // Same verified account and host key: rebind the
-                        // envelope, not the grant. Peer revision is separate.
-                        $credential->forceFill(['encrypted_payload' => $encrypted])->save();
-                    }
-                } else {
-                    TargetCredential::query()->create([
+                if ($loginChanged) {
+                    // The vault seals against the NEW exact endpoint/auth/host-pin
+                    // binding. Do not reuse ciphertext from the old endpoint.
+                    $next = new SshTargetConfig([
                         'target_record_id' => $locked->getKey(),
-                        'connector_type' => 'ssh_direct',
-                        'purpose' => SshTargetVault::PURPOSE,
-                        'encrypted_payload' => $encrypted,
+                        'host' => $endpoint->host,
+                        'port' => $endpoint->port,
+                        'username' => $endpoint->username,
+                        'auth_method' => $method,
+                        'pinned_host_key' => $pin->canonicalLine(),
+                        'binding_revision' => $nextBindingRevision,
                     ]);
+                    try {
+                        $encrypted = $this->vault->seal($locked, $next, $secret, $newPassphrase);
+                    } catch (RuntimeException) {
+                        throw new TargetConnectorFailure(__('The new SSH credential is invalid.'), 'ssh_private_key');
+                    }
+
+                    if ($credential instanceof TargetCredential) {
+                        if ($replacement !== null || $accountChanged) {
+                            $credential->supersedeAuthority($encrypted);
+                        } else {
+                            // Same verified account and host key: rebind the
+                            // envelope, not the grant. Peer revision is separate.
+                            $credential->forceFill(['encrypted_payload' => $encrypted])->save();
+                        }
+                    } else {
+                        TargetCredential::query()->create([
+                            'target_record_id' => $locked->getKey(),
+                            'connector_type' => 'ssh_direct',
+                            'purpose' => SshTargetVault::PURPOSE,
+                            'encrypted_payload' => $encrypted,
+                        ]);
+                    }
+
+                    SshManagedReverseEnrollment::query()->where('target_record_id', $locked->getKey())
+                        ->where('login_public_key', '!=', '')->update(['login_public_key' => '']);
                 }
-
-                SshManagedReverseEnrollment::query()->where('target_record_id', $locked->getKey())
-                    ->where('login_public_key', '!=', '')->update(['login_public_key' => '']);
-
             }
 
             if ($routeChanged) {

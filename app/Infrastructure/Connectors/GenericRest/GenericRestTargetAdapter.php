@@ -10,6 +10,7 @@ use App\Application\Targets\TargetConfigurationRevision;
 use App\Application\Targets\TargetConnectorAdapter;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
+use App\Application\Targets\TargetCredentialReuse;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEndpointReachability;
 use App\Application\Targets\TargetEnrollmentPreflight;
@@ -84,7 +85,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             'rest_spec_url' => ['nullable', 'string', 'url:https'],
             'rest_spec_file' => ['nullable', 'file'],
             'rest_spec_entry' => ['nullable', 'string'],
-            'rest_doc_auth_mode' => ['nullable', 'in:none,bearer,basic,api_key'],
+            'rest_doc_auth_mode' => ['nullable', 'in:none,bearer,basic,api_key,api_credentials'],
             'rest_doc_auth_secret' => ['nullable', 'string'],
             'rest_doc_auth_username' => ['nullable', 'string'],
             'rest_doc_key_location' => ['nullable', 'in:header,query,cookie'],
@@ -116,7 +117,13 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
 
     public function configurationRules(Target $target): array
     {
-        return ['configuration_revision' => ['required', 'string', 'size:64'], ...$this->registrationRules()];
+        return ['configuration_revision' => ['required', 'string', 'size:64'], ...$this->registrationRules(),
+            'reuse_saved_credential' => ['nullable', 'in:yes'],
+            'rest_saved_auth' => ['nullable', 'array'],
+            'rest_saved_auth.*' => ['array:secret,remove'],
+            'rest_saved_auth.*.secret' => ['nullable', 'string'],
+            'rest_saved_auth.*.remove' => ['nullable', 'in:1'],
+        ];
     }
 
     public function register(array $input, ?User $creator = null, ?Closure $authorize = null): Target
@@ -168,7 +175,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult
     {
         $settings = $this->settings($input, true);
-        DB::transaction(function () use ($target, $input, $settings, $authorize): void {
+        DB::transaction(function () use ($target, $input, $settings, $authorize, $actor): void {
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
             $this->admit($authorize);
             $config = $this->authority->configuration($locked);
@@ -182,29 +189,63 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             }
             if ($settings['spec_url'] !== null && ! array_key_exists('document_auth', $settings)) {
                 $previousDoc = $config->document_auth;
-                if ($previousDoc === null || ($previousDoc['origin'] ?? null) !== OpenApiDocumentReferences::origin($settings['spec_url'])
-                    || ($previousDoc['bindings'][0]['mode'] ?? null) !== ($input['rest_doc_auth_mode'] ?? 'none')
-                    || (($input['rest_doc_auth_mode'] ?? '') === 'api_key'
+                $requestedMode = $input['rest_doc_auth_mode'] ?? null;
+                if ($requestedMode === null) {
+                    // Omission retains the current document authentication.
+                    // An explicit None selection, not an absent form field,
+                    // is the removal action for a registered URL.
+                    if ($previousDoc !== null && (($previousDoc['origin'] ?? null) !== OpenApiDocumentReferences::origin($settings['spec_url'])
+                        || ($config->usesApiDocumentAuth() && ($settings['spec_url'] !== $config->spec_url
+                            || $settings['auth_mode'] !== $config->auth_mode
+                            || OpenApiDocumentReferences::origin($settings['base_url']) !== $previousDoc['origin'])))) {
+                        throw new TargetConnectorFailure(__('Review document authentication for the changed description binding.'), 'rest_doc_auth_mode', 'credential_unavailable');
+                    }
+                } elseif ($previousDoc === null || ($previousDoc['origin'] ?? null) !== OpenApiDocumentReferences::origin($settings['spec_url'])
+                    || ($previousDoc['bindings'][0]['mode'] ?? null) !== $requestedMode
+                    || ($requestedMode === 'basic' && isset($input['rest_doc_auth_username'])
+                        && $input['rest_doc_auth_username'] !== ($previousDoc['bindings'][0]['username'] ?? null))
+                    || ($requestedMode === 'api_key'
                         && (($previousDoc['bindings'][0]['name'] ?? null) !== ($input['rest_doc_key_name'] ?? null)
                         || ($previousDoc['bindings'][0]['location'] ?? null) !== ($input['rest_doc_key_location'] ?? null)))) {
                     throw new TargetConnectorFailure(__('Changing the document authentication requires replacement credentials.'), 'rest_doc_auth_secret', 'credential_unavailable');
                 }
             }
+            $document = $settings['document_auth'] ?? null;
+            if (is_array($document) && isset($document['bindings'][0])) {
+                $docBinding = $document['bindings'][0];
+                $previousDoc = $config->document_auth;
+                if ($docBinding['mode'] === 'basic' && ($docBinding['username'] ?? null) === null
+                    && ($previousDoc['origin'] ?? null) === $document['origin']
+                    && ($previousDoc['bindings'][0]['mode'] ?? null) === 'basic') {
+                    $docBinding['username'] = $previousDoc['bindings'][0]['username'] ?? null;
+                    $settings['document_auth']['bindings'][0] = $docBinding;
+                }
+                try {
+                    RestAuthentication::fromBindings([$docBinding]);
+                } catch (OutboundRequestException $exception) {
+                    throw new TargetConnectorFailure(__($exception->getMessage()), 'rest_doc_auth_secret', $exception->reason);
+                }
+            }
+            if (($document['source'] ?? null) === 'api_credentials'
+                && (! $config->usesApiDocumentAuth() || $settings['spec_url'] !== $config->spec_url
+                    || $settings['auth_mode'] !== $config->auth_mode)
+                && ! TargetCredentialReuse::isCurrentOwner($actor)) {
+                throw new TargetConnectorFailure(__('Reusing stored API authentication for a new description binding requires Owner approval.'), 'rest_doc_auth_mode', 'forbidden');
+            }
             $changedBase = $settings['base_url'] !== $config->base_url;
             $changedAuth = $settings['auth_mode'] !== $config->auth_mode || $settings['auth_options'] !== $config->auth_options;
             $changedProbe = $settings['probe_path'] !== $config->probe_path;
             $staticAuth = $settings['auth_mode'] !== 'none' && ! GenericRestOAuth::isOAuth($settings['auth_mode']);
-            $hasReplacement = $staticAuth && is_string($input['rest_auth_secret'] ?? null) && $input['rest_auth_secret'] !== '';
-            if ($staticAuth && ! $hasReplacement && array_filter((array) ($input['rest_extra_auth'] ?? []), static fn ($row): bool => is_array($row) && (! empty($row['mode']) || ! empty($row['secret']) || ! empty($row['name']) || ! empty($row['username'])))) {
-                throw new TargetConnectorFailure(__('To replace additional credentials, enter the primary credential and complete replacement set.'), 'rest_auth_secret', 'invalid_input');
-            }
-            if ($settings['auth_mode'] !== 'none' && ! GenericRestOAuth::isOAuth($settings['auth_mode']) && ($changedBase || $changedAuth || $credential === null) && ! $hasReplacement) {
-                throw new TargetConnectorFailure(__('Changing the API destination or authentication requires new credentials.'), 'rest_auth_secret', 'credential_unavailable');
-            }
-            if ($changedBase || $changedAuth || $hasReplacement) {
+            $reuse = $staticAuth && $credential !== null
+                && $settings['auth_mode'] === $config->auth_mode
+                && TargetCredentialReuse::selectedByOwner($input, $actor)
+                && TargetCredentialReuse::sameHttpsOrigin($config->base_url, $settings['base_url']);
+            $material = $staticAuth ? $this->editedMaterial($locked, $config, $credential, $input, $changedBase, $changedAuth, $reuse) : null;
+            $changedMaterial = $material !== null;
+            if ($changedBase || $changedAuth || $changedMaterial) {
                 $settings['binding_id'] = (string) Str::ulid();
             }
-            if ($settings['auth_mode'] === 'none' || GenericRestOAuth::isOAuth($settings['auth_mode'])) {
+            if (! $staticAuth) {
                 $credential?->delete();
             }
             if ($changedBase || $changedAuth) {
@@ -219,14 +260,18 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                     $profile->delete();
                 }
             }
+            // Do not rotate encrypted catalog metadata for an identical selection.
+            if (array_key_exists('document_auth', $settings) && $settings['document_auth'] === $config->document_auth) {
+                unset($settings['document_auth']);
+            }
             $config->forceFill($settings)->save();
-            if ($config->auth_mode !== 'none' && ! GenericRestOAuth::isOAuth($config->auth_mode) && $hasReplacement) {
-                $this->store($locked, $config, $this->material($input), $credential);
+            if ($material !== null) {
+                $this->store($locked, $config, $material, $credential);
             }
             if ($changedBase) {
                 TargetCheckEvidence::invalidateLocked($locked, TargetCheckEvidence::REST_HTTPS);
             }
-            if ($changedBase || $changedAuth || $changedProbe || $hasReplacement) {
+            if ($changedBase || $changedAuth || $changedProbe || $changedMaterial) {
                 $this->resetVerification($locked);
             }
             $this->activity->recordRequired(CorrelationId::current(), 'rest-target-configure', 'success', $locked);
@@ -412,14 +457,23 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 $spec['spec_entrypoint'] = null;
                 $spec['spec_bundle'] = null;
                 $modeDoc = $input['rest_doc_auth_mode'] ?? 'none';
-                if ($modeDoc !== 'none') {
+                if ($editing && ! isset($input['rest_doc_auth_mode'])) {
+                    unset($spec['document_auth']);
+                } elseif ($modeDoc === 'api_credentials') {
+                    if ($mode === 'none' || OpenApiDocumentReferences::origin($base) !== OpenApiDocumentReferences::origin($spec['spec_url'])) {
+                        throw new TargetConnectorFailure(__('API credential reuse requires an authenticated API and a description URL on its registered HTTPS origin.'), 'rest_doc_auth_mode', 'invalid_input');
+                    }
+                    $spec['document_auth'] = ['origin' => OpenApiDocumentReferences::origin($spec['spec_url']), 'source' => 'api_credentials'];
+                } elseif ($modeDoc !== 'none') {
                     $binding = ['mode' => $modeDoc, 'secret' => $input['rest_doc_auth_secret'] ?? null,
                         'username' => $input['rest_doc_auth_username'] ?? null,
                         'location' => $input['rest_doc_key_location'] ?? null, 'name' => $input['rest_doc_key_name'] ?? null];
                     if ($editing && ($binding['secret'] === null || $binding['secret'] === '')) {
                         unset($spec['document_auth']);
                     } else {
-                        RestAuthentication::fromBindings([$binding]);
+                        if (! $editing) {
+                            RestAuthentication::fromBindings([$binding]);
+                        }
                         $spec['document_auth'] = ['origin' => OpenApiDocumentReferences::origin($spec['spec_url']), 'bindings' => [$binding]];
                     }
                 }
@@ -450,6 +504,8 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 }
                 $origins[] = $normalized;
             }
+        } catch (TargetConnectorFailure $exception) {
+            throw $exception;
         } catch (UnsafeOutboundTarget|OutboundRequestException|InvalidArgumentException|RuntimeException) {
             throw new TargetConnectorFailure(__('OpenAPI source or reference origin is invalid. Use a JSON/YAML document or registered HTTPS description URL.'), 'rest_spec_source', 'invalid_input');
         }
@@ -485,6 +541,81 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         }
 
         return $bindings;
+    }
+
+    /**
+     * Existing additional slots are identified by their index in the
+     * revision-checked encrypted set. Omission retains a slot; removal is
+     * explicit. New slots use the same material parser as enrollment.
+     *
+     * @param  array<string,mixed>  $input
+     * @return ?list<array<string,mixed>> Null means no credential write.
+     */
+    private function editedMaterial(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential,
+        array $input, bool $changedBase, bool $changedAuth, bool $reuse): ?array
+    {
+        $submitted = $this->material($input);
+        $primary = $submitted[0];
+        $replacement = is_string($primary['secret']) && $primary['secret'] !== '';
+        if (($changedBase || $changedAuth || $credential === null) && ! $replacement && ! $reuse) {
+            throw new TargetConnectorFailure(__('Changing the API destination or authentication requires new credentials.'), 'rest_auth_secret', 'credential_unavailable');
+        }
+        $edits = (array) ($input['rest_saved_auth'] ?? []);
+        if (! $changedBase && ! $changedAuth && ! $replacement && count($submitted) === 1
+            && $edits === [] && ($primary['username'] ?? null) === null) {
+            return null;
+        }
+        $previous = [];
+        if ($credential !== null) {
+            try {
+                $previous = $this->vault->bindings($target, $config, $credential);
+            } catch (OutboundRequestException|RuntimeException) {
+                throw new TargetConnectorFailure(__('The existing REST credential set could not be verified. No credential was changed.'), 'rest_auth_secret', 'credential_unavailable');
+            }
+        }
+        if ($previous !== [] && $primary['mode'] === 'basic' && $previous[0]['mode'] === 'basic'
+            && ($primary['username'] ?? null) === null) {
+            $primary['username'] = $previous[0]['username'] ?? null;
+        }
+        if (! $replacement) {
+            $changedUsername = $primary['mode'] === 'basic' && ($primary['username'] ?? null) !== ($previous[0]['username'] ?? null);
+            if ($changedUsername && ! $reuse) {
+                throw new TargetConnectorFailure(__('Changing the Basic authentication account requires its credential or explicitly approved reuse.'), 'rest_auth_secret', 'credential_unavailable');
+            }
+            if ($reuse && ($changedAuth || $changedUsername)) {
+                $primary['secret'] = $previous[0]['secret'];
+            } else {
+                $primary = $previous[0];
+            }
+        }
+        $next = [$primary];
+        foreach ($edits as $index => $edit) {
+            if (! is_int($index) || $index < 1 || ! isset($previous[$index]) || ! is_array($edit)) {
+                throw new TargetConnectorFailure(__('The saved authentication bindings changed. Reload before editing.'), 'rest_saved_auth', 'target_changed');
+            }
+        }
+        foreach (array_slice($previous, 1, null, true) as $index => $binding) {
+            $edit = $edits[$index] ?? [];
+            $secret = $edit['secret'] ?? null;
+            $replace = is_string($secret) && $secret !== '';
+            if (($edit['remove'] ?? null) === '1' || ($edit['remove'] ?? null) === 1) {
+                if ($replace) {
+                    throw new TargetConnectorFailure(__('Choose either replacement or removal for each saved credential.'), 'rest_saved_auth', 'invalid_input');
+                }
+
+                continue;
+            }
+            if ($changedBase && ! $replace && ! $reuse) {
+                throw new TargetConnectorFailure(__('Supply new credentials or explicitly remove each additional binding when changing the API destination.'), 'rest_saved_auth', 'credential_unavailable');
+            }
+            if ($replace) {
+                $binding['secret'] = $secret;
+            }
+            $next[] = $binding;
+        }
+        $next = [...$next, ...array_slice($submitted, 1)];
+
+        return ! $changedBase && ! $changedAuth && $next === $previous ? null : $next;
     }
 
     /** @param list<array<string,mixed>> $material */

@@ -268,6 +268,7 @@ final readonly class SshDirectTargetAdapter implements TargetBatchBindingContrib
             'ssh_host_key' => ['required', 'string', 'max:4096'],
             'ssh_trust_confirmed' => ['required', 'in:yes'],
             'ssh_auth_method' => ['required', Rule::in(['password', 'private_key'])],
+            'reuse_saved_credential' => ['nullable', 'in:yes'],
             // Blank login fields preserve the encrypted secret when the
             // method remains unchanged; changing methods requires new input.
             'ssh_password' => ['nullable', 'string', 'max:4096'],
@@ -287,7 +288,7 @@ final readonly class SshDirectTargetAdapter implements TargetBatchBindingContrib
 
     public function updateConfiguration(Target $target, array $input, ?Closure $authorize = null, ?User $actor = null): TargetConnectorResult
     {
-        $changed = $this->container->make(SshTargetReconfiguration::class)->update($target, $input, $authorize);
+        $changed = $this->container->make(SshTargetReconfiguration::class)->update($target, $input, $authorize, $actor);
 
         return new TargetConnectorResult(statusMessage: $changed
             ? __('SSH settings saved with encrypted credentials. Previous verification cleared; verify the new endpoint, pinned key and login before using this Target.')

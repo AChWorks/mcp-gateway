@@ -37,10 +37,24 @@ final class GenericRestTargetVault
 
     public function open(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential): RestAuthentication
     {
-        $identity = $this->identity($target, $config);
         if ($config->auth_mode === 'none') {
+            $this->identity($target, $config);
+
             return RestAuthentication::fromBindings([]);
         }
+
+        return RestAuthentication::fromBindings($this->bindings($target, $config, $credential));
+    }
+
+    /**
+     * Internal, request-local material for atomic credential edits. Never pass
+     * the returned secret-bearing array to a view, response or diagnostic.
+     *
+     * @return list<array<string,mixed>>
+     */
+    public function bindings(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential): array
+    {
+        $identity = $this->identity($target, $config);
         if ($credential === null || (string) $credential->target_record_id !== $config->target_record_id
             || $credential->connector_type !== GenericRestTargetConfig::TYPE
             || $credential->purpose !== GenericRestTargetConfig::PURPOSE || $credential->owner_user_id !== null) {
@@ -56,10 +70,19 @@ final class GenericRestTargetVault
                 throw new RuntimeException('REST credential binding changed.');
             }
         }
-        if (! is_array($payload['bindings'] ?? null)) {
+        if (! is_array($payload['bindings'] ?? null) || ! array_is_list($payload['bindings'])
+            || $payload['bindings'] === []) {
             throw new RuntimeException('REST credential material is invalid.');
         }
+        RestAuthentication::fromBindings($payload['bindings']);
 
-        return RestAuthentication::fromBindings($payload['bindings']);
+        return $payload['bindings'];
+    }
+
+    /** @return list<array<string,mixed>> */
+    public function descriptors(Target $target, GenericRestTargetConfig $config, TargetCredential $credential): array
+    {
+        return array_map(static fn (array $binding): array => array_intersect_key($binding,
+            array_flip(['mode', 'location', 'name'])), $this->bindings($target, $config, $credential));
     }
 }

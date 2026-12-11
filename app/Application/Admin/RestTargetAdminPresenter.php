@@ -6,8 +6,11 @@ use App\Application\Targets\RestOAuthAccess;
 use App\Domain\Targets\Target;
 use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\Connectors\GenericRest\GenericRestTargetVault;
+use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
+use RuntimeException;
 
 final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
 {
@@ -46,7 +49,21 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
                 || app(GenericRestOAuth::class)->hasPersonalState($target, $actor);
         }
 
-        return ['restConfig' => $config, 'restHasCredential' => GenericRestTargetConfig::credential($target) !== null,
+        $credential = GenericRestTargetConfig::credential($target);
+        $savedBindings = [];
+        $bindingsUnavailable = false;
+        // Only the authorized configuration page needs slot descriptors.
+        // Never project saved usernames, secret values or ciphertext.
+        if (request()->routeIs('admin.targets.edit') && $config !== null && $credential !== null) {
+            try {
+                $savedBindings = app(GenericRestTargetVault::class)->descriptors($target, $config, $credential);
+            } catch (OutboundRequestException|RuntimeException) {
+                $bindingsUnavailable = true;
+            }
+        }
+
+        return ['restConfig' => $config, 'restHasCredential' => $credential !== null,
+            'restSavedBindings' => $savedBindings, 'restBindingsUnavailable' => $bindingsUnavailable,
             'restOAuthReady' => $config !== null && $profile !== null && $profile->matches($target, $config->binding_id)
                 && ($profile->encrypted_profile['mode'] ?? null) === $config->auth_mode && ($profile->encrypted_profile['state'] ?? null) === 'ready',
             'restHasServiceProfile' => $config?->auth_mode === 'client_credentials' && ($profile?->encrypted_profile['mode'] ?? null) === 'client_credentials',

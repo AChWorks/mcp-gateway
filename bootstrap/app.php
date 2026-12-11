@@ -43,7 +43,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // Enclose route matching, web CSRF and Admin authorization/throttles.
         // Appends inside the web group miss early 419/auth rejections.
         $middleware->prepend(SecureAdminResponses::class);
-        $middleware->trimStrings(except: ['oauth_client_secret', 'mcp_arguments', 'mcp_executable', 'mcp_working_directory', 'mcp_remote_socket', 'rest_auth_secret', 'rest_doc_auth_secret', 'rest_extra_auth.*.secret']);
+        $middleware->trimStrings(except: ['oauth_client_secret', 'mcp_arguments', 'mcp_executable', 'mcp_working_directory', 'mcp_remote_socket', 'rest_auth_secret', 'rest_doc_auth_secret', 'rest_extra_auth.*.secret', 'rest_saved_auth.*.secret']);
         // MCP routes are registered outside the stateful web middleware group.
     })
     ->withExceptions(function (Exceptions $exceptions): void {
@@ -61,7 +61,7 @@ return Application::configure(basePath: dirname(__DIR__))
         // SSH secrets are not session-flashed after failed validation.
         $exceptions->dontFlash([
             'password', 'password_confirmation', 'current_password',
-            'ssh_password', 'ssh_private_key', 'ssh_passphrase', 'mcp_bearer_token', 'mcp_arguments', 'oauth_client_secret', 'authorization_endpoint', 'token_endpoint', 'revocation_endpoint', 'rest_auth_secret', 'rest_doc_auth_secret', 'rest_extra_auth', 'rest_spec_file',
+            'ssh_password', 'ssh_private_key', 'ssh_passphrase', 'mcp_bearer_token', 'mcp_arguments', 'oauth_client_secret', 'authorization_endpoint', 'token_endpoint', 'revocation_endpoint', 'rest_auth_secret', 'rest_doc_auth_secret', 'rest_extra_auth', 'rest_saved_auth', 'rest_spec_file',
         ]);
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),

@@ -57,6 +57,11 @@ final class GenericRestTargetConfig extends Model
             ->where('connector_type', self::TYPE)->where('purpose', self::PURPOSE)->first();
     }
 
+    public function usesApiDocumentAuth(): bool
+    {
+        return ($this->document_auth['source'] ?? null) === 'api_credentials';
+    }
+
     public function catalogRevision(): string
     {
         return hash('sha256', json_encode([

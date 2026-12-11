@@ -14,7 +14,7 @@ use App\Infrastructure\Http\UnsafeOutboundTarget;
 use Closure;
 use InvalidArgumentException;
 
-/** Registered optional source and separately bound document authentication. */
+/** Registered optional source and explicitly selected document authentication. */
 final readonly class RestCatalogSource
 {
     public function __construct(private SafeHttpClient $http, private OpenApiOperationCatalog $catalog, private ApiHttpBudgets $budgets) {}
@@ -22,7 +22,7 @@ final readonly class RestCatalogSource
     /** @param Closure():void $guard
      * @param  list<string>  $apiSecrets
      */
-    public function open(GenericRestTargetConfig $config, ?LocalSocks5Route $relay, Closure $guard, array $apiSecrets = []): OpenApiDocumentReferences
+    public function open(GenericRestTargetConfig $config, ?LocalSocks5Route $relay, Closure $guard, array $apiSecrets = [], ?RestAuthentication $apiAuthentication = null, ?Closure $observeApiResponse = null): OpenApiDocumentReferences
     {
         $guard();
         $remaining = RestDocumentBundle::capacity();
@@ -30,14 +30,21 @@ final readonly class RestCatalogSource
         $origin = OpenApiDocumentReferences::origin($root);
         $origins = array_unique([$origin, ...array_map(OpenApiDocumentReferences::origin(...), $config->reference_origins)]);
         $docAuth = $config->document_auth;
+        $reuse = $config->usesApiDocumentAuth();
         if ($docAuth !== null && ($config->spec_url === null || ($docAuth['origin'] ?? null) !== $origin
-            || ! is_array($docAuth['bindings'] ?? null))) {
+            || ($reuse
+                ? $apiAuthentication === null || $config->auth_mode === 'none'
+                    || $origin !== OpenApiDocumentReferences::origin($config->base_url)
+                : ! is_array($docAuth['bindings'] ?? null)))) {
             throw new OutboundRequestException('catalog_unavailable', 'Document credential binding changed.', [], true);
         }
-        $authentication = RestAuthentication::fromBindings($docAuth['bindings'] ?? []);
+        $authentication = $reuse ? $apiAuthentication : RestAuthentication::fromBindings($docAuth['bindings'] ?? []);
+        if ($authentication === null) {
+            OpenApiDocumentReferences::unavailable();
+        }
         $secrets = ApiCredentialEcho::matchKeys([...$apiSecrets, ...$authentication->secrets()]);
         $budget = $this->budgets->restCatalog($remaining);
-        $read = function (string $uri) use ($config, $origin, $origins, $authentication, $guard, $relay, $budget, $secrets, &$remaining): ?string {
+        $read = function (string $uri) use ($config, $root, $reuse, $origin, $origins, $authentication, $guard, $relay, $budget, $secrets, $observeApiResponse, &$remaining): ?string {
             $guard();
             if (hrtime(true) >= $budget->deadlineNs) {
                 return null;
@@ -53,9 +60,10 @@ final readonly class RestCatalogSource
                 $path = rawurldecode(ltrim((string) parse_url($uri, PHP_URL_PATH), '/'));
                 $document = $path === ($config->spec_entrypoint ?? 'openapi.yaml') ? $config->spec_document : ($config->spec_bundle[$path] ?? null);
             } else {
-                // Send credentials only to the separately configured source
-                // origin. Allowlisted other origins are public references.
-                $auth = $documentOrigin === $origin
+                // A reused API credential belongs to the explicitly configured
+                // document URL, never to references discovered inside it.
+                // Separate document credentials retain their existing origin scope.
+                $auth = ($reuse ? $uri === $root : $documentOrigin === $origin)
                     ? $authentication->apply(ApiWireParameters::fromPairs([]))
                     : ['headers' => [], 'query' => ApiWireParameters::fromPairs([])];
                 try {
@@ -66,6 +74,9 @@ final readonly class RestCatalogSource
                     }
 
                     return null;
+                }
+                if ($reuse && $uri === $root && $observeApiResponse !== null) {
+                    $observeApiResponse($response);
                 }
                 if ($response->status < 200 || $response->status >= 300) {
                     return null;

@@ -3,12 +3,12 @@
     $mode = old('rest_auth_mode', $restConfig?->auth_mode ?? 'none');
     $source = old('rest_spec_source', $restConfig?->spec_url !== null ? 'url' : ($restConfig?->spec_document !== null ? 'upload' : 'none'));
     $docBinding = $restConfig?->document_auth['bindings'][0] ?? [];
-    $docMode = old('rest_doc_auth_mode', $docBinding['mode'] ?? 'none');
+    $docMode = old('rest_doc_auth_mode', $restConfig?->usesApiDocumentAuth() ? 'api_credentials' : ($docBinding['mode'] ?? 'none'));
     $advancedError = collect($errors->keys())->contains(fn ($key) => str_starts_with($key, 'rest_spec_') || str_starts_with($key, 'rest_doc_') || str_starts_with($key, 'rest_reference_') || $key === 'rest_probe_path');
 @endphp
 <div class="form-stack form-stack-wide" data-rest-fields>
     <p class="field-help">{{ __('Register one HTTPS API root. The Gateway appends relative request paths to this root. Saving does not contact the API or grant AI clients access.') }}</p>
-    @include('admin.targets.connectors.rest.field', ['name' => 'rest_base_url', 'label' => __('API base URL (HTTPS)'), 'type' => 'url', 'value' => old('rest_base_url', $restConfig?->base_url), 'required' => true, 'help' => __('Example: https://api.example.com/v1 with request path /items. Changing the API root requires replacement credentials.')])
+    @include('admin.targets.connectors.rest.field', ['name' => 'rest_base_url', 'label' => __('API base URL (HTTPS)'), 'type' => 'url', 'value' => old('rest_base_url', $restConfig?->base_url), 'required' => true, 'help' => __('Example: https://api.example.com/v1 with request path /items. A compatible root change can reuse approved saved credentials on the same HTTPS origin.')])
     <div class="field">
         <label for="{{ $prefix }}rest_auth_mode">{{ __('Authentication') }}</label>
         <select name="rest_auth_mode" id="{{ $prefix }}rest_auth_mode" data-rest-auth aria-describedby="{{ $prefix }}rest_auth_mode-help{{ $errors->has('rest_auth_mode') ? ' '.$prefix.'rest_auth_mode-error' : '' }}" @error('rest_auth_mode') aria-invalid="true" @enderror>
@@ -34,17 +34,30 @@
     <div class="form-stack form-stack-wide" data-rest-auth-for="bearer basic api_key">
         <div class="form-grid form-grid-conditional">
             <div class="form-grid-cell" data-rest-auth-for="basic">
-                @include('admin.targets.connectors.rest.field', ['name' => 'rest_auth_username', 'label' => __('Basic authentication username'), 'type' => 'text', 'value' => null, 'required' => false, 'help' => __('Enter the username when replacing the credential.')])
+                @include('admin.targets.connectors.rest.field', ['name' => 'rest_auth_username', 'label' => __('Basic authentication username'), 'type' => 'text', 'value' => null, 'required' => false, 'help' => $restEditing && $restHasCredential ? __('Leave blank to keep the saved username for the same authentication account.') : __('Enter the provider username.')])
             </div>
             <div class="form-grid-cell">
-                @include('admin.targets.connectors.rest.field', ['name' => 'rest_auth_secret', 'label' => __('Credential value'), 'type' => 'password', 'value' => null, 'required' => false, 'help' => $restEditing && $restHasCredential ? __('Leave blank to retain the saved credential set. Enter a new value and all additional credentials to replace the complete set.') : __('Enter the token, password or key value required by the provider.')])
+                @include('admin.targets.connectors.rest.field', ['name' => 'rest_auth_secret', 'label' => __('Credential value'), 'type' => 'password', 'value' => null, 'required' => false, 'help' => $restEditing && $restHasCredential ? __('Leave blank to keep the saved primary credential. Enter a new value only to replace it.') : __('Enter the token, password or key value required by the provider.')])
             </div>
         </div>
-        <details class="target-help-details" @if(collect($errors->keys())->contains(fn ($key) => str_starts_with($key, 'rest_extra_auth'))) open @endif>
+        @if($restEditing)
+            @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $restHasCredential, 'reuseId' => 'rest-reuse-auth', 'reuseHelp' => __('Keep compatible saved values when changing the API path or authentication fields on the same HTTPS origin. A different origin or authentication method requires its own primary credential.')])
+        @endif
+        <details class="target-help-details" @if(collect($errors->keys())->contains(fn ($key) => str_starts_with($key, 'rest_extra_auth') || str_starts_with($key, 'rest_saved_auth'))) open @endif>
             <summary>{{ __('Additional authentication bindings (optional)') }}</summary>
-            <p class="field-help">{{ __('For providers requiring more than one credential, add each extra binding. All values are replaced together and are never restored into the form.') }}</p>
+            <p class="field-help">{{ __('For providers requiring more than one credential, add each extra binding. Existing values are never displayed.') }}</p>
             @if($restEditing && $restHasCredential)
-                <p class="field-help">{{ __('Leave the additional bindings empty when retaining the saved credentials.') }}</p>
+                <p class="field-help">{{ __('Saved additional credentials are kept unless you replace or explicitly remove them.') }}</p>
+                @if($restBindingsUnavailable ?? false)
+                    <p class="field-error" role="alert">{{ __('The saved authentication bindings could not be read. Credential edits will not overwrite an unverifiable set.') }}</p>
+                @endif
+                @foreach(array_slice($restSavedBindings ?? [], 1, null, true) as $savedIndex => $savedBinding)
+                    @include('admin.targets.connectors.rest.saved-binding', ['index' => $savedIndex, 'binding' => $savedBinding])
+                @endforeach
+                @error('rest_saved_auth')<p class="field-error" role="alert">{{ $message }}</p>@enderror
+                @foreach($errors->get('rest_saved_auth.*') as $messages)
+                    @foreach($messages as $message)<p class="field-error" role="alert">{{ $message }}</p>@endforeach
+                @endforeach
             @endif
             <div class="form-stack" data-rest-extra-list>
                 @include('admin.targets.connectors.rest.extra-binding', ['index' => '0'])
@@ -76,16 +89,16 @@
             <div class="field" data-rest-spec-for="url">
                 <label for="{{ $prefix }}rest_doc_auth_mode">{{ __('Document authentication') }}</label>
                 <select name="rest_doc_auth_mode" id="{{ $prefix }}rest_doc_auth_mode" data-rest-doc-auth>
-                    @foreach(['none' => __('None'), 'bearer' => __('Bearer token'), 'basic' => __('Basic authentication'), 'api_key' => __('API key')] as $value => $label)
+                    @foreach(['none' => __('None'), 'api_credentials' => __('Reuse API credentials'), 'bearer' => __('Bearer token'), 'basic' => __('Basic authentication'), 'api_key' => __('API key')] as $value => $label)
                         <option value="{{ $value }}" @selected($docMode === $value)>{{ $label }}</option>
                     @endforeach
                 </select>
-                <p class="field-help">{{ __('Optional credential for the registered description origin only; never sent to the API or other reference origins.') }}</p>
+                <p class="field-help">{{ __('Choose no authentication, reuse the API credential for this exact description URL on the API origin, or configure separate document authentication.') }}</p>
                 @error('rest_doc_auth_mode')<p class="field-error" role="alert">{{ $message }}</p>@enderror
             </div>
         </div>
         <div class="form-stack form-stack-wide" data-rest-spec-for="url">
-            @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_url', 'label' => __('Description URL'), 'type' => 'url', 'value' => old('rest_spec_url', $restConfig?->spec_url), 'required' => false, 'help' => __('Fetched on demand without API credentials.')])
+            @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_url', 'label' => __('Description URL'), 'type' => 'url', 'value' => old('rest_spec_url', $restConfig?->spec_url), 'required' => false, 'help' => __('Fetched on demand with the selected document authentication. Reused API credentials are not forwarded to references.')])
             <div class="form-grid" data-rest-doc-for="api_key">
                 <div class="field">
                     <label for="{{ $prefix }}rest_doc_key_location">{{ __('Document key location') }}</label>
@@ -100,7 +113,7 @@
             </div>
             <div class="form-grid form-grid-conditional" data-rest-doc-for="bearer basic api_key">
                 <div class="form-grid-cell" data-rest-doc-for="basic">
-                    @include('admin.targets.connectors.rest.field', ['name' => 'rest_doc_auth_username', 'label' => __('Document username'), 'type' => 'text', 'value' => null, 'required' => false, 'help' => __('Enter when replacing the document credential.')])
+                    @include('admin.targets.connectors.rest.field', ['name' => 'rest_doc_auth_username', 'label' => __('Document username'), 'type' => 'text', 'value' => null, 'required' => false, 'help' => __('Leave blank to retain the saved document username for the same account.')])
                 </div>
                 <div class="form-grid-cell">
                     @include('admin.targets.connectors.rest.field', ['name' => 'rest_doc_auth_secret', 'label' => __('Document credential value'), 'type' => 'password', 'value' => null, 'required' => false, 'help' => $restEditing && $docBinding !== [] ? __('Leave blank to retain the credential for the same origin and authentication settings.') : __('Enter the separate document credential.')])

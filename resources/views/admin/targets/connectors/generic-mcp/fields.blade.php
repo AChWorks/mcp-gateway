@@ -122,9 +122,12 @@
                 @error('mcp_bearer_token') aria-invalid="true" @enderror
                 aria-describedby="{{ $mcpPrefix }}-token-help{{ $errors->has('mcp_bearer_token') ? ' '.$mcpPrefix.'-token-error' : '' }}">
             <p class="field-help" id="{{ $mcpPrefix }}-token-help">{{ $mcpEditing
-                ? __('Leave blank to retain the existing token only when the service binding and authentication mode are unchanged. Changing a bearer endpoint requires a new token. Selecting None removes any stored token on Save.')
+                ? __('Leave blank to retain the existing token only when the service binding and authentication mode are unchanged. For a changed HTTPS path on the same origin, the Owner may explicitly reuse a valid saved token. Selecting None removes any stored token on Save.')
                 : __('Required for Bearer token authentication. Paste the token without the Bearer prefix. It is encrypted and never displayed after saving.') }}</p>
             @error('mcp_bearer_token')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-token-error">{{ $message }}</p>@enderror
+            @if($mcpEditing && !$genericMcpConfig->isPrivate())
+                @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $genericMcpHasCredential, 'reuseId' => 'mcp-reuse-token', 'reuseHelp' => __('Reuse the saved bearer token for a changed path on the same HTTPS origin. A different origin or service identity requires its own credential.')])
+            @endif
         </div>
     </div>
 </div>
