@@ -406,7 +406,7 @@ final class TargetController extends Controller
 
     private function reconcileConfigurationDraft(Request $request, string $revision): bool
     {
-        $submitted = $request->session()->getOldInput('configuration_revision');
+        $submitted = $request->old('configuration_revision');
         if ($submitted === null || (is_string($submitted) && hash_equals($revision, $submitted))) {
             return false;
         }
