@@ -437,6 +437,68 @@ JSON;
         self::assertFalse($reader->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph)['definition_projections'][0]['complete']);
     }
 
+    public function test_query_root_and_nested_reference_identity_remain_source_relative(): void
+    {
+        $url = 'https://spec.example.test/catalog/api.php?command=openapi';
+        $root = ['openapi' => '3.1.0', 'paths' => [
+            '/valid' => ['get' => ['parameters' => [
+                ['$ref' => '#/components/parameters/Root'],
+                ['$ref' => 'nested/params.json#/Alias'],
+                ['$ref' => 'nested/params.json#/RootAlias'],
+            ]]],
+            '/rejected' => ['get' => ['parameters' => [
+                ['$ref' => 'nested/params.json#/Rejected'],
+            ]]],
+        ], 'components' => ['parameters' => [
+            'Root' => ['name' => 'root', 'in' => 'query', 'schema' => ['type' => 'string']],
+            'Other' => ['name' => 'other', 'in' => 'query', 'schema' => ['type' => 'integer']],
+        ]]];
+        $documents = [
+            'https://spec.example.test/catalog/nested/params.json' => [
+                'Alias' => ['$ref' => '#/Parameter'],
+                'Parameter' => ['name' => 'nested', 'in' => 'query', 'schema' => ['$ref' => '../types.json#/Text']],
+                'RootAlias' => ['$ref' => '../api.php?command=openapi#/components/parameters/Other'],
+                'Rejected' => ['$ref' => 'api.php?command=openapi#/components/parameters/Root'],
+            ],
+            'https://spec.example.test/catalog/types.json' => ['Text' => ['type' => 'string']],
+        ];
+        $loaded = [];
+        $graph = new OpenApiDocumentReferences($url, $root, function (string $uri) use ($documents, &$loaded): mixed {
+            $loaded[] = $uri;
+
+            return $documents[$uri] ?? null;
+        });
+        $page = (new OpenApiOperationCatalog)->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        self::assertSame(['root', 'nested', 'other'], array_column($page['operations'][0]['parameters'], 'name'));
+        self::assertFalse($page['definition_projections'][1]['complete']);
+        self::assertSame(['unresolved_parameter'], $page['definition_projections'][1]['issues']);
+        self::assertNull($page['operations'][1]['parameters'][0]['name']);
+        self::assertArrayHasKey('#/components/parameters/Root', $page['resolved_references']);
+        self::assertArrayHasKey('https://spec.example.test/catalog/types.json#/Text', $page['resolved_references']);
+        self::assertStringNotContainsString('command=openapi', json_encode($page, JSON_THROW_ON_ERROR));
+        self::assertSame(array_keys($documents), $loaded);
+    }
+
+    public function test_explicit_empty_reference_query_does_not_inherit_the_registered_query(): void
+    {
+        $root = ['openapi' => '3.1.0', 'paths' => [
+            '/items' => ['get' => ['parameters' => [['$ref' => '?#/Parameter']]]],
+        ], 'Parameter' => ['name' => 'root', 'in' => 'query', 'schema' => ['type' => 'string']]];
+        $url = 'https://spec.example.test/catalog/api.php';
+        $loaded = [];
+        $graph = new OpenApiDocumentReferences($url.'?command=openapi', $root, function (string $uri) use ($url, &$loaded): mixed {
+            $loaded[] = $uri;
+
+            return $uri === $url ? ['Parameter' => ['name' => 'other', 'in' => 'query', 'schema' => ['type' => 'integer']]] : null;
+        });
+        $page = (new OpenApiOperationCatalog)->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        self::assertSame('other', $page['operations'][0]['parameters'][0]['name']);
+        self::assertSame([$url], $loaded);
+        self::assertArrayHasKey($url.'#/Parameter', $page['resolved_references']);
+    }
+
     public function test_malformed_documents_rejected_and_search_results_are_data_only(): void
     {
         $catalog = new OpenApiOperationCatalog;

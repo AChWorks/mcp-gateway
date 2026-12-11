@@ -86,7 +86,12 @@ final class OutboundTargetPolicy
         }
         $base = $this->validate(explode('?', $url, 2)[0], $maxLength, $deadlineNs);
 
-        return new ValidatedOutboundUrl($base->url.'?'.$parts['query'], $base->host, $base->port, $base->addresses);
+        // PSR-7 transports serialize an empty query without its delimiter.
+        // Use that same identity for enrollment, fetching and local refs.
+        return new ValidatedOutboundUrl(
+            $base->url.($parts['query'] === '' ? '' : '?'.$parts['query']),
+            $base->host, $base->port, $base->addresses,
+        );
     }
 
     public function validate(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl

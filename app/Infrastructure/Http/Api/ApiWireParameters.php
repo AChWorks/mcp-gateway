@@ -96,7 +96,11 @@ final readonly class ApiWireParameters
         foreach (preg_split('/[&;]/', $fixed) ?: [] as $field) {
             $name = urldecode(explode('=', $field, 2)[0]);
             if ($this->hasName($name) || $this->hasName(explode('[', $name, 2)[0])) {
-                throw new OutboundRequestException('invalid_input', 'Description query conflicts with the configured authentication slot.', [], true);
+                throw new OutboundRequestException('document_auth_query_conflict', 'Description query conflicts with the configured authentication slot.', [
+                    'source_error_message' => 'Description URL query conflicts with the configured authentication slot.',
+                    'failure_origin' => 'gateway_admission',
+                    'failure_stage' => 'admission',
+                ], true);
             }
         }
         $additional = $this->wire();
