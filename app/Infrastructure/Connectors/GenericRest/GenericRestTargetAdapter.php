@@ -119,6 +119,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     {
         return ['configuration_revision' => ['required', 'string', 'size:64'], ...$this->registrationRules(),
             ...TargetCredentialReuse::configurationRules(),
+            ...TargetCredentialReuse::configurationRules('rest_doc_reuse_saved_credential'),
             'rest_saved_auth' => ['nullable', 'array'],
             'rest_saved_auth.*' => ['array:secret,remove'],
             'rest_saved_auth.*.secret' => ['nullable', 'string'],
@@ -215,15 +216,16 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                         throw new TargetConnectorFailure(__('Review document authentication for the changed description binding.'), 'rest_doc_auth_mode', 'credential_unavailable');
                     }
                 } elseif ($previousDoc === null || ($previousDoc['origin'] ?? null) !== OpenApiDocumentReferences::origin($settings['spec_url'])
-                    || ($previousDocBinding['mode'] ?? null) !== $requestedMode
-                    || ($requestedMode === 'basic' && isset($input['rest_doc_auth_username'])
-                        && $input['rest_doc_auth_username'] !== ($previousDocBinding['username'] ?? null))
-                    || ($requestedMode === 'api_key'
-                        && ((array_key_exists('rest_doc_key_name', $input)
-                            && $input['rest_doc_key_name'] !== ($previousDocBinding['name'] ?? null))
-                        || (array_key_exists('rest_doc_key_location', $input)
-                            && $input['rest_doc_key_location'] !== ($previousDocBinding['location'] ?? null))))) {
-                    throw new TargetConnectorFailure(__('Changing the document authentication requires replacement credentials.'), 'rest_doc_auth_secret', 'credential_unavailable');
+                    || ($previousDocBinding['mode'] ?? null) !== $requestedMode) {
+                    throw new TargetConnectorFailure(__('Changing the document origin or authentication method requires its own credential.'), 'rest_doc_auth_secret', 'credential_unavailable');
+                } else {
+                    $docBinding = $this->documentMetadata($previousDocBinding, $previousDocBinding, $input);
+                    if ($docBinding !== $previousDocBinding) {
+                        if (! TargetCredentialReuse::selectedByOwner($input, $actor, 'rest_doc_reuse_saved_credential')) {
+                            throw new TargetConnectorFailure(__('Changing document authentication fields requires a replacement value or explicitly approved reuse of the saved document credential.'), 'rest_doc_auth_secret', 'credential_unavailable');
+                        }
+                        $settings['document_auth'] = ['origin' => $previousDoc['origin'], 'bindings' => [$docBinding]];
+                    }
                 }
             }
             $document = $settings['document_auth'] ?? null;
@@ -231,17 +233,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 $docBinding = $document['bindings'][0];
                 if (($previousDoc['origin'] ?? null) === $document['origin']
                     && ($previousDocBinding['mode'] ?? null) === $docBinding['mode']) {
-                    if ($docBinding['mode'] === 'basic' && ($docBinding['username'] ?? null) === null) {
-                        $docBinding['username'] = $previousDocBinding['username'] ?? null;
-                    } elseif ($docBinding['mode'] === 'api_key') {
-                        // Omitted slot metadata retains the registered slot.
-                        // Explicit values still go through normal validation.
-                        foreach (['name' => 'rest_doc_key_name', 'location' => 'rest_doc_key_location'] as $key => $field) {
-                            if (! array_key_exists($field, $input)) {
-                                $docBinding[$key] = $previousDocBinding[$key] ?? null;
-                            }
-                        }
-                    }
+                    $docBinding = $this->documentMetadata($docBinding, $previousDocBinding, $input);
                     $settings['document_auth']['bindings'][0] = $docBinding;
                 }
                 try {
@@ -535,6 +527,30 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
 
         return ['base_url' => $base, 'auth_mode' => $mode, 'auth_options' => $options, 'probe_path' => $probe,
             ...$spec, 'reference_origins' => array_values(array_unique($origins))];
+    }
+
+    /**
+     * Resolve only applicable metadata of the same-origin, same-mode
+     * document binding. Explicit API-key slot values remain subject to
+     * normal validation; a blank Basic username retains its saved value.
+     *
+     * @param  array<string,mixed>  $binding
+     * @param  array<string,mixed>  $previous
+     * @param  array<string,mixed>  $input
+     * @return array<string,mixed>
+     */
+    private function documentMetadata(array $binding, array $previous, array $input): array
+    {
+        if ($binding['mode'] === 'basic') {
+            $binding['username'] = $input['rest_doc_auth_username'] ?? $previous['username'] ?? null;
+        } elseif ($binding['mode'] === 'api_key') {
+            foreach (['name', 'location'] as $key) {
+                $field = 'rest_doc_key_'.$key;
+                $binding[$key] = array_key_exists($field, $input) ? $input[$field] : ($previous[$key] ?? null);
+            }
+        }
+
+        return $binding;
     }
 
     /** @param array<string,mixed> $input

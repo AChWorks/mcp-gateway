@@ -46,6 +46,13 @@ final class TargetCredentialReusePolicyTest extends TestCase
         $selected = ['reuse_saved_credential' => 'yes'];
 
         self::assertTrue(TargetCredentialReuse::selectedByOwner($selected, $owner));
+        $documentField = 'rest_doc_reuse_saved_credential';
+        $documentSelected = [$documentField => 'yes'];
+        self::assertSame([$documentField => ['nullable', 'in:yes']], TargetCredentialReuse::configurationRules($documentField));
+        self::assertTrue(TargetCredentialReuse::selectedByOwner($documentSelected, $owner, $documentField));
+        self::assertFalse(TargetCredentialReuse::selectedByOwner($selected, $owner, $documentField));
+        self::assertFalse(TargetCredentialReuse::selectedByOwner($documentSelected, $owner));
+        self::assertFalse(TargetCredentialReuse::selectedByOwner($documentSelected, $administrator, $documentField));
         self::assertFalse(TargetCredentialReuse::selectedByOwner([], $owner));
         self::assertFalse(TargetCredentialReuse::selectedByOwner(['reuse_saved_credential' => 'no'], $owner));
         self::assertFalse(TargetCredentialReuse::selectedByOwner($selected, null));
@@ -53,6 +60,7 @@ final class TargetCredentialReusePolicyTest extends TestCase
 
         User::query()->whereKey($owner->getKey())->update(['access_enabled' => false]);
         self::assertFalse(TargetCredentialReuse::selectedByOwner($selected, $owner));
+        self::assertFalse(TargetCredentialReuse::selectedByOwner($documentSelected, $owner, $documentField));
         User::query()->whereKey($owner->getKey())->update([
             'access_enabled' => true, 'role' => GatewayRole::Administrator->value,
         ]);

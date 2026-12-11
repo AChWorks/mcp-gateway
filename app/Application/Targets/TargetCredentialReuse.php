@@ -14,9 +14,9 @@ use GuzzleHttp\Psr7\Uri;
 final class TargetCredentialReuse
 {
     /** @return array<string,list<string>> */
-    public static function configurationRules(): array
+    public static function configurationRules(string $field = 'reuse_saved_credential'): array
     {
-        return ['reuse_saved_credential' => ['nullable', 'in:yes']];
+        return [$field => ['nullable', 'in:yes']];
     }
 
     /**
@@ -31,9 +31,9 @@ final class TargetCredentialReuse
     }
 
     /** @param array<string,mixed> $input */
-    public static function selectedByOwner(array $input, ?User $actor): bool
+    public static function selectedByOwner(array $input, ?User $actor, string $field = 'reuse_saved_credential'): bool
     {
-        return ($input['reuse_saved_credential'] ?? null) === 'yes' && self::isCurrentOwner($actor);
+        return ($input[$field] ?? null) === 'yes' && self::isCurrentOwner($actor);
     }
 
     public static function isCurrentOwner(?User $actor): bool

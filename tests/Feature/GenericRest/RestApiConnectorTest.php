@@ -821,6 +821,104 @@ final class RestApiConnectorTest extends TestCase
         self::assertSame($apiFingerprint, GenericRestTargetConfig::credential($target)->dispatchFingerprint());
     }
 
+    public function test_separate_document_edit_requires_its_own_owner_reuse_selection(): void
+    {
+        $fields = [
+            'rest_auth_mode' => 'bearer', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/openapi.json', 'rest_doc_auth_mode' => 'api_key',
+        ];
+        [$target, $owner] = $this->fixture([
+            ...$fields, 'rest_auth_secret' => 'fixture-api-value',
+            'rest_doc_key_location' => 'header', 'rest_doc_key_name' => 'X-Document',
+            'rest_doc_auth_secret' => 'fixture-document-value',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $original = $config->document_auth;
+        $catalogRevision = $config->catalogRevision();
+        $apiFingerprint = GenericRestTargetConfig::credential($target)->dispatchFingerprint();
+        $revision = $adapter->configurationRevision($target);
+        $edit = fn (array $changes = []) => $this->input([
+            ...$fields, 'configuration_revision' => $revision,
+            'rest_doc_key_name' => 'X-Document-Updated', ...$changes,
+        ]);
+
+        foreach ([
+            [$edit(['reuse_saved_credential' => 'yes']), $owner],
+            [$edit(['rest_doc_reuse_saved_credential' => 'yes']), null],
+            [$edit(['rest_doc_reuse_saved_credential' => 'yes', 'rest_spec_url' => 'https://other.example.test/openapi.json']), $owner],
+            [$edit(['rest_doc_reuse_saved_credential' => 'yes', 'rest_doc_auth_mode' => 'bearer']), $owner],
+        ] as [$input, $actor]) {
+            try {
+                $adapter->updateConfiguration($target, $input, actor: $actor);
+                self::fail('An incompatible or unapproved document edit was accepted.');
+            } catch (TargetConnectorFailure $exception) {
+                self::assertSame('credential_unavailable', $exception->reason);
+            }
+            self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        }
+
+        // Ordinary same-binding save: no rotation or API change.
+        $adapter->updateConfiguration($target, $edit([
+            'rest_doc_key_name' => 'X-Document', 'rest_doc_reuse_saved_credential' => 'yes',
+        ]), actor: $owner);
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+
+        // Test the local Admin configuration transaction only. No provider
+        // request or changed-binding dispatch is made by this fixture.
+        $this->actingAs($owner)->put('/admin/targets/rest-fixture/configuration', $edit([
+            'rest_doc_reuse_saved_credential' => 'yes', 'current_password' => 'wrong-fixture-password',
+        ]))->assertSessionHasErrors('current_password');
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'rest_doc_reuse_saved_credential' => 'yes', 'current_password' => 'CorrectHorse!234',
+        ]))->assertAdminRedirect('/admin/targets/rest-fixture');
+
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->spec_url, $current->spec_url);
+        self::assertSame($original['origin'], $current->document_auth['origin']);
+        self::assertSame('X-Document-Updated', $current->document_auth['bindings'][0]['name']);
+        self::assertSame('header', $current->document_auth['bindings'][0]['location']);
+        self::assertTrue(hash_equals($original['bindings'][0]['secret'], $current->document_auth['bindings'][0]['secret']));
+        self::assertNotSame($catalogRevision, $current->catalogRevision());
+        self::assertSame($apiFingerprint, GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        self::assertSame($config->binding_id, $current->binding_id);
+        $this->put('/admin/targets/rest-fixture/configuration', $edit([
+            'rest_doc_reuse_saved_credential' => 'yes', 'current_password' => 'CorrectHorse!234',
+        ]))->assertSessionHasErrors('configuration_revision');
+        self::assertSame($current->catalogRevision(), GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        Http::assertNothingSent();
+    }
+
+    public function test_blank_basic_document_username_retains_the_existing_account_during_replacement(): void
+    {
+        $fields = [
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_doc_auth_mode' => 'basic',
+        ];
+        [$target] = $this->fixture([
+            ...$fields, 'rest_doc_auth_username' => 'fixture-document-user',
+            'rest_doc_auth_secret' => 'fixture-original',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $adapter->updateConfiguration($target, $this->input([
+            ...$fields, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_doc_auth_username' => null,
+        ]));
+        self::assertSame($config->catalogRevision(), GenericRestTargetConfig::forTarget($target)->catalogRevision());
+
+        $adapter->updateConfiguration($target, $this->input([
+            ...$fields, 'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_doc_auth_username' => null, 'rest_doc_auth_secret' => 'fixture-replacement',
+        ]));
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->spec_url, $current->spec_url);
+        self::assertSame('fixture-document-user', $current->document_auth['bindings'][0]['username']);
+        self::assertNotSame($config->catalogRevision(), $current->catalogRevision());
+        Http::assertNothingSent();
+    }
+
     public function test_saved_credentials_can_be_edited_independently_without_reentering_other_bindings(): void
     {
         [$target, $owner] = $this->fixture([

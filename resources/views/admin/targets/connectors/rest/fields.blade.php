@@ -119,6 +119,17 @@
                     @include('admin.targets.connectors.rest.field', ['name' => 'rest_doc_auth_secret', 'label' => __('Document credential value'), 'type' => 'password', 'value' => null, 'required' => false, 'help' => $restEditing && $docBinding !== [] ? __('Leave blank to retain the credential for the same origin and authentication settings.') : __('Enter the separate document credential.')])
                 </div>
             </div>
+            @if($restEditing && in_array($docBinding['mode'] ?? null, ['bearer', 'basic', 'api_key'], true))
+                <div data-rest-doc-for="{{ $docBinding['mode'] }}">
+                    @include('admin.targets.partials.reuse-saved-credential', [
+                        'hasCredential' => true,
+                        'reuseId' => 'rest-reuse-document-auth',
+                        'reuseField' => 'rest_doc_reuse_saved_credential',
+                        'reuseLabel' => __('Reuse saved document credential'),
+                        'reuseHelp' => __('Use the saved separate document value for compatible field changes on the same HTTPS origin and authentication method. This choice is independent of API credentials.'),
+                    ])
+                </div>
+            @endif
         </div>
         <div class="field" data-rest-spec-for="upload">
             <label for="{{ $prefix }}rest_spec_file">{{ __('OpenAPI file') }}</label>
