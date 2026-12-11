@@ -135,7 +135,7 @@ final class ArvanApiConnectorTest extends TestCase
             'display_name' => 'Arvan CDN',
             'connector_type' => 'arvancloud',
             'api_base_url' => 'https://api.example.test/cdn/4.0',
-            'api_spec_url' => 'https://spec.example.test/cdn.yaml',
+            'api_spec_url' => 'https://spec.example.test/cdn.yaml?format=yaml&version=2',
             'api_probe_path' => '/domains',
             'api_key' => self::KEY,
             'current_password' => 'CorrectHorse!234',
@@ -154,6 +154,7 @@ final class ArvanApiConnectorTest extends TestCase
         self::assertSame('arvancloud', $target->connector_type);
         self::assertSame($administrator->id, $target->created_by_user_id);
         self::assertSame('https://api.example.test/cdn/4.0', $config->base_url);
+        self::assertSame($payload['api_spec_url'], $config->spec_url);
         self::assertSame(self::KEY, app(ArvanApiTargetVault::class)->open($target, $config, $credential));
         self::assertStringNotContainsString(self::KEY, $credential->encrypted_payload);
         $this->get('/admin/targets/arvan-cdn')->assertOk()
@@ -635,7 +636,7 @@ final class ArvanApiConnectorTest extends TestCase
         ];
         foreach ([
             [[...$base, 'api_base_url' => 'https://different.example.test/v10'], 'api_key'],
-            [[...$base, 'api_spec_url' => 'https://spec.example.test/openapi.yaml?token=secret'], 'api_spec_url'],
+            [[...$base, 'api_spec_url' => 'https://spec.example.test/openapi.yaml?format=json#fragment'], 'api_spec_url'],
             [[...$base, 'api_probe_path' => '/domains/../bad'], 'api_probe_path'],
             [[...$base, 'api_key' => 'key with whitespace'], 'api_key'],
         ] as [$invalid, $expectedField]) {
@@ -765,6 +766,32 @@ final class ArvanApiConnectorTest extends TestCase
         }
         self::assertCount($count, $proxies);
         self::assertSame($ciphertext, TargetCredential::query()->sole()->encrypted_payload);
+    }
+
+    public function test_arvan_registered_document_preserves_exact_routing_query_without_api_credentials(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(ArvanApiTargetAdapter::class);
+        $url = 'https://spec.example.test/api.php?command=openapi&tag=one%2ftwo&tag=a+b';
+        $adapter->updateConfiguration($target, [
+            'configuration_revision' => $adapter->configurationRevision($target),
+            'api_base_url' => 'https://api.example.test/cdn/4.0',
+            'api_spec_url' => $url,
+            'api_probe_path' => '/domains',
+            'api_key' => '',
+        ]);
+        self::assertSame($url, ArvanApiTargetConfig::query()->sole()->spec_url);
+        Http::fake(function (Request $request) use ($url) {
+            self::assertSame($url, $request->url());
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response(['openapi' => '3.0.0', 'info' => ['title' => 'Fixture', 'version' => '1'],
+                'paths' => ['/domains' => ['get' => ['responses' => ['200' => ['description' => 'OK']]]]]]);
+        });
+        $result = app(ArvanApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame(1, $result['total']);
+        Http::assertSentCount(1);
     }
 
     public function test_catalog_discovers_new_schema_and_api_uses_registered_origin_query_and_json_body(): void

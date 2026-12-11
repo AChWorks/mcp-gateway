@@ -528,10 +528,10 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
     private function validatedSpec(mixed $url): ?string
     {
         try {
-            return $this->nullableUrl($url);
+            return is_string($url) && trim($url) !== '' ? $this->policy->validateApiDocumentUrl($url, 1024)->url : null;
         } catch (UnsafeOutboundTarget|OutboundRequestException|InvalidArgumentException|RuntimeException) {
             throw new TargetConnectorFailure(
-                __('OpenAPI description URL must be a valid public HTTPS URL without credentials, query parameters or fragments.'),
+                __('OpenAPI description URL must be a valid public HTTPS URL without embedded credentials or fragments.'),
                 'api_spec_url', 'invalid_input',
             );
         }
@@ -568,11 +568,6 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                 'configuration', 'credential_storage_failed',
             );
         }
-    }
-
-    private function nullableUrl(mixed $url): ?string
-    {
-        return is_string($url) && trim($url) !== '' ? $this->canonical($url) : null;
     }
 
     private function probe(mixed $path): ?string

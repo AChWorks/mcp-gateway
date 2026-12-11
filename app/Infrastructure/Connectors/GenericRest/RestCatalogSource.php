@@ -69,7 +69,7 @@ final readonly class RestCatalogSource
                 try {
                     $response = $this->http->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
                 } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
-                    if ($exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable'], true)) {
+                    if ($exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable', 'document_auth_query_conflict'], true)) {
                         throw $exception;
                     }
 

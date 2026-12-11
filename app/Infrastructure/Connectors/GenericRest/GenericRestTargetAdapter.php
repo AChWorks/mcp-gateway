@@ -467,7 +467,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         $origins = [];
         try {
             if ($source === 'url') {
-                $spec['spec_url'] = $this->policy->validate((string) ($input['rest_spec_url'] ?? ''))->url;
+                $spec['spec_url'] = $this->policy->validateApiDocumentUrl((string) ($input['rest_spec_url'] ?? ''))->url;
                 $spec['spec_document'] = null;
                 $spec['spec_entrypoint'] = null;
                 $spec['spec_bundle'] = null;

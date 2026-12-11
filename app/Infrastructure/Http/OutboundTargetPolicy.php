@@ -67,6 +67,33 @@ final class OutboundTargetPolicy
         );
     }
 
+    /**
+     * An explicitly registered API description is an exact resource URL, not
+     * an API base. Keep its routing query intact; destination validation is
+     * identical to the ordinary HTTPS policy.
+     */
+    public function validateApiDocumentUrl(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
+    {
+        $url = trim($url);
+        if (! str_contains($url, '?')) {
+            return $this->validate($url, $maxLength, $deadlineNs);
+        }
+        $parts = parse_url($url);
+        if (strlen($url) > $maxLength || preg_match('/[\x00-\x20\x7f\\\\]/', $url) === 1
+            || ! is_array($parts) || isset($parts['fragment']) || ! isset($parts['query'])
+            || preg_match("~^(?:[a-zA-Z0-9._\\~!\\$&'()*+,;=:@/?-]|%[0-9a-fA-F]{2})*$~D", $parts['query']) !== 1) {
+            throw new UnsafeOutboundTarget('API description URL is invalid.', 'invalid_url');
+        }
+        $base = $this->validate(explode('?', $url, 2)[0], $maxLength, $deadlineNs);
+
+        // PSR-7 transports serialize an empty query without its delimiter.
+        // Use that same identity for enrollment, fetching and local refs.
+        return new ValidatedOutboundUrl(
+            $base->url.($parts['query'] === '' ? '' : '?'.$parts['query']),
+            $base->host, $base->port, $base->addresses,
+        );
+    }
+
     public function validate(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
     {
         $parts = $this->parseHttpsUrl($url, $maxLength);
