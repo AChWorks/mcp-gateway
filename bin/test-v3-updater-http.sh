@@ -12,6 +12,22 @@ proto="X-Forwarded-Proto: https"
 cat > "$tmp/router.php" <<'PHP'
 <?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
+// Test-only configuration receipt, no environment or request data.
+if ($path === '/up') {
+    $settings = [];
+    foreach (['opcache.enable_cli', 'opcache.validate_timestamps', 'opcache.revalidate_freq',
+        'opcache.file_update_protection', 'opcache.file_cache_only', 'opcache.use_cwd',
+        'opcache.max_accelerated_files', 'opcache.memory_consumption', 'realpath_cache_ttl'] as $name) {
+        $settings[$name] = ini_get($name);
+    }
+    $status = function_exists('opcache_get_status') ? opcache_get_status(false) : false;
+    error_log('Synthetic PHP runtime: '.json_encode([
+        'php' => PHP_VERSION, 'sapi' => PHP_SAPI,
+        'cache_enabled' => is_array($status) && !empty($status['opcache_enabled']),
+        'settings' => $settings,
+    ], JSON_THROW_ON_ERROR));
+}
+
 $file = rtrim($_SERVER['DOCUMENT_ROOT'], '/').$path;
 if ($path !== '/' && (is_file($file) || is_dir($file))) return false;
 require $_SERVER['DOCUMENT_ROOT'].'/index.php';
@@ -26,6 +42,7 @@ for i in {1..50}; do
   sleep 0.2
 done
 [[ "$ready" == 1 ]] || { echo "Gateway HTTP fixture did not start" >&2; tail -n 8 "$tmp/http.log" >&2; exit 1; }
+grep -m1 "Synthetic PHP runtime:" "$tmp/http.log"
 
 csrf_from() { grep -o 'name="_token" value="[^"]*"' "$1" | head -n 1 | sed -E 's/.*value="([^"]*)"/\1/'; }
 login() {

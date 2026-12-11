@@ -63,7 +63,7 @@ jobs:
             # Stable promotion PRs can run all package/update checks,
             # but MUST NOT distribute stable-named "candidate" ZIPs.
             echo 'is_candidate=false' >> "$GITHUB_OUTPUT"
-            echo 'runtime_package=mcp-gateway-update-test-runtime' >> "$GITHUB_OUTPUT"
+            echo "runtime_package=mcp-gateway-v$version" >> "$GITHUB_OUTPUT"
             echo 'Stable VERSION: no candidate artifact will be uploaded.'
           fi
 
@@ -156,6 +156,23 @@ jobs:
           expected_count="$(python3 bin/test-released-baseline-parity.py --count)"
           [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Rolling three-release baseline selection failed" >&2; exit 1; }
           for version in "${versions[@]}"; do
+            bash bin/test-update-package.sh \
+              "dist/$UPDATE_PACKAGE.zip" \
+              "dist/baseline/mcp-gateway-v$version.zip"
+          done
+
+      - name: Repeat historical failure baselines in the nonpublishing fixture
+        env:
+          UPDATE_PACKAGE: ${{ steps.version_policy.outputs.update_package }}
+          UPDATE_TEST_DB_CONTAINER: ${{ job.services.mariadb.id }}
+          UPDATE_TEST_DB_HOST: 127.0.0.1
+          UPDATE_TEST_DB_PORT: 3306
+          UPDATE_TEST_DB_DATABASE: mcp_gateway_test
+          UPDATE_TEST_DB_USERNAME: mcp_gateway
+          UPDATE_TEST_DB_PASSWORD: test-password
+          UPDATE_TEST_REQUIRE_PROTECTED_PUBLIC: '1'
+        run: |
+          for version in 3.4.3 3.4.4; do
             bash bin/test-update-package.sh \
               "dist/$UPDATE_PACKAGE.zip" \
               "dist/baseline/mcp-gateway-v$version.zip"
