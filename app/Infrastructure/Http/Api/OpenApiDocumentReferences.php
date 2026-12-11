@@ -76,7 +76,7 @@ final class OpenApiDocumentReferences
         if (! is_string($reference)) {
             return null;
         }
-        $uri = self::resolveUri($this->rootUri, $reference);
+        $uri = self::resolveUri($this->rootUri, $reference, $this->rootUri);
         if ($uri === null) {
             return null;
         }
@@ -114,7 +114,7 @@ final class OpenApiDocumentReferences
         // callers of capability-detail instead of claiming completeness
         // while returning unusable dangling pointers.
         if (is_array($value) || is_bool($value)) {
-            $this->resolved[(string) $uri] = $value;
+            $this->resolved[$this->referenceKey($uri)] = $value;
         }
 
         return $value;
@@ -136,9 +136,9 @@ final class OpenApiDocumentReferences
             return $value; // Different base scopes are reported as partial.
         }
         if (is_string($value['$ref'] ?? null)) {
-            $uri = self::resolveUri($source, $value['$ref']);
+            $uri = self::resolveUri($source, $value['$ref'], $this->rootUri);
             if ($uri !== null) {
-                $value['$ref'] = (string) $uri;
+                $value['$ref'] = $this->referenceKey($uri);
             }
         }
 
@@ -197,7 +197,17 @@ final class OpenApiDocumentReferences
         return $value;
     }
 
-    public static function resolveUri(string $base, string $reference): ?UriInterface
+    /** Do not inject a registered private routing query into projected schemas. */
+    private function referenceKey(UriInterface $uri): string
+    {
+        if ($uri->getQuery() !== '' && (string) $uri->withFragment('') === $this->rootUri) {
+            return '#'.$uri->getFragment();
+        }
+
+        return (string) $uri;
+    }
+
+    public static function resolveUri(string $base, string $reference, ?string $registeredRoot = null): ?UriInterface
     {
         if (preg_match('/[\x00-\x20\x7f\\\\]/', $reference) === 1
             || preg_match('/%(?![a-fA-F0-9]{2})/', $reference) === 1) {
@@ -208,7 +218,10 @@ final class OpenApiDocumentReferences
         } catch (InvalidArgumentException) {
             return null;
         }
-        if ($uri->getScheme() !== 'https' || $uri->getHost() === '' || $uri->getUserInfo() !== '' || $uri->getQuery() !== '') {
+        // A local pointer inherits the registered root's query. This is not
+        // permission to select a new query-bearing destination from a schema.
+        if ($uri->getScheme() !== 'https' || $uri->getHost() === '' || $uri->getUserInfo() !== ''
+            || ($uri->getQuery() !== '' && (string) $uri->withFragment('') !== $registeredRoot)) {
             return null;
         }
 

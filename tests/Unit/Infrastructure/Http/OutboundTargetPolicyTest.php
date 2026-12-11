@@ -182,6 +182,29 @@ final class OutboundTargetPolicyTest extends TestCase
         $policy->assertSameOrigin('https://other.example.test/oauth/token', 'https://wp.example.test');
     }
 
+    public function test_registered_document_query_is_exact_without_relaxing_the_ordinary_target_policy(): void
+    {
+        $policy = $this->policy(['docs.example.test' => ['1.1.1.1'], 'private.example.test' => ['127.0.0.1']]);
+        $url = 'https://docs.example.test/api.php?command=openapi&tag=one%2ftwo&tag=a+b&version=2';
+        self::assertSame($url, $policy->validateApiDocumentUrl($url)->url);
+        foreach ([
+            'https://docs.example.test/api.php?command=openapi#fragment',
+            'https://user:secret@docs.example.test/api.php?command=openapi',
+            'https://docs.example.test/api.php?format=%bad%',
+            'https://private.example.test/api.php?command=openapi',
+            'http://docs.example.test/api.php?command=openapi',
+        ] as $invalid) {
+            try {
+                $policy->validateApiDocumentUrl($invalid);
+                self::fail('Invalid document URL was accepted.');
+            } catch (UnsafeOutboundTarget $error) {
+                self::assertStringNotContainsString('secret', $error->getMessage());
+            }
+        }
+        $this->expectException(UnsafeOutboundTarget::class);
+        $policy->validate($url);
+    }
+
     /** @param array<string, list<string>> $answers */
     private function policy(array $answers): OutboundTargetPolicy
     {

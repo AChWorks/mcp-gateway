@@ -90,6 +90,20 @@ final readonly class ApiWireParameters
         return false;
     }
 
+    /** Preserve a registered document's fixed query, without shadowing authentication slots. */
+    public function appendToDocumentQuery(string $fixed): string
+    {
+        foreach (preg_split('/[&;]/', $fixed) ?: [] as $field) {
+            $name = urldecode(explode('=', $field, 2)[0]);
+            if ($this->hasName($name) || $this->hasName(explode('[', $name, 2)[0])) {
+                throw new OutboundRequestException('invalid_input', 'Description query conflicts with the configured authentication slot.', [], true);
+            }
+        }
+        $additional = $this->wire();
+
+        return $fixed === '' || $additional === '' ? $fixed.$additional : $fixed.'&'.$additional;
+    }
+
     public function wire(): string
     {
         return implode('&', array_map(

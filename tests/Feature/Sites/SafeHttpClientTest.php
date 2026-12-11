@@ -77,6 +77,26 @@ final class SafeHttpClientTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_document_routing_query_and_credential_query_are_preserved_on_the_wire(): void
+    {
+        $url = 'https://api.example.test/api.php?command=openapi&tag=a%2fb&tag=c+d';
+        Http::fake(fn (Request $request) => Http::response('{}', 200));
+        $http = app(SafeHttpClient::class);
+        self::assertSame(200, $http->getApiDocument($url)->status);
+        $credential = ApiWireParameters::fromPairs([['name' => 'access_key', 'value' => 'fixture-key']]);
+        self::assertSame(200, $http->getApiDocument($url, query: $credential)->status);
+        Http::assertSent(fn (Request $request) => $request->url() === $url);
+        Http::assertSent(fn (Request $request) => $request->url() === $url.'&access_key=fixture-key');
+        try {
+            $http->getApiDocument($url.'&access_key=conflict', query: $credential);
+            self::fail('Conflicting credential slot was accepted.');
+        } catch (OutboundRequestException $error) {
+            self::assertTrue($error->preDispatch);
+            self::assertStringNotContainsString('fixture-key', $error->getMessage());
+        }
+        Http::assertSentCount(2);
+    }
+
     public function test_chatgpt_signed_file_url_retains_private_query_and_bounded_integrity(): void
     {
         $bytes = "synthetic file bytes\0\xff";
