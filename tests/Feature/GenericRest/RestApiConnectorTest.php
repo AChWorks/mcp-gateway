@@ -574,6 +574,93 @@ final class RestApiConnectorTest extends TestCase
         self::assertNotSame($original, $adapter->configurationRevision($target));
     }
 
+    public function test_configuration_recovery_does_not_overlay_a_stale_probe_draft_on_a_new_revision(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $path = '/admin/targets/rest-fixture/edit?section=api-connection';
+        $page = $this->actingAs($owner)->get($path)->assertOk();
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+        $original = $adapter->configurationRevision($target);
+
+        // A newer, unrelated non-secret settings edit succeeds first.
+        $adapter->updateConfiguration($target, $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/current',
+        ]));
+        $current = $adapter->configurationRevision($target);
+        self::assertNotSame($original, $current);
+        $result = $this->from($path)->put('/admin/targets/rest-fixture/configuration', $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/older-draft',
+            'current_password' => 'CorrectHorse!234',
+        ]))->assertAdminRedirect($path)->assertSessionHasErrors('configuration_revision');
+
+        $this->get((string) $result->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationRevision', $current)
+            ->assertSee('value="/current"', false)
+            ->assertDontSee('value="/older-draft"', false);
+        self::assertSame('/current', GenericRestTargetConfig::forTarget($target)->probe_path);
+        Http::assertNothingSent();
+    }
+
+    public function test_configuration_draft_recovery_checks_revision_even_after_early_validation_failure(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $path = '/admin/targets/rest-fixture/edit?section=api-connection';
+        $page = $this->actingAs($owner)->get($path)->assertOk();
+        $this->withCookie(config('session.cookie'), $page->getCookie(config('session.cookie'))->getValue());
+        $original = $adapter->configurationRevision($target);
+
+        $draft = $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/draft',
+            'rest_spec_source' => 'invalid', 'current_password' => 'CorrectHorse!234',
+        ]);
+        $reject = fn () => $this->from($path)->put('/admin/targets/rest-fixture/configuration', $draft)
+            ->assertAdminRedirect($path)->assertSessionHasErrors('rest_spec_source');
+        $same = $reject();
+        $this->get((string) $same->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationDraftStale', false)
+            ->assertSee('value="/draft"', false);
+        $later = $reject();
+
+        // The rejected POST was current when sent, but a second tab saves
+        // before the first tab claims its one-use validation feedback.
+        $adapter->updateConfiguration($target, $this->input([
+            'configuration_revision' => $original, 'rest_probe_path' => '/newer',
+        ]));
+        $this->get((string) $later->headers->get('Location'))->assertOk()
+            ->assertViewHas('configurationDraftStale', true)
+            ->assertSee('value="/newer"', false)
+            ->assertSee('The previous draft was not applied.')
+            ->assertDontSee('value="/draft"', false);
+        Http::assertNothingSent();
+    }
+
+    public function test_separate_document_authentication_is_retained_on_unrelated_settings_edits(): void
+    {
+        [$target] = $this->fixture([
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => 'fixture-document-value',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $catalogRevision = GenericRestTargetConfig::forTarget($target)->catalogRevision();
+        $edit = fn (array $fields) => $this->input([
+            'configuration_revision' => $adapter->configurationRevision($target),
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/openapi.json',
+            ...$fields,
+        ]);
+        $adapter->updateConfiguration($target, $edit(['rest_probe_path' => '/health']));
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $adapter->updateConfiguration($target, $edit([
+            'rest_probe_path' => '/ready', 'rest_doc_auth_mode' => 'bearer', 'rest_doc_auth_secret' => '',
+        ]));
+        self::assertSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        $adapter->updateConfiguration($target, $edit(['rest_doc_auth_mode' => 'none']));
+        self::assertNull(GenericRestTargetConfig::forTarget($target)->document_auth);
+        self::assertNotSame($catalogRevision, GenericRestTargetConfig::forTarget($target)->catalogRevision());
+        Http::assertNothingSent();
+    }
+
     public function test_saved_credentials_can_be_edited_independently_without_reentering_other_bindings(): void
     {
         [$target, $owner] = $this->fixture([

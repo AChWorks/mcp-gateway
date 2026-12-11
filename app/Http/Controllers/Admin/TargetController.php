@@ -38,6 +38,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
@@ -381,10 +382,14 @@ final class TargetController extends Controller
         $presenter = $connectorAdmin->forType($target->connector_type);
         $details = $adapter === null ? [] : ($presenter?->details($target) ?? []);
         $hasConfig = $presenter?->hasConfiguration($details) ?? false;
+        $configurationRevision = $hasConfig ? ($details['editConfigurationRevision'] ?? $adapter?->configurationRevision($target)) : null;
+        $configurationDraftStale = $configurationRevision !== null
+            && $this->reconcileConfigurationDraft(request(), $configurationRevision);
 
         return view('admin.targets.edit', [
             'target' => $target,
-            'configurationRevision' => $hasConfig ? ($details['editConfigurationRevision'] ?? $adapter?->configurationRevision($target)) : null,
+            'configurationRevision' => $configurationRevision,
+            'configurationDraftStale' => $configurationDraftStale,
             'connectorUi' => $presenter?->definition(),
             'connectionRelays' => $canConfigure ? $relays->selectable() : collect(),
             'selectedRelay' => ! $canConfigure || $target->getAttribute('relay_record_id') === null ? null
@@ -397,6 +402,28 @@ final class TargetController extends Controller
             'mcpNativeAvailable' => PrivateMcpNativeTransport::available(),
             ...$details,
         ]);
+    }
+
+    private function reconcileConfigurationDraft(Request $request, string $revision): bool
+    {
+        $submitted = $request->session()->getOldInput('configuration_revision');
+        if ($submitted === null || (is_string($submitted) && hash_equals($revision, $submitted))) {
+            return false;
+        }
+
+        // Even a form rejected before its revision was checked (for example
+        // validation or password confirmation) must not acquire a newer
+        // revision when its previous draft is rendered after another save.
+        $request->session()->forget('_old_input');
+        $errors = $request->session()->get('errors', new ViewErrorBag);
+        $bag = $errors->getBag('default');
+        if (! $bag->has('configuration_revision')) {
+            $bag->add('configuration_revision', __('Connection settings changed or the submitted revision was invalid. The previous draft was not applied. Review the current settings.'));
+        }
+        $errors->put('default', $bag);
+        view()->share('errors', $errors);
+
+        return true;
     }
 
     public function update(Request $request, Target $target): RedirectResponse
