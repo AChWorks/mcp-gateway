@@ -718,6 +718,53 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_primary_key_edit_retains_omitted_metadata_at_the_registered_binding(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'api_key', 'rest_key_location' => 'header',
+            'rest_key_name' => 'X-Fixture', 'rest_auth_secret' => 'fixture-original',
+        ]);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $config = GenericRestTargetConfig::forTarget($target);
+        $credential = GenericRestTargetConfig::credential($target);
+        $edit = fn (array $changes = []) => $this->input([
+            'rest_auth_mode' => 'api_key',
+            'configuration_revision' => $adapter->configurationRevision($target),
+            ...$changes,
+        ]);
+
+        $adapter->updateConfiguration($target, $edit(['rest_probe_path' => '/health']));
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->auth_options, $current->auth_options);
+        self::assertSame($config->binding_id, $current->binding_id);
+        self::assertSame('/health', $current->probe_path);
+        self::assertSame($credential->dispatchFingerprint(), GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        Http::assertNothingSent();
+
+        $expected = 'fixture-original';
+        Http::fake(function (Request $request) use (&$expected) {
+            self::assertSame('https://api.example.test/v1/health', $request->url());
+            self::assertTrue($request->hasHeader('X-Fixture', $expected));
+
+            return Http::response(['accepted' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/health')['ok']);
+
+        $adapter->updateConfiguration($target, $edit([
+            'rest_probe_path' => '/health', 'rest_auth_secret' => 'fixture-replacement',
+        ]));
+        $current = GenericRestTargetConfig::forTarget($target);
+        self::assertSame($config->auth_options, $current->auth_options);
+        self::assertNotSame($credential->dispatchFingerprint(), GenericRestTargetConfig::credential($target)->dispatchFingerprint());
+        self::assertSame($config->base_url, $current->base_url);
+        Http::assertSentCount(1);
+
+        $expected = 'fixture-replacement';
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/health')['ok']);
+        Http::assertSentCount(2);
+    }
+
     public function test_separate_document_key_edit_retains_omitted_metadata_and_validates_replacement(): void
     {
         $fields = [

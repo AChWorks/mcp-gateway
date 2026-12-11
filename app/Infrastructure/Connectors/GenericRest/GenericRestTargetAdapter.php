@@ -188,6 +188,18 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 && ! array_key_exists('spec_document', $settings) && $config->spec_document === null) {
                 throw new TargetConnectorFailure(__('Select the OpenAPI document to upload.'), 'rest_spec_file', 'invalid_input');
             }
+            // Resolve omitted primary slot metadata from the same
+            // revision-checked binding used for the credential edit.
+            if ($settings['base_url'] === $config->base_url && $settings['auth_mode'] === 'api_key'
+                && $config->auth_mode === 'api_key') {
+                foreach (['location', 'name'] as $key) {
+                    $field = 'rest_key_'.$key;
+                    if (! array_key_exists($field, $input)) {
+                        $input[$field] = $config->auth_options[$key] ?? null;
+                        $settings['auth_options'][$key] = (string) ($input[$field] ?? '');
+                    }
+                }
+            }
             $previousDoc = $config->document_auth;
             $previousDocBinding = $previousDoc['bindings'][0] ?? [];
             if ($settings['spec_url'] !== null && ! array_key_exists('document_auth', $settings)) {
