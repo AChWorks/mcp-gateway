@@ -7,11 +7,13 @@ use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Operations\OperationalSettings;
 use App\Application\Targets\RestApiOperations;
 use App\Application\Targets\TargetConnectorFailure;
+use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetGroup;
 use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
+use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
@@ -1090,6 +1092,63 @@ final class RestApiConnectorTest extends TestCase
             'fixture-client', 'client_secret_basic', null, ['read'], null);
         self::assertTrue($ops->catalog($owner, $target->target_id)['ok']);
         self::assertSame(3, $tokens);
+    }
+
+    public function test_oauth_route_reapproval_preserves_registration_without_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials']);
+        $oauth = app(GenericRestOAuth::class);
+        $routes = app(TargetTransportBinding::class);
+        $metadata = ['issuer' => 'https://auth.example.test', 'token_endpoint' => 'https://auth.example.test/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']];
+        $guard = static fn (): bool => $owner->access_enabled;
+        Http::fake();
+        $oauth->configure($target, $guard, $oauth->revision($target), $metadata['issuer'], $metadata,
+            'fixture-client', 'client_secret_basic', Str::random(32), ['read'], null);
+        $initial = DownstreamOAuthProfile::forTarget($target);
+        self::assertNotNull($initial);
+        $registration = hash('sha256', json_encode($initial->encrypted_profile['registration'], JSON_THROW_ON_ERROR));
+        $binding = GenericRestTargetConfig::forTarget($target)->binding_id;
+        $targetId = $target->getKey();
+        self::assertTrue($initial->matches($target, $binding));
+
+        // A saved route record only: no listener, tunnel or remote provider.
+        $relay = ConnectionRelay::query()->create([
+            'relay_id' => 'metadata-fixture', 'display_name' => 'Metadata fixture',
+            'control_host' => 'relay.example.test', 'control_port' => 22, 'control_user' => 'fixture',
+            'control_host_key' => 'ssh-ed25519 '.base64_encode(pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat('a', 32)),
+            'local_socks_port' => 46081,
+        ]);
+        DB::table('connection_relays')->where('id', $relay->id)->update(['enabled' => true]);
+
+        $previous = $initial;
+        foreach ([$relay->relay_id, null] as $selection) {
+            $target->refresh();
+            self::assertTrue($routes->change($target, $routes->revision($target), $selection));
+            $target->refresh();
+            $unapproved = DownstreamOAuthProfile::forTarget($target);
+            self::assertNotNull($unapproved);
+            self::assertFalse($unapproved->matches($target, $binding));
+            self::assertSame('', $unapproved->route_hash);
+            self::assertSame($targetId, $target->getKey());
+            self::assertSame($binding, GenericRestTargetConfig::forTarget($target)->binding_id);
+
+            $oauth->configure($target, $guard, $oauth->revision($target), $metadata['issuer'], $metadata,
+                'fixture-client', 'client_secret_basic', null, ['read'], null);
+            $approved = DownstreamOAuthProfile::forTarget($target);
+            self::assertNotNull($approved);
+            self::assertTrue($approved->matches($target, $binding));
+            self::assertNotSame($previous->revision, $approved->revision);
+            self::assertSame($initial->callback_key, $approved->callback_key);
+            self::assertNotSame($previous->encrypted_profile['grant_binding'], $approved->encrypted_profile['grant_binding']);
+            self::assertTrue(hash_equals($registration, hash('sha256', json_encode(
+                $approved->encrypted_profile['registration'], JSON_THROW_ON_ERROR))));
+            $previous = $approved;
+        }
+
+        self::assertSame(1, DownstreamOAuthProfile::query()->whereKey($targetId)->count());
+        self::assertSame(0, $target->credentials()->count());
+        Http::assertNothingSent();
     }
 
     public function test_external_document_references_and_authentication_are_independent_of_api_authority(): void
