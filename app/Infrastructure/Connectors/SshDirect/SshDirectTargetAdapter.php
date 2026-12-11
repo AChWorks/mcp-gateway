@@ -11,6 +11,7 @@ use App\Application\Targets\SshTargetRegistration;
 use App\Application\Targets\TargetConnectorAdapter;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetConnectorResult;
+use App\Application\Targets\TargetCredentialReuse;
 use App\Application\Targets\TargetEndpointPreflight;
 use App\Application\Targets\TargetEnrollmentPreflight;
 use App\Application\Targets\TargetPreflightResult;
@@ -268,7 +269,7 @@ final readonly class SshDirectTargetAdapter implements TargetBatchBindingContrib
             'ssh_host_key' => ['required', 'string', 'max:4096'],
             'ssh_trust_confirmed' => ['required', 'in:yes'],
             'ssh_auth_method' => ['required', Rule::in(['password', 'private_key'])],
-            'reuse_saved_credential' => ['nullable', 'in:yes'],
+            ...TargetCredentialReuse::configurationRules(),
             // Blank login fields preserve the encrypted secret when the
             // method remains unchanged; changing methods requires new input.
             'ssh_password' => ['nullable', 'string', 'max:4096'],

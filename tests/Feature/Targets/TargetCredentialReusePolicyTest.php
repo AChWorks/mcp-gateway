@@ -59,6 +59,20 @@ final class TargetCredentialReusePolicyTest extends TestCase
         self::assertFalse(TargetCredentialReuse::selectedByOwner($selected, $owner));
     }
 
+    public function test_shared_https_edit_decision_combines_acknowledgement_and_compatibility(): void
+    {
+        $owner = $this->actor(GatewayRole::Owner);
+        $administrator = $this->actor(GatewayRole::Administrator);
+        $base = 'https://service.example.test/v1';
+        $next = 'https://service.example.test/v2';
+        $selected = ['reuse_saved_credential' => 'yes'];
+
+        self::assertTrue(TargetCredentialReuse::selectedForHttpsBinding($selected, $owner, $base, $next));
+        self::assertFalse(TargetCredentialReuse::selectedForHttpsBinding([], $owner, $base, $next));
+        self::assertFalse(TargetCredentialReuse::selectedForHttpsBinding($selected, $administrator, $base, $next));
+        self::assertFalse(TargetCredentialReuse::selectedForHttpsBinding($selected, $owner, $base, 'https://other.example.test/v2'));
+    }
+
     public function test_shared_acknowledgement_is_unchecked_and_hidden_when_not_applicable(): void
     {
         $owner = $this->actor(GatewayRole::Owner);

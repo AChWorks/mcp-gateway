@@ -153,7 +153,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
         return [
             'configuration_revision' => ['required', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/D'],
             ...$this->rules(false),
-            'reuse_saved_credential' => ['nullable', 'in:yes'],
+            ...TargetCredentialReuse::configurationRules(),
         ];
     }
 
@@ -190,8 +190,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
                 || $config->ssh_binding !== $private['ssh_binding'] || $config->private_service !== $private['private_service'];
             if ($mode === 'bearer' && $token === '' && ($changed || $credential === null)) {
                 if ($credential === null || $config->auth_mode !== 'bearer' || $config->isPrivate() || $service !== null
-                    || ! TargetCredentialReuse::selectedByOwner($input, $actor)
-                    || ! TargetCredentialReuse::sameHttpsOrigin($config->endpoint_url, $endpoint)) {
+                    || ! TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->endpoint_url, $endpoint)) {
                     $this->missingToken();
                 }
                 try {

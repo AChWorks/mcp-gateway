@@ -13,6 +13,23 @@ use GuzzleHttp\Psr7\Uri;
  */
 final class TargetCredentialReuse
 {
+    /** @return array<string,list<string>> */
+    public static function configurationRules(): array
+    {
+        return ['reuse_saved_credential' => ['nullable', 'in:yes']];
+    }
+
+    /**
+     * Shared acknowledgement and HTTPS compatibility decision. The adapter
+     * still owns protocol-specific credential eligibility and its binding.
+     *
+     * @param  array<string,mixed>  $input
+     */
+    public static function selectedForHttpsBinding(array $input, ?User $actor, string $previous, string $next): bool
+    {
+        return self::selectedByOwner($input, $actor) && self::sameHttpsOrigin($previous, $next);
+    }
+
     /** @param array<string,mixed> $input */
     public static function selectedByOwner(array $input, ?User $actor): bool
     {

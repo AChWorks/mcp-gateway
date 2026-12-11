@@ -118,7 +118,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     public function configurationRules(Target $target): array
     {
         return ['configuration_revision' => ['required', 'string', 'size:64'], ...$this->registrationRules(),
-            'reuse_saved_credential' => ['nullable', 'in:yes'],
+            ...TargetCredentialReuse::configurationRules(),
             'rest_saved_auth' => ['nullable', 'array'],
             'rest_saved_auth.*' => ['array:secret,remove'],
             'rest_saved_auth.*.secret' => ['nullable', 'string'],
@@ -239,8 +239,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             $staticAuth = $settings['auth_mode'] !== 'none' && ! GenericRestOAuth::isOAuth($settings['auth_mode']);
             $reuse = $staticAuth && $credential !== null
                 && $settings['auth_mode'] === $config->auth_mode
-                && TargetCredentialReuse::selectedByOwner($input, $actor)
-                && TargetCredentialReuse::sameHttpsOrigin($config->base_url, $settings['base_url']);
+                && TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->base_url, $settings['base_url']);
             $material = $staticAuth ? $this->editedMaterial($locked, $config, $credential, $input, $changedBase, $changedAuth, $reuse) : null;
             $changedMaterial = $material !== null;
             if ($changedBase || $changedAuth || $changedMaterial) {

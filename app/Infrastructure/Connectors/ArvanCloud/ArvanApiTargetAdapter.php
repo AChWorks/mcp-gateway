@@ -145,7 +145,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             'api_spec_url' => ['nullable', 'string', 'url:https', 'max:1024'],
             'api_probe_path' => ['nullable', 'string', 'max:1024', 'starts_with:/'],
             'api_key' => ['nullable', 'string', 'max:4096'],
-            'reuse_saved_credential' => ['nullable', 'in:yes'],
+            ...TargetCredentialReuse::configurationRules(),
         ];
     }
 
@@ -184,8 +184,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                 $changedProbe = $config->probe_path !== $probe;
                 $newKey = (string) ($input['api_key'] ?? '');
                 if ($changedBase && $newKey === '') {
-                    if ($credential === null || ! TargetCredentialReuse::selectedByOwner($input, $actor)
-                        || ! TargetCredentialReuse::sameHttpsOrigin($config->base_url, $base)) {
+                    if ($credential === null || ! TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->base_url, $base)) {
                         throw new TargetConnectorFailure(
                             __('Changing the API base URL requires a Machine User API key or explicitly approved reuse on the same HTTPS origin.'),
                             'api_key', 'invalid_input',

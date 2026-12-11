@@ -52,6 +52,22 @@ The Gateway must not promise automatic bridging of a completely new transport, p
 5. Use the common Target transport selection, revision and checked dispatch. Do not couple a new connector credential envelope or authorization lifecycle to a route identifier, revision, route availability, or route-control key. A route change or Disable preserves all valid connector credentials and pending remote-effect evidence. Reject stale undispatched work and enforce actual path capabilities; an exact OAuth outcome already dispatched is committed by flow/credential/intent identity, not by the previous network path. State the connector's remote discovery, protocol negotiation, authentication and test semantics. Add credential maintenance only when the connector truly supports renewable credentials; never require an OAuth issuer/refresh URL for an SSH or named-token Target.
 6. Provide source-level, independent review/CI, exact released-artifact and installed-environment evidence independently before advertising feature availability.
 
+### Credential editing and recovery contract
+
+The lifecycle contract is shared behavior, not a universal credential payload or a second credential store. Keep immutable credential ownership and the existing connector vault/provider lifecycle. Separate credential material, binding compatibility, connection-route settings, authorization, and live verification.
+
+| Edit intent | Required outcome when applicable |
+| --- | --- |
+| Retain | Omitted/blank replacement fields preserve a compatible saved credential; unrelated settings edits do not rotate it. |
+| Replace | Explicit new material replaces the intended credential; preserve unrelated bindings and existing authority checks. |
+| Add / Remove | Support deliberate independent changes where multiple bindings exist. Never infer deletion from a missing or blank edit field. |
+| Reuse | Explicitly approve compatible use within existing authorization and verified destination/peer boundaries; reference the existing owner rather than copying a secret into a second store. |
+| Recover | Distinguish missing/unreadable material from an ordinary edit. Offer the connector's supported explicit recovery or replacement path; never silently discard unknown additional bindings or claim a lost secret was retained. |
+
+Reuse the existing Target configuration revision and draft-recovery contract. For applicable static credentials, use the shared acknowledgement rules in `TargetCredentialReuse`; its HTTPS decision does not establish protocol-specific compatibility or replace the adapter's authorization, identity, validation, transaction, or dispatch checks. SSH pins and account/authentication methods, REST binding sets and document authentication, inherited MCP authority, and OAuth provider/principal/grant lifecycles remain owned by their respective implementations. A Gateway account password hash or an externally managed service secret does not become a Target credential.
+
+Verify the supported intents and failure/recovery cases, including no-op edits, stale submissions, and existing authorization and verification behavior. Test successful authentication after actual material changes where relevant; a form acceptance or shared policy test alone is not that evidence. Do not require unsupported intents or introduce parallel generic storage, blanket limits, forced rotation, or a framework for hypothetical connectors.
+
 ### Admin presentation companion
 
 A reviewed connector may supply a code-owned `TargetConnectorAdminPresenter` and `TargetConnectorAdminDefinition` through `TargetConnectorAdmin`. Eligibility is always intersected with the existing runtime `TargetConnectorRegistry`; a UI companion does not make a connector executable. Labels and view references are local reviewed code, never provider HTML, arbitrary class names or database-configured view paths.
