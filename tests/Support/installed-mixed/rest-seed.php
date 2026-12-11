@@ -12,6 +12,7 @@ use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
 use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
 use App\Infrastructure\OAuth\DownstreamOAuthMachineGrant;
+use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
 use GuzzleHttp\Client as RestHttp;
 use Illuminate\Support\Facades\DB;
@@ -57,7 +58,8 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
         $service = $adapter->register([
             'target_id' => $serviceId, 'display_name' => 'Installed REST service',
             'rest_base_url' => 'https://11.22.33.48/rest/service', 'rest_auth_mode' => 'client_credentials',
-            'rest_probe_path' => '/health',
+            'rest_spec_source' => 'url', 'rest_spec_url' => 'https://11.22.33.48/rest/service/openapi.json',
+            'rest_doc_auth_mode' => 'api_credentials', 'rest_probe_path' => '/health',
         ], $owner);
         // The existing restricted operator can read this one static fixture,
         // but cannot write or access the service fixture.
@@ -151,9 +153,18 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
 
         $issuer = 'https://11.22.33.48/rest/issuer';
         $authorize = static fn (): bool => true;
+        $previousProfile = DownstreamOAuthProfile::forTarget($service);
         $metadata = $oauth->discover($service, $authorize, $issuer);
         $oauth->configure($service, $authorize, $oauth->revision($service), $issuer, $metadata, 'fixture-rest',
-            'client_secret_basic', installedRestSecret($root, 'service'), ['read'], null);
+            'client_secret_basic', $mode === 'direct' ? installedRestSecret($root, 'service') : null, ['read'], null);
+        if ($mode === 'relay') {
+            $approved = DownstreamOAuthProfile::forTarget($service);
+            $check($previousProfile !== null && $approved !== null
+                && $previousProfile->route_hash === '' && $approved->route_hash !== ''
+                && $approved->callback_key === $previousProfile->callback_key
+                && $approved->revision !== $previousProfile->revision,
+                'Service provider reapproval did not retain registration identity.');
+        }
 
         $tokenCount = $count('token');
         foreach ([$static, $service] as $target) {
@@ -247,12 +258,27 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
         $check(($form['ok'] ?? false) && ($form['data']['wire'] ?? '') === 'tag=a&tag=b&enabled=true',
             'Actual REST form ordering or repeated values changed.');
 
+        $serviceCatalog = static function () use ($call, $invoke, $serviceId, $check): void {
+            $catalog = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $serviceId]);
+            $check(($catalog['ok'] ?? false) && ($catalog['coverage_complete'] ?? false)
+                && count($catalog['items'] ?? []) === 1, 'Actual service OpenAPI catalog failed.');
+            $result = $invoke($serviceId, 'GET', '/health', ['parameters' => ['query' => ['probe' => 'fixture']]]);
+            $check(($result['ok'] ?? false) && ($result['data']['service'] ?? false),
+                'Actual service definition-assisted read failed.');
+        };
+        if ($mode === 'direct') {
+            $serviceCatalog();
+            $check($count('token') === $tokenCount + 1, 'Service catalog did not use the current grant.');
+        }
         $rejections = $count('service POST /reject');
         $denied = $invoke($serviceId, 'POST', '/reject');
         $check(($denied['ok'] ?? true) === false && ($denied['outcome'] ?? '') === 'unknown'
             && ($denied['retry_safe'] ?? true) === false
             && $count('service POST /reject') === $rejections + 1 && $count('token') === $tokenCount + 1,
             'Rejected mutation was replayed or misrepresented.');
+        if ($mode === 'direct') {
+            $serviceCatalog();
+        }
         $assertHealth($serviceId, 'service');
         $check($count('token') === $tokenCount + 2, 'Explicit service recovery did not obtain a new token.');
 
@@ -272,6 +298,9 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
                 $operator->disconnect();
             }
         }
+        $catalogReuse = $mode === 'direct'
+            ? qualifyInstalledRestCatalogReuse($root, $static, $owner, $adapter, $call, $invoke, $check)
+            : null;
         $wireRequests = count($events()) - count($before);
         $observedChannels = $channels() - $channelStart;
         $check($wireRequests > 0 && $observedChannels === ($mode === 'relay' ? $wireRequests : 0),
@@ -285,11 +314,125 @@ function qualifyInstalledRest(string $root, array $state, string $mode): array
             'json_targeted_redaction' => true, 'swagger_default_csv' => true, 'media_type_reference_and_partial' => true,
             'numeric_exact_text_and_redacted_mutation' => true, 'binary_bytes' => strlen($bytes), 'binary_sha256' => hash('sha256', $bytes),
             'target_owned_oauth_cached_and_reacquired' => true, 'mutation_no_replay' => true,
+            'api_document_owner_reuse' => $catalogReuse,
+            'service_document_grant_reuse_and_recovery' => $mode === 'direct',
+            'service_registration_reapproved_without_reentry' => $mode === 'relay',
             'scoped_operator_checked' => $mode === 'direct', 'personal_oauth' => $personal, 'gateway_peer_https_requests' => $wireRequests,
             'observed_peer_socks_channels' => $observedChannels];
     } finally {
         $client->disconnect();
     }
+}
+
+/** Normal read-only catalog operations on the same disposable API binding. */
+function qualifyInstalledRestCatalogReuse(string $root, Target $target, User $owner, GenericRestTargetAdapter $adapter,
+    Closure $call, Closure $invoke, Closure $check): array
+{
+    $config = GenericRestTargetConfig::forTarget($target);
+    $original = GenericRestTargetConfig::credential($target);
+    $check($config !== null && $original !== null, 'Static catalog fixture is missing.');
+    $input = [
+        'rest_base_url' => $config->base_url, 'rest_auth_mode' => $config->auth_mode,
+        'rest_probe_path' => $config->probe_path, 'rest_spec_source' => 'url',
+        'rest_spec_url' => $config->base_url.'/openapi.json', 'rest_doc_auth_mode' => 'api_credentials',
+    ];
+    $authorize = static fn (): bool => $owner->fresh()?->access_enabled === true;
+    $save = static function (array $edit) use ($adapter, $target, $owner, $authorize): void {
+        $target->refresh();
+        $adapter->updateConfiguration($target, [...$edit, 'configuration_revision' => $adapter->configurationRevision($target)],
+            $authorize, $owner);
+        $target->refresh();
+    };
+    $verify = static function () use ($target, $call, $invoke, $check): void {
+        $catalog = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $target->target_id]);
+        $check(($catalog['ok'] ?? false) && ($catalog['coverage_complete'] ?? false)
+            && count($catalog['items'] ?? []) === 1, 'Actual same-origin OpenAPI discovery failed.');
+        $detail = $call('capability-detail', ['target_id' => $target->target_id, 'identity' => $catalog['items'][0]['identity']]);
+        $check(($detail['ok'] ?? false) && ($detail['definition_projection']['complete'] ?? false)
+            && ($detail['resolved_references']['https://11.22.33.48/rest/catalog-types.json#/Tag']['type'] ?? '') === 'string',
+            'Actual public schema reference failed.');
+        $result = $invoke($target->target_id, 'GET', '/items/{id}', ['parameters' => [
+            'path' => ['id' => 'item-1'], 'query' => ['tag' => ['alpha', 'beta']],
+        ]]);
+        $check(($result['ok'] ?? false) && ($result['http_status'] ?? null) === 200
+            && ($result['data']['query'] ?? '') === 'tag=alpha&tag=beta'
+            && ($result['data']['safe']['count'] ?? null) === 2
+            && array_key_exists('echo', $result['data']) && $result['data']['echo'] === null,
+            'Actual same-origin definition-assisted read failed.');
+    };
+    $save($input);
+    $reuse = GenericRestTargetConfig::forTarget($target);
+    $retained = GenericRestTargetConfig::credential($target);
+    $check($reuse?->usesApiDocumentAuth() === true && count($reuse->document_auth) === 2
+        && $retained?->dispatchFingerprint() === $original->dispatchFingerprint(),
+        'Selecting the catalog owner changed the stored API material.');
+    $verify();
+
+    // The fixture server switches to its independently derived next value.
+    // No credential bytes or provider response bodies enter the receipt.
+    $marker = $root.'/peer/rest-api-rotated';
+    $documentHeader = $root.'/peer/rest-document-header';
+    $check(! is_file($marker) && ! is_file($documentHeader), 'Fixture edit marker already exists.');
+    try {
+        $save([...$input, 'rest_auth_secret' => installedRestSecret($root, 'api-rotated')]);
+        $check(touch($marker), 'Fixture rotation marker could not be created.');
+        $rotated = GenericRestTargetConfig::credential($target);
+        $check($rotated?->getKey() === $original->getKey()
+            && $rotated->dispatchFingerprint() !== $original->dispatchFingerprint()
+            && GenericRestTargetConfig::forTarget($target)?->catalogRevision() === $reuse->catalogRevision(),
+            'API rotation did not preserve the document owner and single credential record.');
+        $adapter->test($target, $authorize);
+        $verify();
+        $save([...$input, 'rest_spec_url' => 'https://11.22.33.48/rest/public/openapi.json', 'rest_doc_auth_mode' => 'none']);
+        $verify();
+
+        // The independent document keeps the same URL and value when its
+        // fixture provider changes only the accepted header name.
+        $document = [...$input, 'rest_spec_url' => $config->spec_url, 'rest_doc_auth_mode' => 'api_key',
+            'rest_doc_key_location' => 'header', 'rest_doc_key_name' => 'X-Fixture-Document'];
+        $save([...$document, 'rest_doc_auth_secret' => installedRestSecret($root, 'document')]);
+        $check(file_put_contents($documentHeader, 'initial', LOCK_EX) !== false, 'Fixture header marker could not be written.');
+        $verifyIndependent = static function () use ($target, $call, $invoke, $check): void {
+            $detail = $call('capability-detail', ['target_id' => $target->target_id,
+                'identity' => ['kind' => 'http', 'method' => 'GET', 'path' => '/items/{id}']]);
+            $check(($detail['ok'] ?? false) && ($detail['definition_projection']['complete'] ?? false),
+                'Independent document definition was unavailable.');
+            $result = $invoke($target->target_id, 'GET', '/items/{id}', ['parameters' => [
+                'path' => ['id' => 'item-1'], 'query' => ['tag' => ['alpha', 'beta']],
+            ]]);
+            $check(($result['ok'] ?? false) && ($result['data']['query'] ?? '') === 'tag=alpha&tag=beta',
+                'Independent document definition-assisted read failed.');
+        };
+        $verifyIndependent();
+        $beforeHeader = GenericRestTargetConfig::forTarget($target)?->catalogRevision();
+        $save([...$document, 'rest_doc_key_name' => 'X-Fixture-Document-Updated', 'rest_doc_reuse_saved_credential' => 'yes']);
+        $check(file_put_contents($documentHeader, 'updated', LOCK_EX) !== false, 'Fixture header marker could not be updated.');
+        $current = GenericRestTargetConfig::forTarget($target);
+        $check($current?->spec_url === $config->spec_url && $current->catalogRevision() !== $beforeHeader
+            && GenericRestTargetConfig::credential($target)?->dispatchFingerprint() === $rotated->dispatchFingerprint(),
+            'Independent document edit changed unrelated API authority.');
+        $verifyIndependent();
+
+        // Restore the original independent document source and synthetic API
+        // value for the remaining unchanged installed-mixed fixture stages.
+        $save([...$input, 'rest_spec_url' => $config->spec_url, 'rest_doc_auth_mode' => 'bearer',
+            'rest_doc_auth_secret' => installedRestSecret($root, 'document'),
+            'rest_auth_secret' => installedRestSecret($root, 'api')]);
+    } finally {
+        foreach ([$marker, $documentHeader] as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+    }
+    $adapter->test($target, $authorize);
+    $catalog = $call('capabilities-discover', ['view' => 'operations', 'target_id' => $target->target_id]);
+    $check(($catalog['ok'] ?? false) && ($catalog['coverage_complete'] ?? false) && count($catalog['items'] ?? []) === 3,
+        'Independent document authentication did not recover.');
+
+    return ['same_binding_catalog_and_read' => true, 'current_owner_rotation' => true,
+        'public_reference_without_authentication' => true, 'public_document' => true,
+        'independent_document_header_edit_verified' => true, 'independent_document_restored' => true];
 }
 
 /** Reuse the independent personal OAuth provider and existing second actor. */
@@ -312,12 +455,25 @@ function qualifyInstalledRestPersonal(string $root, array $state, User $owner, R
     $secret = installedRestSecret($root, 'personal-client');
     $registration = ['client_id' => 'fixture-rest-personal', 'secret' => $secret,
         'redirect' => DownstreamOAuthClientDocument::redirectUri(DownstreamOAuthClientDocument::callbackKey($target->id, $issuer))];
-    $configure = static function () use ($root, $target, $guard, $owner, $oauth, $issuer, $registration, $secret, $resource): void {
-        file_put_contents($root.'/peer/rest-registration.json', json_encode($registration, JSON_THROW_ON_ERROR), LOCK_EX);
-        chmod($root.'/peer/rest-registration.json', 0600);
+    $configure = static function () use ($root, $target, $guard, $owner, $oauth, $issuer, $registration, $secret, $resource, $mode, $check): void {
+        $path = $root.'/peer/rest-registration.json';
+        if ($mode === 'direct') {
+            $check(file_put_contents($path, json_encode($registration, JSON_THROW_ON_ERROR), LOCK_EX) !== false
+                && chmod($path, 0600), 'Initial personal REST provider registration failed.');
+        }
+        $registered = is_file($path) ? hash_file('sha256', $path) : false;
+        $check(is_string($registered), 'Personal REST provider registration missing.');
+        $previous = DownstreamOAuthProfile::forTarget($target);
         $metadata = $oauth->discover($target, $guard($owner), $issuer);
         $oauth->configure($target, $guard($owner), $oauth->revision($target), $issuer, $metadata, $registration['client_id'],
-            'client_secret_post', $secret, ['read'], $resource);
+            'client_secret_post', $mode === 'direct' ? $secret : null, ['read'], $resource);
+        if ($mode !== 'direct') {
+            $current = DownstreamOAuthProfile::forTarget($target);
+            $check($previous !== null && $current !== null && $previous->route_hash === ''
+                && $current->route_hash !== '' && $current->callback_key === $previous->callback_key
+                && $current->revision !== $previous->revision && hash_file('sha256', $path) === $registered,
+                'Personal REST route reapproval did not retain provider registration.');
+        }
     };
     $http = new RestHttp(['verify' => $root.'/secrets/tls.crt', 'proxy' => '', 'timeout' => 30, 'http_errors' => false, 'allow_redirects' => false]);
     $events = static function () use ($root): array {
@@ -386,7 +542,7 @@ function qualifyInstalledRestPersonal(string $root, array $state, User $owner, R
         if ($mode === 'restore') {
             $check($channels() === $channelStart, 'Restored personal REST Direct used Relay.');
 
-            return ['explicit_direct' => true, 'old_profile_and_both_grants_fenced' => true];
+            return ['explicit_direct' => true, 'old_profile_and_both_grants_fenced' => true, 'registration_reapproved_without_reentry' => true];
         }
 
         // Count provider events separately from browser consent. The token
@@ -457,6 +613,7 @@ function qualifyInstalledRestPersonal(string $root, array $state, User $owner, R
 
         return ['route' => $mode, 'real_pkce_code_exchange' => true, 'two_actor_isolation' => true, 'actual_expiry_refresh' => true,
             'provider_revocation' => true, 'unlinked_no_dispatch' => true, 'old_profile_fenced' => $mode === 'relay',
+            'registration_reapproved_without_reentry' => $mode === 'relay',
             'target_access_deny_and_restore' => true, 'pause_and_resume' => true, 'provider_discovery_selected_route' => true,
             'gateway_peer_https_requests' => $wire + 1, 'observed_peer_socks_channels' => $observed + ($mode === 'relay' ? 1 : 0)];
     } finally {
