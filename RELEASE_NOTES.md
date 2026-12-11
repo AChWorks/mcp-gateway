@@ -1,3 +1,17 @@
+# MCP Gateway v3.5.1
+
+**Stable v3.5.1 — Retire obsolete AChrix integration code.**
+
+- **Runtime cleanup:** remove the unused Go-era AChrix-specific fault projection and its unused helper. Existing registered connectors, shared MCP transport, authorization, credential redaction, uncertain-outcome handling and no-replay semantics remain intact.
+- **Future interoperability:** the redesigned AChrix CMS integration remains deferred until its supported contract is ready; evaluate the existing Generic MCP and Generic REST connectors before introducing any dedicated adapter. No retired integration or compatibility shim is retained.
+- **Qualification:** preserve the independently approved runtime retirement in [PR #413](https://github.com/AChWorks/mcp-gateway/pull/413), including its generic regression coverage and isolated CI fixture corrections. No new dependency, schema migration, configuration requirement, permission, UI change or product usage restriction relative to v3.5.0. The credential-editing and audited dependencies in v3.5.0 are included unchanged.
+
+### Installation and update
+
+Use the official checksummed deployment ZIP or separate browser Update ZIP once published. The rolling direct-update window is v3.4.3, v3.4.4 and v3.5.0, subject to exact release-package qualification. A direct update from v3.4.4 does not require installing v3.5.0 first. The browser updater replaces the managed application tree, including removal of obsolete runtime files; retain independently restorable database, code, configuration and signing-key backups. Publication does not update a running Gateway.
+
+[Reviewed retirement #413](https://github.com/AChWorks/mcp-gateway/pull/413) · [Future CMS integration #86](https://github.com/AChWorks/mcp-gateway/issues/86) · [Installed acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330).
+
 # MCP Gateway v3.5.0
 
 **Stable v3.5.0 — Consistent saved credential editing and recovery.**
