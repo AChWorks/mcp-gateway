@@ -5,6 +5,7 @@ set -euo pipefail
 [[ $# -eq 4 ]] || { echo "Usage: $0 <site> <temp> <from> <to>" >&2; exit 2; }
 site="$1"; tmp="$2"; from="$3"; to="$4"
 [[ "$from" == 3.* && "$to" == 3.* && -f "$site/artisan" && -f "$site/public/update/index.php" ]] || exit 2
+python3 "$(dirname "$0")/test-v3-updater-http-diagnostics.py" --self-test
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 base="http://127.0.0.1:$port"
 proto="X-Forwarded-Proto: https"
@@ -157,10 +158,16 @@ interrupted="$(curl -sS --max-time 20 -H "$proto" -H "Cookie: $cookies" \
 grep -F 'MCP Gateway Postflight Status Unverified' "$tmp/interrupted.html" >/dev/null
 grep -F 'Do not repeat migrations' "$tmp/interrupted.html" >/dev/null
 cp "$tmp/saved-state.json" "$state"
+finish_log_offset="$(wc -c < "$tmp/http.log")"
 finish="$(curl -sS --max-time 115 -H "$proto" -H "Cookie: $cookies" \
   --data-urlencode 'action=finish' --data-urlencode "continuation=$continuation" \
   -o "$tmp/finish.html" -w '%{http_code}' "$base/update/")"
-[[ "$finish" == 200 ]] || { echo "Finish HTTP $finish" >&2; tail -n 14 "$tmp/http.log" >&2; exit 1; }
+if [[ "$finish" != 200 ]]; then
+  echo "Finish HTTP $finish ($from -> $to)" >&2
+  python3 "$(dirname "$0")/test-v3-updater-http-diagnostics.py" \
+    "$tmp/finish.html" "$state" "$tmp/http.log" "$finish_log_offset" >&2
+  exit 1
+fi
 grep -F 'MCP Gateway Updated' "$tmp/finish.html" >/dev/null
 grep -F "MCP Gateway $from → $to" "$tmp/finish.html" >/dev/null
 health="$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/up")"
