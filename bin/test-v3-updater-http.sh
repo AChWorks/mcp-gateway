@@ -199,8 +199,8 @@ assert_no_stage
 preflight="$(curl -sS --max-time 25 -c "$tmp/owner.cookies" -b "$tmp/owner.cookies" -H "$proto" \
   -D "$tmp/preflight.headers" -o "$tmp/preflight.html" -w '%{http_code}' "$base/update/")"
 [[ "$preflight" == 200 ]] || { echo "Owner preflight: $preflight" >&2; exit 1; }
-grep -F "Installed:</strong> $from" "$tmp/preflight.html" >/dev/null
-grep -F "Target:</strong> $to" "$tmp/preflight.html" >/dev/null
+grep -F "data-version=\"installed\"><bdi>$from</bdi>" "$tmp/preflight.html" >/dev/null
+grep -F "data-version=\"destination\"><bdi>$to</bdi>" "$tmp/preflight.html" >/dev/null
 csrf="$(csrf_from "$tmp/preflight.html")"
 cookie="$(grep -i '^Set-Cookie: mcp_gateway_update_session=' "$tmp/preflight.headers" | tail -n 1 | sed -E 's/^[^=]+=([^;]+).*/\1/' | tr -d '\r')"
 [[ -n "$csrf" && "$cookie" =~ ^[a-f0-9]{64}$ ]] || { echo "Owner capability/CSRF not issued" >&2; exit 1; }

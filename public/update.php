@@ -66,7 +66,7 @@ function updaterIsHttps(array $server): bool
     return $forwarded === 'https';
 }
 
-function updaterRender(string $title, string $body, int $status = 200, ?string $script = null): never
+function updaterRender(string $title, string $body, int $status = 200, ?string $script = null, bool $panels = false): never
 {
     http_response_code($status);
     header('Content-Type: text/html; charset=UTF-8');
@@ -83,18 +83,150 @@ function updaterRender(string $title, string $body, int $status = 200, ?string $
     if (basename(__FILE__) === 'update.php') {
         echo '<link rel="stylesheet" href="/css/admin.css">';
     }
-    echo '<style>';
-    echo ':root{font-family:system-ui,-apple-system,sans-serif;color-scheme:light dark}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;min-height:100vh;background:#f2f5f9;color:#1e293b}main{max-width:820px;margin:clamp(20px,5vw,72px) auto;padding:0 18px 60px}.card{background:#fff;border:1px solid #dbe3ee;border-radius:18px;padding:clamp(22px,4vw,38px);box-shadow:0 16px 50px rgba(17,42,77,.08)}.brand{display:flex;align-items:center;gap:10px;font-size:.85rem;font-weight:750;letter-spacing:.07em;text-transform:uppercase;color:#2463a6;margin-bottom:22px}.brand:before{content:"";width:13px;height:13px;border:3px solid currentColor;border-radius:50%}h1{font-size:clamp(1.45rem,3.3vw,2rem);line-height:1.2;margin:0 0 20px;letter-spacing:-.03em}h2{font-size:1.1rem;margin:26px 0 12px}p,li{line-height:1.65}a{color:#176cb0;text-underline-offset:3px}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #60a5fa;outline-offset:3px}.checks{list-style:none;padding:0}.checks li{padding:5px 0}.ok{color:#137d49}.error{color:#b42318}.notice,.success,.attention{padding:16px 18px;border-radius:10px;margin:18px 0;border:1px solid transparent}.notice{background:#fff6e5;border-color:#f4d6a3}.success{background:#ecfdf3;color:#116329;border-color:#bbebcc}.attention{background:#fff1f2;color:#9f1239;border-color:#fecdd3}button{padding:12px 20px;border:0;border-radius:9px;background:#155e9d;color:#fff;font-weight:700;font-size:1rem;cursor:pointer}button:disabled{opacity:.6;cursor:progress}code{background:#eaf0f8;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}.steps{display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0;margin:0 0 25px}.steps li{font-size:.83rem;padding:5px 9px;border-radius:8px;background:#eef3fa;color:#41556d}.steps .current{background:#dbeafe;color:#124e93;font-weight:750}.busy{display:flex;align-items:flex-start;gap:15px;padding:18px;background:#eff7ff;border:1px solid #bfdbfe;border-radius:10px}.busy p{margin:0}.spinner{flex:none;display:inline-block;height:24px;width:24px;border:3px solid #93c5fd;border-top-color:#155e9d;border-radius:50%;animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.muted{color:#64748b;font-size:.91rem}.actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-top:20px}@media(prefers-reduced-motion:reduce){.spinner{animation:none;border-style:dotted}}@media(prefers-color-scheme:dark){body{background:#0b1421;color:#e2e8f0}.card{background:#152235;border-color:#304257;box-shadow:none}.brand,a{color:#93c5fd}.checks .ok{color:#6ee7b7}.error{color:#fda4af}.notice{background:#372b1b;border-color:#75532a}.success{background:#13382a;color:#a7f3d0;border-color:#286c49}.attention{background:#3f1d29;color:#fecdd3;border-color:#85384b}code{background:#26384e}.steps li{background:#243348;color:#cbd5e1}.steps .current{background:#234c78;color:#dbeafe}.busy{background:#182e49;border-color:#375c86}.muted{color:#94a3b8}}';
-    echo '.release-notes{white-space:pre-wrap;overflow-wrap:anywhere}.version-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:1rem;margin-block:1.25rem}.version-grid dt{font-size:.9rem;color:var(--ui-muted,#64748b)}.version-grid dd{margin:0;font-size:1.4rem;font-weight:700;overflow-wrap:anywhere}.actions .button{min-height:max(44px,var(--ui-control-height,2.75rem))}';
-    if (basename(__FILE__) === 'update.php') {
-        echo 'body{background:var(--ui-canvas);color:var(--ui-ink)}.card{background:var(--ui-surface);border-color:var(--ui-border)}';
+    // The same entrypoint is also copied into a temporary Update ZIP.
+    // Keep its presentation usable even when the installed admin CSS is absent
+    // or is being replaced. Permanent pages inherit the shared Gateway tokens.
+    echo <<<'CSS'
+<style>
+.updater-page {
+    --up-canvas: var(--ui-canvas, #f3f5f9);
+    --up-surface: var(--ui-surface, #fff);
+    --up-subtle: var(--ui-surface-subtle, #f7f9fc);
+    --up-ink: var(--ui-ink, #182333);
+    --up-muted: var(--ui-muted, #56647a);
+    --up-border: var(--ui-border, #d9e0ea);
+    --up-primary: var(--ui-primary, #245bc2);
+    --up-contrast: var(--ui-primary-contrast, #fff);
+    --up-focus: var(--ui-focus, #2b64d8);
+    --up-selected: var(--ui-selected-bg, #edf3ff);
+    --up-selected-border: var(--ui-selected-border, #8faee5);
+    --up-success: var(--ui-success-text, #196539);
+    --up-success-bg: var(--ui-success-bg, #e8f7ee);
+    --up-success-border: var(--ui-success-border, #a8d4b8);
+    --up-warning: var(--ui-warning-text, #755000);
+    --up-warning-bg: var(--ui-warning-bg, #fff3d0);
+    --up-danger: var(--ui-danger-text, #92221b);
+    --up-danger-bg: var(--ui-danger-bg, #fff0ee);
+    --up-danger-border: var(--ui-danger-border, #edb5ae);
+    --up-gap: var(--ui-panel-stack-gap, 1.25rem);
+    --up-radius: var(--ui-radius, .75rem);
+    color-scheme: light;
+    margin: 0;
+    min-height: 100vh;
+    background: var(--up-canvas);
+    color: var(--up-ink);
+    font: 1rem/1.55 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+    .updater-page {
+        color-scheme: dark;
+        --up-canvas: var(--ui-canvas, #101824);
+        --up-surface: var(--ui-surface, #172231);
+        --up-subtle: var(--ui-surface-subtle, #1c293a);
+        --up-ink: var(--ui-ink, #edf2fa);
+        --up-muted: var(--ui-muted, #b4c0d3);
+        --up-border: var(--ui-border, #34465e);
+        --up-primary: var(--ui-primary, #8bb4ff);
+        --up-contrast: var(--ui-primary-contrast, #122139);
+        --up-focus: var(--ui-focus, #95b8ff);
+        --up-selected: var(--ui-selected-bg, #233f65);
+        --up-selected-border: var(--ui-selected-border, #638dc5);
+        --up-success: var(--ui-success-text, #b7e8c9);
+        --up-success-bg: var(--ui-success-bg, #163b2b);
+        --up-success-border: var(--ui-success-border, #3b7556);
+        --up-warning: var(--ui-warning-text, #f7d58b);
+        --up-warning-bg: var(--ui-warning-bg, #40351d);
+        --up-danger: var(--ui-danger-text, #ffc4bd);
+        --up-danger-bg: var(--ui-danger-bg, #381e20);
+        --up-danger-border: var(--ui-danger-border, #854a46);
     }
-    echo '</style></head><body><main><div class="card"><div class="brand">MCP Gateway / Update</div><h1>'.updaterEscape($title).'</h1>'.$body.'</div></main>';
+}
+.updater-page *, .updater-page *::before, .updater-page *::after { box-sizing: border-box; }
+.updater-page [hidden] { display: none !important; }
+.updater-page .updater-topbar { background: var(--up-surface); border-bottom: 1px solid var(--up-border); }
+.updater-page .updater-header, .updater-page .updater-main { max-width: 64rem; margin-inline: auto; padding-inline: clamp(1rem, 4vw, 2rem); }
+.updater-page .updater-header { display: flex; align-items: center; min-height: 4.25rem; padding-block: .75rem; }
+.updater-page .updater-brand { display: flex; align-items: center; gap: .75rem; font-weight: 720; letter-spacing: -.025em; min-width: 0; }
+.updater-page .updater-mark { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; flex: none; border-radius: .55rem; color: var(--up-contrast); background: var(--up-primary); }
+.updater-page .updater-mark svg { width: 1.4rem; height: 1.4rem; }
+.updater-page .updater-brand-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .75rem; }
+.updater-page .updater-brand-meta small { color: var(--up-muted); font-size: .84rem; font-weight: 500; letter-spacing: 0; }
+.updater-page .updater-main { padding-block: clamp(1.5rem, 5vw, 3rem) 3.5rem; }
+.updater-page .updater-heading { margin-block-end: var(--up-gap); }
+.updater-page h1 { font-size: clamp(1.45rem, 3vw, 1.85rem); line-height: 1.25; letter-spacing: -.035em; font-weight: 740; margin: 0 0 .35rem; }
+.updater-page h2 { font-size: 1.05rem; font-weight: 680; line-height: 1.4; margin: 0; }
+.updater-page p, .updater-page ol, .updater-page ul, .updater-page dl { margin: 0; }
+.updater-page .updater-stack { display: grid; gap: var(--up-gap); min-width: 0; }
+.updater-page .updater-panel { min-width: 0; border: 1px solid var(--up-border); border-radius: var(--up-radius); background: var(--up-surface); box-shadow: var(--ui-panel-shadow, none); padding: clamp(1rem, 3vw, 1.5rem); overflow-wrap: anywhere; }
+.updater-page .updater-panel > * + * { margin-block-start: .85rem; }
+.updater-page .updater-panel > h2 + * { margin-block-start: 1rem; }
+.updater-page .muted { color: var(--up-muted); font-size: .88rem; }
+.updater-page a { color: var(--up-primary); text-underline-offset: .2em; }
+.updater-page button, .updater-page a.button { display: inline-flex; justify-content: center; align-items: center; gap: .5rem; min-height: max(44px, var(--ui-control-height, 2.75rem)); padding: .65rem 1rem; border: 1px solid var(--up-primary); border-radius: .5rem; background: var(--up-primary); color: var(--up-contrast); font: inherit; font-size: .9rem; font-weight: 650; line-height: 1.35; text-decoration: none; text-align: center; cursor: pointer; }
+.updater-page a.button.button-secondary { background: var(--up-surface); color: var(--up-ink); border-color: var(--up-border); }
+.updater-page button:hover:not(:disabled), .updater-page a.button:hover { filter: brightness(.94); }
+.updater-page button:disabled { opacity: .65; cursor: progress; }
+.updater-page :is(a,button,input,summary):focus-visible { outline: 3px solid var(--up-focus); outline-offset: 3px; }
+.updater-page .actions { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
+.updater-page .actions form { margin: 0; }
+.updater-page .version-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: stretch; gap: 1rem; }
+.updater-page .version-grid > div { min-width: 0; padding: 1rem; background: var(--up-subtle); border: 1px solid var(--up-border); border-radius: .6rem; }
+.updater-page .version-grid dt { color: var(--up-muted); font-size: .86rem; margin-block-end: .3rem; }
+.updater-page .version-grid dd { margin: 0; font-size: clamp(1.35rem, 4vw, 1.85rem); font-weight: 740; line-height: 1.2; letter-spacing: -.035em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.updater-page .version-destination { border-color: var(--up-selected-border); }
+.updater-page .checks { list-style: none; padding: 0; display: grid; gap: .25rem; }
+.updater-page .checks li { padding: .4rem 0; }
+.updater-page .ok { color: var(--up-success); }
+.updater-page .error { color: var(--up-danger); }
+.updater-page :is(.notice,.success,.attention,.busy) { padding: .85rem 1rem; border-radius: .55rem; border: 1px solid var(--up-border); overflow-wrap: anywhere; }
+.updater-page .notice { color: var(--up-warning); background: var(--up-warning-bg); }
+.updater-page .success { color: var(--up-success); background: var(--up-success-bg); border-color: var(--up-success-border); }
+.updater-page .attention { color: var(--up-danger); background: var(--up-danger-bg); border-color: var(--up-danger-border); }
+.updater-page :is(.notice,.success,.attention) p + p { margin-block-start: .4rem; }
+.updater-page code { background: var(--up-subtle); color: var(--up-ink); border-radius: .25rem; padding: .1rem .25rem; overflow-wrap: anywhere; }
+.updater-page .steps { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: .5rem; padding: 0; list-style: none; }
+.updater-page .steps li { display: flex; align-items: center; gap: .5rem; min-width: 0; padding: .65rem .5rem; border: 1px solid var(--up-border); border-radius: .5rem; color: var(--up-muted); background: var(--up-subtle); font-size: .8rem; line-height: 1.35; }
+.updater-page .steps .step-number { flex: none; font-variant-numeric: tabular-nums; font-weight: 700; }
+.updater-page .steps .current { background: var(--up-selected); border-color: var(--up-selected-border); color: var(--up-ink); font-weight: 680; }
+.updater-page .busy { display: flex; align-items: flex-start; gap: .8rem; background: var(--up-selected); border-color: var(--up-selected-border); }
+.updater-page .spinner { flex: none; display: inline-block; height: 1.4rem; width: 1.4rem; border: 3px solid var(--up-selected-border); border-top-color: var(--up-primary); border-radius: 50%; animation: updater-spin 1s linear infinite; }
+@keyframes updater-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .updater-page .spinner { animation: none; border-style: dotted; } }
+.updater-page .release-notes { color: var(--up-ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.updater-page .updater-available { padding: .85rem 1rem; background: var(--up-selected); border: 1px solid var(--up-selected-border); border-radius: .55rem; }
+@media (max-width: 34rem) {
+    .updater-page .version-grid { grid-template-columns: minmax(0,1fr); gap: .5rem; }
+    .updater-page .version-grid > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .5rem; }
+    .updater-page .version-grid dt { margin: 0; }
+    .updater-page .steps { grid-template-columns: repeat(2,minmax(0,1fr)); }
+    .updater-page .actions form, .updater-page .actions button, .updater-page .actions a.button { width: 100%; }
+}
+</style>
+CSS;
+    echo '</head><body class="updater-page"><header class="updater-topbar"><div class="updater-header"><div class="updater-brand">'
+        .'<span class="updater-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></span>'
+        .'<span class="updater-brand-meta">MCP Gateway <small>Software updater</small></span></div></div></header>'
+        .'<main class="updater-main"><div class="updater-heading"><h1>'.updaterEscape($title).'</h1></div><div class="updater-stack">'
+        .($panels ? $body : updaterPanel('Update status', $body)).'</div></main>';
     if ($script !== null) {
         echo '<script>'.$script.'</script>';
     }
     echo '</body></html>';
     exit;
+}
+
+/** Presentation only: all values supplied by callers are already escaped. */
+function updaterPanel(string $heading, string $content): string
+{
+    return '<section class="updater-panel"><h2>'.updaterEscape($heading).'</h2>'.$content.'</section>';
+}
+
+function updaterVersionPanel(string $installed, string $destination, string $destinationLabel = 'Latest official Stable', string $sourceLabel = 'Installed version'): string
+{
+    return updaterPanel('Versions', '<dl class="version-grid"><div><dt>'.updaterEscape($sourceLabel).'</dt><dd data-version="installed"><bdi>'
+        .updaterEscape($installed).'</bdi></dd></div><div class="version-destination"><dt>'
+        .updaterEscape($destinationLabel).'</dt><dd data-version="destination"><bdi>'
+        .updaterEscape($destination).'</bdi></dd></div></dl>');
 }
 
 function updaterSteps(string $active): string
@@ -106,9 +238,10 @@ function updaterSteps(string $active): string
         'complete' => 'Completion',
     ];
     $result = '<ol class="steps" aria-label="Update phases">';
+    $number = 0;
     foreach ($steps as $key => $label) {
         $current = $key === $active;
-        $result .= '<li'.($current ? ' class="current" aria-current="step"' : '').'>'.updaterEscape($label).'</li>';
+        $result .= '<li'.($current ? ' class="current" aria-current="step"' : '').'><span class="step-number">'.(++$number).'.</span> '.updaterEscape($label).'</li>';
     }
 
     return $result.'</ol>';
@@ -289,26 +422,31 @@ function updaterOnlineStatus(string $base, array $record): never
         default => 'Update needs attention',
     };
     $terminal = in_array($phase, ['attention', 'invalid', 'cleanup-required'], true);
-    $body = '<p><strong>'.updaterEscape((string) ($record['from'] ?? '?')).' → '.updaterEscape((string) ($record['to'] ?? '?')).'</strong></p>';
+    $versions = updaterVersionPanel((string) ($record['from'] ?? 'Unavailable'), (string) ($record['to'] ?? 'Unavailable'), 'Update target', 'Starting version');
     if ($phase === 'cleanup-required') {
         $recovered = ($record['terminal_outcome'] ?? null) === 'recovered';
         updaterRender($recovered ? 'MCP Gateway Recovery Verified' : 'MCP Gateway Updated',
-            $body.'<div class="success" role="status">'.($recovered ? 'Previous runtime and HTTP health verified.' : 'Update and HTTP health verified.').'</div>'
+            $versions.updaterPanel('Update status', '<div class="success" role="status">'.($recovered ? 'Previous runtime and HTTP health verified.' : 'Update and HTTP health verified.').'</div>'
             .'<div class="notice" role="alert">'.updaterEscape((string) $record['message']).'</div>'
-            .'<p>Do not repeat migrations. Follow the local recovery and cleanup guidance.</p><p><a href="/admin">Administrator panel</a></p>');
+            .'<p>Do not repeat migrations. Follow the local recovery and cleanup guidance.</p><p><a href="/admin">Administrator panel</a></p>'), panels: true);
     }
     if ($terminal || (! $running && $phase !== 'queued')) {
         $message = $record['message'] ?? 'The independent worker is no longer observed running, but completion is not established.';
-        updaterRender('MCP Gateway Update Needs Attention', $body.'<div class="attention" role="alert">'.updaterEscape((string) $message).'</div>'
-            .'<p>Do not start again or repeat migrations. Preserve the private update state and backup. Inspect the local Owner recovery procedure in the deployment guide.</p><p><a href="/admin">Administrator panel</a></p>', 503);
+        updaterRender('MCP Gateway Update Needs Attention', $versions.updaterPanel('Update status', '<div class="attention" role="alert">'.updaterEscape((string) $message).'</div>'
+            .'<p>Do not start again or repeat migrations. Preserve the private update state and backup. Inspect the local Owner recovery procedure in the deployment guide.</p><p><a href="/admin">Administrator panel</a></p>'), 503, panels: true);
     }
-    updaterRender('MCP Gateway Update', $body.'<div class="busy" role="status"><span class="spinner" aria-hidden="true"></span>'
+    $step = match ($phase) {
+        'staging' => 'files',
+        'postflight', 'verifying' => 'postflight',
+        default => 'preflight',
+    };
+    updaterRender('MCP Gateway Update', $versions.updaterPanel('Update status', updaterSteps($step).'<div class="busy" role="status"><span class="spinner" aria-hidden="true"></span>'
         .'<p id="progress-message">'.updaterEscape($label).($running ? '.' : ' — execution is not yet confirmed.').'</p></div>'
         .'<p>The server owns this operation. You may close or reopen this page; no second update is started.</p>'
-        .'<p><a href="/update/">Refresh status</a></p>'
+        .'<div class="actions"><a class="button button-secondary" href="/update/">Refresh status</a></div>'
         .($running ? '' : '<p class="muted">If the worker does not appear, inspect the local journal and execution lock before retrying.</p>')
-        .'<p id="recovery-link" class="notice" hidden>Check the retained state before retrying.</p>',
-        202, updaterOnlinePollScript());
+        .'<p id="recovery-link" class="notice" hidden>Check the retained state before retrying.</p>'),
+        202, updaterOnlinePollScript(), true);
 }
 
 function updaterOnlinePollScript(): string
@@ -342,16 +480,18 @@ function updaterPermanentPage(string $base, string $csrf, string $browser, ?arra
         }
     }
     $releases = new OfficialReleases;
-    $head = '<dl class="version-grid"><div><dt>Installed version</dt><dd>'.updaterEscape($installed).'</dd></div>';
+    $versions = updaterVersionPanel($installed, 'Unavailable');
+    $navigation = '<div class="actions"><a class="button button-secondary" href="/update/">Check again</a><a href="/admin">Administrator panel</a></div>';
     try {
         $result = $releases->discover($installed);
         $pin = $result['compatible'];
-        $head .= '<div><dt>Latest official Stable</dt><dd>'.updaterEscape($result['latest'] ?? 'Unavailable').'</dd></div></dl>';
+        $versions = updaterVersionPanel($installed, $result['latest'] ?? 'Unavailable');
         if ($pin === null) {
             $message = $result['latest'] !== null && version_compare($result['latest'], $installed, '<=')
                 ? 'No newer official Stable is available.'
                 : 'No published release declares a supported direct update from this installed version. Check the official release guidance.';
-            updaterRender('Update MCP Gateway', $notice.$head.'<p role="status">'.updaterEscape($message).'</p><div class="actions"><a class="button button-secondary" href="/update/">Check again</a><a href="/admin">Administrator panel</a></div>');
+            $tone = $result['latest'] === $installed ? 'success' : 'notice';
+            updaterRender('Update MCP Gateway', $versions.updaterPanel('Update status', $notice.'<div class="'.$tone.'" role="status">'.updaterEscape($message).'</div>'.$navigation), panels: true);
         }
         $origin = OnlineUpdate::origin((string) config('app.url'), $originHost);
         $reason = OnlineUpdate::readiness();
@@ -378,8 +518,7 @@ function updaterPermanentPage(string $base, string $csrf, string $browser, ?arra
             header('Location: /update/', true, 303);
             exit;
         }
-        $content = $notice.$head.'<h2>Available compatible update</h2><p><strong>'.updaterEscape($pin['version']).'</strong></p>'
-            .'<details><summary>Release notes</summary><div class="release-notes">'.updaterEscape($pin['notes']).'</div></details>'
+        $content = $notice.'<div class="updater-available" role="status"><strong>Available compatible update: <bdi>'.updaterEscape($pin['version']).'</bdi></strong></div>'
             .'<p>The existing updater verifies the official ZIP, makes a private code backup and preserves configuration and persistent data. Keep an independently restorable database backup.</p>';
         if ($reason !== null) {
             $content .= '<div class="notice" role="status">'.updaterEscape($reason).'</div>';
@@ -388,13 +527,14 @@ function updaterPermanentPage(string $base, string $csrf, string $browser, ?arra
                 .'<input type="hidden" name="_token" value="'.updaterEscape($csrf).'"><input type="hidden" name="release" value="'.$fingerprint.'">'
                 .'<div class="actions"><button class="button button-primary" type="submit">Update MCP Gateway</button></div></form>';
         }
-        updaterRender('Update MCP Gateway', $content.'<div class="actions"><a class="button button-secondary" href="/update/">Check again</a><a href="/admin">Administrator panel</a></div>');
+        updaterRender('Update MCP Gateway', $versions.updaterPanel('Update status', $content.$navigation)
+            .updaterPanel('Release notes', '<div class="release-notes" dir="auto">'.updaterEscape($pin['notes']).'</div>'), panels: true);
     } catch (Throwable $exception) {
         $reference = updaterErrorReference('online', $exception);
         $message = $exception instanceof UpdateFailure ? $exception->getMessage() : 'Official release information or the local worker is unavailable.';
-        updaterRender('Update MCP Gateway', $notice.'<p>Installed version: <strong>'.updaterEscape($installed).'</strong></p>'
+        updaterRender('Update MCP Gateway', $versions.updaterPanel('Update status', $notice
             .'<div class="attention" role="alert">'.updaterEscape($message).'</div><p>Reference: <code>'.$reference.'</code></p>'
-            .'<p><a href="/update/">Check again</a> · <a href="/admin">Administrator panel</a></p>', 503);
+            .$navigation), 503, panels: true);
     }
 }
 
@@ -755,9 +895,10 @@ foreach ($info['checks'] as $label => $passed) {
 
 updaterRender(
     'Update MCP Gateway',
-    updaterSteps('preflight').'<p>This temporary updater will upgrade the current Gateway without SSH, Git, or Composer.</p><p><strong>Installed:</strong> '.updaterEscape($info['installed']).'<br><strong>Target:</strong> '.updaterEscape($info['target']).'</p><h2>Preflight</h2><ul class="checks">'.$checks.'</ul><div class="notice">The existing <code>.env</code> and persistent <code>storage/</code> are preserved. A private code backup is retained before any managed files are replaced.</div>'
+    updaterVersionPanel($info['installed'], $info['target'], 'Update target').updaterPanel('Preflight', updaterSteps('preflight')
+    .'<p>This temporary updater will upgrade the current Gateway without SSH, Git, or Composer.</p><ul class="checks">'.$checks.'</ul><div class="notice">The existing <code>.env</code> and persistent <code>storage/</code> are preserved. A private code backup is retained before any managed files are replaced.</div>'
     .'<form id="start-update" method="post"><input type="hidden" name="_token" value="'.updaterEscape($csrf).'"><input type="hidden" name="action" value="start">'
     .'<button type="submit">Update MCP Gateway</button></form>'
-    .'<div id="start-progress" class="busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><p>Creating the private code backup and replacing managed files. Keep this page open.</p></div>',
-    200, updaterStartScript(),
+    .'<div id="start-progress" class="busy" role="status" aria-live="polite" hidden><span class="spinner" aria-hidden="true"></span><p>Creating the private code backup and replacing managed files. Keep this page open.</p></div>'),
+    200, updaterStartScript(), true,
 );
