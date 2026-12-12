@@ -84,11 +84,22 @@ try {
         $projectionEvidence = ['summary_json_bytes' => strlen(json_encode($summary, JSON_THROW_ON_ERROR)),
             'native_catalog_json_bytes' => strlen(json_encode($list, JSON_THROW_ON_ERROR)),
             'summary_detail_ms' => round((hrtime(true) - $summaryStart) / 1e6, 2), 'exact_native_definition' => true];
-        $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.echo', 'arguments_json' => '{"subject":"hello"}']);
-        $check(($result['ok'] ?? false) && ($result['result']['structuredContent']['subject'] ?? null) === 'hello'
-            && ($result['result']['structuredContent']['profile'] ?? null) === $profile, 'Registered peer invocation failed.');
+        // Ordinary nested application data, within existing parser/resource
+        // profiles; compare both SDK views and the exact echoed content.
+        $document = ['rows' => [['id' => 7, 'amount' => 1.25, 'labels' => ['alpha', 'beta']]], 'active' => true];
+        for ($level = 0; $level < 24; $level++) {
+            $document = ['level' => $level, 'child' => $document];
+        }
+        $arguments = json_encode(['subject' => 'hello', 'document' => $document], JSON_THROW_ON_ERROR);
+        $result = $call('mcp-tool-call', ['target_id' => $target, 'name' => 'fixture.echo', 'arguments_json' => $arguments]);
+        $check(($result['ok'] ?? false) && ($result['projection']['complete'] ?? false)
+            && ($result['result']['structuredContent']['subject'] ?? null) === 'hello'
+            && ($result['result']['structuredContent']['profile'] ?? null) === $profile
+            && ($result['result']['structuredContent']['document'] ?? null) === $document, 'Registered peer invocation or nested data round trip failed.');
         $check($callCount() === $count + 1, 'The peer call was not executed exactly once.');
-        $report[$profile] = ['protocol' => $version, 'calls' => 1, 'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2), 'discovery' => $projectionEvidence];
+        $report[$profile] = ['protocol' => $version, 'calls' => 1, 'nested_document_layers' => 24,
+            'nested_arguments_bytes' => strlen($arguments), 'nested_document_sha256' => hash('sha256', json_encode($document, JSON_THROW_ON_ERROR)),
+            'catalog_detail_call_ms' => round((hrtime(true) - $start) / 1e6, 2), 'discovery' => $projectionEvidence];
     }
     if ($mode === 'direct') {
         $beforeEvents = $events();
@@ -172,6 +183,16 @@ try {
                 $target = 'mixed-generic-'.$profile;
                 $expected = array_map(static fn (int $i): string => sprintf('fixture.scale.%03d', $i), range(0, 99));
                 $beforeCalls = $callCount();
+                $narrow = $call('mcp-tools-list', ['target_id' => $target, 'search' => $expected[0]]);
+                $empty = $call('mcp-tools-list', ['target_id' => $target, 'search' => 'fixture.no-matching-tool']);
+                $check(($narrow['ok'] ?? false) && ($narrow['projection']['complete'] ?? false)
+                    && array_column($narrow['tools'], 'name') === [$expected[0]]
+                    && ($empty['ok'] ?? false) && ($empty['projection']['complete'] ?? false) && $empty['tools'] === []
+                    && ($narrow['page_complete'] ?? false) && ($empty['page_complete'] ?? false)
+                    && ($narrow['has_more'] ?? false) && ($empty['has_more'] ?? false)
+                    && ($narrow['cursor_available'] ?? false) && ($empty['cursor_available'] ?? false)
+                    && is_string($narrow['next_cursor']) && is_string($empty['next_cursor']),
+                    'Selective/empty native SDK search lost page evidence or selected data.');
                 $nativeNames = [];
                 $nativeBytes = 0;
                 $nativeRequests = 0;
@@ -229,7 +250,7 @@ try {
                     'discovery_gateway_requests' => $summaryRequests + 1, 'native_json_bytes' => $nativeBytes,
                     'discovery_json_bytes' => $summaryBytes, 'native_ms' => round($nativeMs, 2),
                     'discovery_ms' => round((hrtime(true) - $summaryStarted) / 1e6, 2),
-                    'exact_order_and_detail' => true, 'executed' => false,
+                    'exact_order_and_detail' => true, 'selective_and_empty_page_search' => true, 'executed' => false,
                 ];
             }
         } finally {

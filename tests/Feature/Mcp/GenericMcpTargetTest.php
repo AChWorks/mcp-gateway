@@ -276,14 +276,14 @@ final class GenericMcpTargetTest extends TestCase
         $builder = Server::builder()->setServerInfo('generic-fixture', '1.0')
             ->setSession($store)
             ->setHeaderValidator(true)
-            ->addTool(handler: static function (string $subject) use (&$calls): array {
+            ->addTool(handler: static function (string $subject, mixed $document) use (&$calls): array {
                 $calls++;
 
-                return ['subject' => $subject];
+                return ['subject' => $subject, 'document' => $document];
             }, name: 'fixture.inspect', description: 'Fixture tool', inputSchema: [
-                'type' => 'object', 'properties' => ['subject' => ['type' => 'string', 'x-mcp-header' => 'Subject']],
-                'required' => ['subject'],
-            ], outputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string']]]);
+                'type' => 'object', 'properties' => ['subject' => ['type' => 'string', 'x-mcp-header' => 'Subject'], 'document' => ['type' => 'object']],
+                'required' => ['subject', 'document'],
+            ], outputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string'], 'document' => ['type' => 'object']]]);
         if ($legacy) {
             $builder->withoutModernEra();
         }
@@ -309,8 +309,14 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame(0, $calls);
         $operations = app(GenericMcpOperations::class);
         self::assertTrue($operations->catalog($owner, 'mcp-demo')['ok']);
-        $result = $operations->execute($owner, 'mcp-demo', 'fixture.inspect', '{"subject":"hello"}');
+        $document = ['rows' => [['id' => 7, 'amount' => 1.25, 'labels' => ['alpha', 'beta']]], 'active' => true];
+        for ($level = 0; $level < 24; $level++) {
+            $document = ['level' => $level, 'child' => $document];
+        }
+        $result = $operations->execute($owner, 'mcp-demo', 'fixture.inspect', json_encode(['subject' => 'hello', 'document' => $document], JSON_THROW_ON_ERROR));
         self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame(json_encode($document, JSON_THROW_ON_ERROR), json_encode($result['result']->structuredContent->document, JSON_THROW_ON_ERROR));
+        self::assertTrue($result['projection']['complete']);
         self::assertSame(1, $calls);
         self::assertSame($legacy ? '2025-11-25' : '2026-07-28', $result['protocol']);
         self::assertSame('hello', $result['result']->structuredContent->subject);
@@ -761,6 +767,65 @@ final class GenericMcpTargetTest extends TestCase
         // existing valid operation or change its native tool identity.
         self::assertTrue($operations->execute($owner, 'mcp-demo', 'normal')['ok']);
         self::assertSame(1, $calls);
+    }
+
+    public function test_filtered_catalog_preserves_whole_page_schema_diagnostics_and_selected_exact_evidence(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $selected = '{"name":"selected","title":"R\u00e9sum\u00e9","inputSchema":{"type":"object","properties":{"amount":{"type":"number","default":0.123456789012345678901}}}}';
+        $entries = [
+            '{"name":"fixture-secret-one.invalid","inputSchema":{"type":"string"}}',
+            '{"name":"other","description":"unselected marker","inputSchema":{"type":"object"},"_meta":{"amount":18446744073709551615}}',
+            $selected,
+            '{"name":"malformed","inputSchema":{"type":"array"}}',
+        ];
+        $calls = [];
+        Http::fake(function (Request $request) use ($entries, &$calls) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            $calls[] = $wire->method;
+            $result = match ($wire->method) {
+                'server/discover' => '{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}',
+                'tools/list' => '{"tools":['.implode(',', $entries).'],"nextCursor":"next-page"}',
+                default => throw new \LogicException('Unexpected provider method'),
+            };
+
+            return Http::response('{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"result":'
+                .'{"resultType":"complete","cacheScope":"private","ttlMs":0,'.substr($result, 1).'}',
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $ops = app(GenericMcpOperations::class);
+        $full = $ops->catalog($owner, 'mcp-demo');
+        $filtered = $ops->catalog($owner, 'mcp-demo', search: "r\u{00E9}sum\u{00E9}");
+        self::assertTrue($filtered['ok']);
+        self::assertCount(1, $filtered['tools']);
+        self::assertEquals($full['tools'][1], $filtered['tools'][0]);
+        self::assertSame('selected', $filtered['tools'][0]->name);
+        self::assertSame('0.123456789012345678901', $filtered['tools'][0]->inputSchema->properties->amount->default);
+        self::assertSame([0, 2, 3], array_column($filtered['catalog_issues'], 'index'));
+        self::assertSame(['invalid_tool_schema', 'json_fidelity_incomplete', 'invalid_tool_schema'], array_column($filtered['catalog_issues'], 'reason'));
+        self::assertNull($filtered['catalog_issues'][0]['name']);
+        self::assertSame('malformed', $filtered['catalog_issues'][2]['name']);
+        self::assertSame($selected, $filtered['catalog_issues'][1]['tool_json']);
+        self::assertSame(0, $filtered['projection']['redacted_values']);
+        self::assertSame(0, $filtered['projection']['omitted_tools']);
+        self::assertTrue($filtered['projection']['numeric_values_as_strings']);
+        self::assertSame('next-page', $filtered['next_cursor']);
+        self::assertTrue($filtered['page_complete']);
+        self::assertFalse($filtered['catalog_complete']);
+
+        $empty = $ops->catalog($owner, 'mcp-demo', search: 'no-match');
+        self::assertSame([], $empty['tools']);
+        self::assertTrue($empty['projection']['complete']);
+        self::assertSame([$filtered['catalog_issues'][0], $filtered['catalog_issues'][2]], $empty['catalog_issues']);
+        self::assertSame('next-page', $empty['next_cursor']);
+        $detail = $ops->detail($owner, 'mcp-demo', 'selected');
+        self::assertSame($selected, $detail['tool_json']);
+        self::assertEquals($filtered['tools'][0], $detail['tool']);
+        self::assertStringNotContainsString('fixture-secret-one', json_encode([$filtered, $empty, $detail], JSON_THROW_ON_ERROR));
+        self::assertStringNotContainsString('unselected marker', json_encode([$filtered, $empty, $detail], JSON_THROW_ON_ERROR));
+        self::assertNotContains('tools/call', $calls);
     }
 
     public static function resultFidelityProfiles(): array
