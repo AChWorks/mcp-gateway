@@ -372,7 +372,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                         ($oauth->guard)();
                     }
                 };
-                $response = $this->transport->request($config->base_url, 'GET', (string) $config->probe_path, $auth['query'],
+                $response = $this->transport->probe($config->base_url, (string) $config->probe_path, $auth['query'],
                     trustedHeaders: $auth['headers'], relay: $route, beforeDispatch: $dispatch);
                 $status = $response->status;
                 if ($status < 200 || $status >= 300) {
@@ -458,9 +458,15 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         $options = $mode === 'api_key' ? ['location' => (string) ($input['rest_key_location'] ?? ''),
             'name' => (string) ($input['rest_key_name'] ?? '')] : [];
         $probe = $input['rest_probe_path'] ?? null;
-        if ($probe !== null && (! is_string($probe) || ! str_starts_with($probe, '/') || str_starts_with($probe, '//')
-            || preg_match('/[\\\\?#\x00-\x20\x7f]/', $probe) === 1)) {
-            throw new TargetConnectorFailure(__('Verification path must be relative to the registered API root.'), 'rest_probe_path', 'invalid_input');
+        if ($probe !== null) {
+            try {
+                if (! is_string($probe)) {
+                    throw new OutboundRequestException('invalid_input', 'Verification URI is invalid.', [], true);
+                }
+                ApiHttpTransport::assertRegisteredProbeUri($probe);
+            } catch (OutboundRequestException) {
+                throw new TargetConnectorFailure(__('Verification URI must be relative to the registered API root, without a fragment or unsafe path segment.'), 'rest_probe_path', 'invalid_input');
+            }
         }
         $source = $input['rest_spec_source'] ?? 'none';
         $spec = ['spec_url' => null, 'document_auth' => null];

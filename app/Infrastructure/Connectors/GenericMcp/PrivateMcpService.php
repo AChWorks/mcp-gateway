@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\Connectors\GenericMcp;
 
+use App\Infrastructure\Http\RegisteredEndpointQuery;
 use InvalidArgumentException;
 
 /**
@@ -58,9 +59,10 @@ final readonly class PrivateMcpService
         self::text($endpoint);
         $parts = parse_url($endpoint);
         if (! is_array($parts) || ! in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
-            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])
+            || (isset($parts['query']) && ! RegisteredEndpointQuery::valid($parts['query']))
             || preg_match('/[\x00-\x20\x7f]/', $endpoint) === 1) {
-            throw new InvalidArgumentException('Enter the complete HTTP(S) MCP endpoint without credentials, query or fragment.');
+            throw new InvalidArgumentException('Enter the complete HTTP(S) MCP endpoint without credentials or fragment.');
         }
         $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
         $numeric = @inet_pton($host);
@@ -93,7 +95,8 @@ final readonly class PrivateMcpService
             throw new InvalidArgumentException('Private TCP MCP services must use the registered SSH host loopback interface.');
         }
         $authority = str_contains($host, ':') ? '['.$host.']' : $host;
-        $url = strtolower($parts['scheme']).'://'.$authority.($port === null ? '' : ':'.$port).$path;
+        $url = strtolower($parts['scheme']).'://'.$authority.($port === null ? '' : ':'.$port).$path
+            .(($parts['query'] ?? '') === '' ? '' : '?'.$parts['query']);
 
         return new self('ssh_http', null, null, [], null, $url, $remoteSocket);
     }

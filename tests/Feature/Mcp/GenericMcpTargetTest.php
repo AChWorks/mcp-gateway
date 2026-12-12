@@ -45,27 +45,36 @@ final class GenericMcpTargetTest extends TestCase
         return User::query()->create(['name' => 'Fixture owner', 'email' => 'owner@example.test', 'password' => 'Test-only-password-123!', 'role' => 'owner', 'target_scope_mode' => 'all', 'access_enabled' => true, 'ai_access_enabled' => true]);
     }
 
-    private function register(string $mode = 'bearer', string $token = 'fixture-secret-one'): Target
+    private function register(string $mode = 'bearer', string $token = 'fixture-secret-one', string $endpoint = 'https://peer.example.test/mcp/'): Target
     {
         return app(GenericMcpTargetAdapter::class)->register([
             'target_id' => 'mcp-demo',
             'display_name' => 'MCP demo',
-            'mcp_endpoint_url' => 'https://peer.example.test/mcp/',
+            'mcp_endpoint_url' => $endpoint,
             'mcp_auth_mode' => $mode,
             'mcp_bearer_token' => $mode === 'bearer' ? $token : null,
         ]);
     }
 
-    public function test_live_catalog_and_exact_call_preserve_json_and_credential_boundary(): void
+    public static function endpointModes(): array
+    {
+        return [
+            'path' => ['https://peer.example.test/mcp/'],
+            'fixed routing query' => ['https://peer.example.test/mcp/?tenant=a%2fb&tag=one&tag=two'],
+        ];
+    }
+
+    #[DataProvider('endpointModes')]
+    public function test_live_catalog_and_exact_call_preserve_json_and_credential_boundary(string $endpoint): void
     {
         $owner = $this->owner();
-        $target = $this->register();
+        $target = $this->register(endpoint: $endpoint);
         $adapter = app(GenericMcpTargetAdapter::class);
         $operations = app(GenericMcpOperations::class);
         $calls = 0;
         $secondPage = false;
-        Http::fake(function (Request $request) use (&$calls, &$secondPage) {
-            self::assertSame('https://peer.example.test/mcp/', $request->url());
+        Http::fake(function (Request $request) use (&$calls, &$secondPage, $endpoint) {
+            self::assertSame($endpoint, $request->url());
             self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-secret-one'));
             $json = json_decode($request->body());
             $result = match ($json->method) {

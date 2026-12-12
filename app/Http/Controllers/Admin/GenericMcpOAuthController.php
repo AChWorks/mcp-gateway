@@ -53,11 +53,7 @@ final class GenericMcpOAuthController extends Controller
         [$actor, $guard] = $this->personal($request, $target);
         try {
             if ($target->connector_type === 'generic_rest') {
-                $config = GenericRestTargetConfig::forTarget($target);
-                if ($config === null || $config->probe_path === null) {
-                    throw new OutboundRequestException('probe_unconfigured', 'Configure an optional known read-only GET path.', [], true);
-                }
-                $result = app(RestApiOperations::class)->execute($actor, $target->target_id, 'GET', $config->probe_path);
+                $result = app(RestApiOperations::class)->verifyPersonalProbe($actor, $target->target_id, $guard);
                 if (! ($result['ok'] ?? false)) {
                     throw new OutboundRequestException($result['error']['code'] ?? 'upstream_http_error', 'Personal REST verification failed.');
                 }

@@ -23,6 +23,8 @@ use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use App\Models\User;
+use Firebase\JWT\JWT;
+use Firebase\JWT\Key;
 use GuzzleHttp\Exception\ConnectTimeoutException as GuzzleConnectTimeoutException;
 use GuzzleHttp\Exception\NetworkTimeoutException as GuzzleNetworkTimeoutException;
 use GuzzleHttp\Promise\Create;
@@ -48,6 +50,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     use RefreshDatabase;
 
     private bool $failRevocation = false;
+
+    private bool $plainPermalinks = false;
 
     private ?\Closure $duringBridgeRequest = null;
 
@@ -123,6 +127,33 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
         Http::preventStrayRequests();
         Http::fake(fn (Request $request) => $this->bridgeResponse($request));
+    }
+
+    public function test_plain_permalink_oauth_lifecycle_uses_exact_resource_and_assertion_audience(): void
+    {
+        $this->plainPermalinks = true;
+        $target = $this->target('alpha');
+        $service = app(WpAiBridgeTargetConnectionService::class);
+        $resource = 'https://alpha.example.test/?rest_route=/wp-ai-bridge/v1/mcp';
+        $url = $service->begin($target);
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $args);
+        self::assertSame($resource, $args['resource']);
+        $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
+        self::assertSame('alpha-access', $service->accessToken($target));
+        self::assertSame($resource, app(WpAiBridgeTargetVault::class)
+            ->openCredential($target, $this->credential($target))['resource_url']);
+        $service->testConnection($target);
+        $this->expire($target);
+        self::assertSame('alpha-rotated-access', $service->accessToken($target));
+        self::assertSame(1, $this->refreshCalls);
+        self::assertTrue($service->disconnect($target));
+        self::assertSame(['alpha-rotated-refresh', 'alpha-rotated-access'], $this->revocationTokenAttempts);
+        self::assertSame(0, DB::table('target_credentials')->count());
+    }
+
+    public static function permalinkModes(): array
+    {
+        return ['pretty' => [false], 'plain' => [true]];
     }
 
     public function test_old_site_callback_is_not_advertised_or_routable_in_breaking_target_release(): void
@@ -3585,8 +3616,10 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertSame(0, DB::table('downstream_oauth_revocation_intents')->count());
     }
 
-    public function test_owner_cancel_requires_authenticated_catalog_and_audits_only_verified_success(): void
+    #[DataProvider('permalinkModes')]
+    public function test_owner_cancel_requires_authenticated_catalog_and_audits_only_verified_success(bool $plain): void
     {
+        $this->plainPermalinks = $plain;
         $target = $this->target('alpha');
         $owner = $this->user('owner', 'all');
         $this->pair($target);
@@ -4350,6 +4383,20 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $host = (string) parse_url($url, PHP_URL_HOST);
         $base = 'https://'.$host;
         $path = (string) parse_url($url, PHP_URL_PATH);
+        $restBase = $base.($this->plainPermalinks ? '/?rest_route=' : '/wp-json');
+        if ($this->plainPermalinks && $path === '/') {
+            $query = (string) parse_url($url, PHP_URL_QUERY);
+            self::assertStringStartsWith('rest_route=/wp-ai-bridge/v1/', $query);
+            $path = '/wp-json'.substr($query, strlen('rest_route='));
+            self::assertSame($restBase.substr($path, strlen('/wp-json')), $url);
+            if (str_contains($path, '/oauth/')) {
+                $key = file_get_contents((string) config('bridge.keys.public'));
+                self::assertIsString($key);
+                $claims = JWT::decode((string) $request->data()['client_assertion'], new Key($key, 'RS256'));
+                self::assertSame($url, $claims->aud);
+                self::assertSame(config('bridge.client.id'), $claims->iss);
+            }
+        }
 
         if ($path === '/.well-known/oauth-protected-resource') {
             if ($this->failMetadata) {
@@ -4357,7 +4404,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             }
 
             return Http::response([
-                'resource' => $base.'/wp-json/wp-ai-bridge/v1/mcp',
+                'resource' => $restBase.'/wp-ai-bridge/v1/mcp',
                 'authorization_servers' => [$base],
                 'scopes_supported' => ['mcp:use', 'offline_access'],
                 'bearer_methods_supported' => ['header'],
@@ -4367,8 +4414,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             return Http::response([
                 'issuer' => $base,
                 'authorization_endpoint' => $base.'/wp-ai-bridge/oauth/authorize',
-                'token_endpoint' => $base.'/wp-json/wp-ai-bridge/v1/oauth/token',
-                'revocation_endpoint' => $base.'/wp-json/wp-ai-bridge/v1/oauth/revoke',
+                'token_endpoint' => $restBase.'/wp-ai-bridge/v1/oauth/token',
+                'revocation_endpoint' => $restBase.'/wp-ai-bridge/v1/oauth/revoke',
                 'client_id_metadata_document_supported' => true,
                 'authorization_response_iss_parameter_supported' => true,
                 'token_endpoint_auth_methods_supported' => ['private_key_jwt'],

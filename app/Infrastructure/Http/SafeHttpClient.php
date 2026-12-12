@@ -91,6 +91,15 @@ final class SafeHttpClient
             beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget, apiDocument: true);
     }
 
+    /** The connector has selected its saved read-only probe, not an operation-supplied URL.
+     * @param  array<string,string>  $headers
+     */
+    public function getRegisteredProbe(string $url, OutboundHttpBudget $budget, ApiWireParameters $query, array $headers = [], ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    {
+        return $this->send('GET', $url, $headers, [], 'none', relay: $relay, query: $query,
+            beforeDispatch: $beforeDispatch, budget: $budget, registeredEndpoint: true);
+    }
+
     /** Only the allowlisted ChatGPT file origin may include signed queries. */
     public function getChatgptFile(string $url, int $maxBytes): SafeHttpResponse
     {
@@ -133,9 +142,9 @@ final class SafeHttpClient
      * @param  array<string, mixed>  $json
      * @param  array<string, string>  $headers
      */
-    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null): SafeHttpResponse
+    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, bool $registeredMcpEndpoint = false): SafeHttpResponse
     {
-        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute);
+        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute, registeredEndpoint: $registeredMcpEndpoint);
     }
 
     /**
@@ -173,9 +182,9 @@ final class SafeHttpClient
     }
 
     /** @param array<string, string> $headers */
-    public function delete(string $url, array $headers = [], ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null): SafeHttpResponse
+    public function delete(string $url, array $headers = [], ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, bool $registeredMcpEndpoint = false): SafeHttpResponse
     {
-        return $this->send('DELETE', $url, $headers, [], 'none', null, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute);
+        return $this->send('DELETE', $url, $headers, [], 'none', null, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute, registeredEndpoint: $registeredMcpEndpoint);
     }
 
     /**
@@ -184,7 +193,7 @@ final class SafeHttpClient
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
      * @param  array<string,mixed>|ApiWireParameters  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null, bool $apiDocument = false): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null, bool $apiDocument = false, bool $registeredEndpoint = false): SafeHttpResponse
     {
         // Existing connector calls retain their operational settings exactly.
         // A new connector supplies its own budget instead of inheriting WP policy.
@@ -220,6 +229,7 @@ final class SafeHttpClient
                     $oauthEndpoint !== null => $this->targets->validateOAuthEndpoint($oauthEndpoint, $deadlineNs),
                     $chatgptFile => $this->targets->validateChatgptFileUrl($url, $deadlineNs),
                     $apiDocument => $this->targets->validateApiDocumentUrl($url, 2048, $deadlineNs),
+                    $registeredEndpoint => $this->targets->validateRegisteredEndpointUrl($url, 2048, $deadlineNs),
                     default => $this->targets->validate($url, 2048, $deadlineNs),
                 };
             }
@@ -261,13 +271,13 @@ final class SafeHttpClient
                 $curlOptions[CURLOPT_RESOLVE] = [$target->host.':'.$target->port.':'.$resolveAddress];
             }
 
-            // The document's registered routing query is part of its exact
+            // The registered routing query is part of its exact
             // URL. Guzzle's query option replaces an existing query, so merge
             // only the connector-owned authentication slots here.
             $wireQuery = $query instanceof ApiWireParameters ? $query->wire() : $query;
-            if ($apiDocument && $query instanceof ApiWireParameters && str_contains($destination, '?')) {
+            if (($apiDocument || $registeredEndpoint) && $query instanceof ApiWireParameters && str_contains($destination, '?')) {
                 [$documentBase, $fixedQuery] = explode('?', $destination, 2);
-                $destination = $documentBase.'?'.$query->appendToDocumentQuery($fixedQuery);
+                $destination = $documentBase.'?'.$query->appendToRegisteredQuery($fixedQuery, probe: ! $apiDocument);
                 $wireQuery = '';
             }
             $request = Http::withOptions([

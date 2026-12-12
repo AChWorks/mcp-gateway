@@ -178,6 +178,13 @@ if ($mode === 'init') {
         || ! str_starts_with($direct['resource_url'], 'https://11.22.33.44/')) {
         throw new RuntimeException('Unexpected disposable downstream grant identity.');
     }
+    $permalinkMode = getenv('MIXED_WP_PERMALINK_MODE') ?: 'pretty';
+    $resourceQuery = parse_url($direct['resource_url'], PHP_URL_QUERY);
+    parse_str((string) $resourceQuery, $routing);
+    if (($permalinkMode === 'plain' && ! str_starts_with((string) ($routing['rest_route'] ?? ''), '/wp-ai-bridge/'))
+        || ($permalinkMode === 'pretty' && ($resourceQuery !== null || ! str_contains($direct['resource_url'], '/wp-json/')))) {
+        throw new RuntimeException('Installed WordPress resource does not match the requested permalink mode.');
+    }
     if ($mode === 'relay-complete' && ($wp->target_id !== $state['wp_target']
         || $wp->transportKind() !== 'relay' || hash_equals($state['wp_direct']['access_token'], $direct['access_token']))) {
         throw new RuntimeException('Relay callback did not produce a fresh grant on the selected Target.');

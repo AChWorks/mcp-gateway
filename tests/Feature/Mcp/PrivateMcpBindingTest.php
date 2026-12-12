@@ -454,7 +454,7 @@ final class PrivateMcpBindingTest extends TestCase
     public static function invalidEndpoints(): array
     {
         return [['http://10.0.0.1:1234/mcp'], ['http://example.test/mcp'], ['file:///etc/passwd'],
-            ['http://localhost/mcp?x=1'], ['http://user:pass@127.0.0.1/mcp'], ['http://localhost/a/../mcp']];
+            ['http://localhost/mcp?x=%broken%'], ['http://localhost/mcp?x=1#fragment'], ['http://user:pass@127.0.0.1/mcp'], ['http://localhost/a/../mcp']];
     }
 
     public function test_private_service_preserves_literal_argv_and_registered_http_authority(): void
@@ -462,7 +462,10 @@ final class PrivateMcpBindingTest extends TestCase
         $service = PrivateMcpService::stdio('/usr/bin/fixture', ['a b', "a'b", '$HOME', '', '  '], '/tmp/fixture cwd');
         self::assertSame($service->toArray(), PrivateMcpService::fromArray($service->toArray())->toArray());
         self::assertSame("CDPATH= cd '/tmp/fixture cwd' && exec '/usr/bin/fixture' 'a b' 'a'\"'\"'b' '\$HOME' '' '  '", $service->launcher());
-        self::assertSame('127.0.0.1:8123', PrivateMcpService::http('http://localhost:8123/mcp', null)->forwardingDestination());
+        $http = PrivateMcpService::http('http://localhost:8123/mcp?tenant=a%2fb&version=1', null);
+        self::assertSame('127.0.0.1:8123', $http->forwardingDestination());
+        self::assertSame('http://localhost:8123/mcp?tenant=a%2fb&version=1', $http->endpoint);
+        self::assertSame($http->toArray(), PrivateMcpService::fromArray($http->toArray())->toArray());
         self::assertSame('[::1]:443', PrivateMcpService::http('https://[::1]/mcp', null)->forwardingDestination());
         self::assertSame('/run/fixture.sock', PrivateMcpService::http('http://fixture.test/mcp', '/run/fixture.sock')->forwardingDestination());
     }

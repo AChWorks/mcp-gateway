@@ -129,6 +129,24 @@ final readonly class RestApiOperations
      */
     public function execute(User $user, string $targetId, string $method, string $path, array $arguments = []): array
     {
+        return $this->executeRequest($user, $targetId, $method, $path, $arguments);
+    }
+
+    /** Verify only the currently saved GET probe using the actor's own OAuth account.
+     * @param  Closure():bool  $accountGuard
+     * @return array<string,mixed>
+     */
+    public function verifyPersonalProbe(User $user, string $targetId, Closure $accountGuard): array
+    {
+        return $this->executeRequest($user, $targetId, 'GET', '', [], true, $accountGuard);
+    }
+
+    /** @param array<string,mixed> $arguments
+     * @param  (Closure():bool)|null  $accountGuard
+     * @return array<string,mixed>
+     */
+    private function executeRequest(User $user, string $targetId, string $method, string $path, array $arguments, bool $registeredProbe = false, ?Closure $accountGuard = null): array
+    {
         $operation = 'rest-api-request';
         $method = strtoupper(trim($method));
         $permission = match ($method) {
@@ -141,7 +159,7 @@ final readonly class RestApiOperations
         if ($target === null) {
             return $this->failed($operation, null, 'target_not_found');
         }
-        $authorize = $this->admission->targetGuard($user, $target, [$permission]);
+        $authorize = $this->combinedGuard($this->admission->targetGuard($user, $target, [$permission]), $accountGuard);
         if (! $authorize()) {
             return $this->failed($operation, $target, 'forbidden');
         }
@@ -153,6 +171,16 @@ final readonly class RestApiOperations
         $identity = ['method' => $method, 'path_sha256' => hash('sha256', $path)];
         try {
             $config = $this->authority->configuration($target);
+            if ($registeredProbe) {
+                if ($config->auth_mode !== 'user_oauth') {
+                    throw new OutboundRequestException('target_changed', 'The registered personal OAuth mode changed.', [], true);
+                }
+                if ($config->probe_path === null) {
+                    throw new OutboundRequestException('probe_unconfigured', 'Configure an optional known read-only GET path.', [], true);
+                }
+                $path = $config->probe_path;
+                ApiHttpTransport::assertRegisteredProbeUri($path);
+            }
             $credential = GenericRestTargetConfig::credential($target);
             $route = $this->authority->route($target);
 
@@ -184,7 +212,7 @@ final readonly class RestApiOperations
             $secrets = [...$auth->secrets(), ...($oauth->additionalSecrets ?? [])];
             $identity = ['method' => $method, 'path_sha256' => hash('sha256', $path)];
             $pathProjection = ApiCredentialEcho::project($path, $secrets);
-            if ($pathProjection['complete']) {
+            if ($pathProjection['complete'] && (! $registeredProbe || ! str_contains($path, '?'))) {
                 $identity['relative_path'] = $path;
             }
             $forms = (array) ($arguments['form_fields'] ?? []);
@@ -201,18 +229,22 @@ final readonly class RestApiOperations
                 $forms = [];
             }
             $guard = $this->authority->guard($target, $config, $route, $authorize, $credential,
-                checkCredential: true, checkCatalog: $specAssisted);
-            $response = $this->transport->request(
-                $config->base_url, $method, $path, $wire['query'], $arguments['body_json'] ?? null, $wire['headers'],
-                $arguments['body_text'] ?? null, $arguments['content_type'] ?? null, $forms, $files,
-                relay: $route, beforeDispatch: function () use ($guard, $oauth, &$dispatched): void {
-                    $guard();
-                    if ($oauth !== null) {
-                        ($oauth->guard)();
-                    }
-                    $dispatched = true;
-                }, bodyBase64: $arguments['body_base64'] ?? null, serializedForm: $serializedForm,
-            );
+                checkCredential: true, checkCatalog: $specAssisted, checkProbe: $registeredProbe);
+            $dispatch = function () use ($guard, $oauth, &$dispatched): void {
+                $guard();
+                if ($oauth !== null) {
+                    ($oauth->guard)();
+                }
+                $dispatched = true;
+            };
+            $response = $registeredProbe
+                ? $this->transport->probe($config->base_url, $path, $wire['query'],
+                    trustedHeaders: $wire['headers'], relay: $route, beforeDispatch: $dispatch)
+                : $this->transport->request(
+                    $config->base_url, $method, $path, $wire['query'], $arguments['body_json'] ?? null, $wire['headers'],
+                    $arguments['body_text'] ?? null, $arguments['content_type'] ?? null, $forms, $files,
+                    relay: $route, beforeDispatch: $dispatch, bodyBase64: $arguments['body_base64'] ?? null, serializedForm: $serializedForm,
+                );
             // The API outcome is already known. An auth challenge or result
             // projection failure must never make a successful write look unsent.
             $observationFailed = false;

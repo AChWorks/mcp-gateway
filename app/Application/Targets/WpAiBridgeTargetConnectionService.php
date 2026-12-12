@@ -12,8 +12,10 @@ use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Connectors\WpAiBridge\BridgeDiscoveryException;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeDiscovery;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
+use App\Infrastructure\Http\OAuthEndpoint;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpResponse;
+use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Infrastructure\OAuth\DownstreamOAuthExchange;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
 use App\Infrastructure\OAuth\DownstreamOAuthPkce;
@@ -1847,10 +1849,16 @@ final readonly class WpAiBridgeTargetConnectionService
      */
     private function postOAuthForm(string $url, array $form, ?LocalSocks5Route $relay, Closure $beforeDispatch): SafeHttpResponse
     {
-        return $this->oauthExchange->postForm($url, $form, fn (): array => [
+        try {
+            $endpoint = OAuthEndpoint::fromUrl($url);
+        } catch (UnsafeOutboundTarget $exception) {
+            throw new OutboundRequestException('unsafe_target', 'WordPress OAuth endpoint failed outbound security policy.', $exception->diagnostics(), true);
+        }
+
+        return $this->oauthExchange->postForm($endpoint, $form, fn (): array => [
             'form' => [
                 'client_assertion_type' => GatewayBridgeClientIdentity::ASSERTION_TYPE,
-                'client_assertion' => $this->identity->assertion($url),
+                'client_assertion' => $this->identity->downstreamAssertion($this->identity->clientId(), $endpoint),
             ],
             'headers' => [],
         ], $relay, $beforeDispatch,
@@ -1925,7 +1933,7 @@ final readonly class WpAiBridgeTargetConnectionService
             || ! hash_equals(strtolower((string) $base['host']), strtolower((string) $url['host']))
             || (int) ($base['port'] ?? 443) !== (int) ($url['port'] ?? 443)
             || isset($url['user']) || isset($url['pass'])
-            || isset($url['query']) || isset($url['fragment'])) {
+            || isset($url['fragment'])) {
             throw new WpAiBridgeTargetConnectionException('target_changed', 'WordPress remote credential endpoint no longer matches its approved origin.');
         }
     }

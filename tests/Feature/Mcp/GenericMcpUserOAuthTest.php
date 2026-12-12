@@ -25,6 +25,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 final class GenericMcpUserOAuthTest extends TestCase
@@ -32,6 +33,8 @@ final class GenericMcpUserOAuthTest extends TestCase
     use RefreshDatabase;
 
     private const ENDPOINT = 'https://peer.example.test/mcp';
+
+    private string $endpoint = self::ENDPOINT;
 
     private const ISSUER = 'https://auth.example.test/tenant';
 
@@ -61,7 +64,7 @@ final class GenericMcpUserOAuthTest extends TestCase
     {
         return app(GenericMcpTargetAdapter::class)->register([
             'target_id' => 'personal-peer', 'display_name' => 'Personal MCP',
-            'mcp_endpoint_url' => self::ENDPOINT, 'mcp_auth_mode' => 'user_oauth',
+            'mcp_endpoint_url' => $this->endpoint, 'mcp_auth_mode' => 'user_oauth',
         ]);
     }
 
@@ -87,15 +90,18 @@ final class GenericMcpUserOAuthTest extends TestCase
     {
         return match ($request->url()) {
             'https://peer.example.test/.well-known/oauth-protected-resource/mcp' => Http::response([
-                'resource' => self::ENDPOINT, 'authorization_servers' => [self::ISSUER], 'scopes_supported' => ['read'],
+                'resource' => $this->endpoint, 'authorization_servers' => [self::ISSUER], 'scopes_supported' => ['read'],
             ]),
             'https://auth.example.test/.well-known/oauth-authorization-server/tenant' => Http::response($this->metadata()),
             default => null,
         };
     }
 
-    public function test_native_admin_review_callback_and_personal_dispatch_for_two_users(): void
+    #[TestWith(['https://peer.example.test/mcp'])]
+    #[TestWith(['https://peer.example.test/mcp?tenant=a%2fb&tag=one&tag=two'])]
+    public function test_native_admin_review_callback_and_personal_dispatch_for_two_users(string $endpoint): void
     {
+        $this->endpoint = $endpoint;
         $owner = $this->user('owner');
         $other = $this->user('other', 'operator');
         $target = $this->target();
@@ -112,7 +118,7 @@ final class GenericMcpUserOAuthTest extends TestCase
             }
             if ($request->url() === 'https://token.example.test/token?tenant=test') {
                 self::assertSame(DownstreamOAuthClientDocument::clientId($key), $request['client_id']);
-                self::assertSame(self::ENDPOINT, $request['resource']);
+                self::assertSame($this->endpoint, $request['resource']);
                 self::assertSame(DownstreamOAuthClientDocument::redirectUri($key), $request['redirect_uri']);
                 $code = $request['code'];
                 self::assertSame($auth[$code]['code_challenge'], rtrim(strtr(base64_encode(hash('sha256', $request['code_verifier'], true)), '+/', '-_'), '='));
@@ -124,7 +130,7 @@ final class GenericMcpUserOAuthTest extends TestCase
 
                 return Http::response('', 200);
             }
-            self::assertSame(self::ENDPOINT, $request->url());
+            self::assertSame($this->endpoint, $request->url());
             $wire = json_decode($request->body());
             if (! $request->hasHeader('Authorization')) {
                 self::assertSame('server/discover', $wire->method);
@@ -173,7 +179,7 @@ final class GenericMcpUserOAuthTest extends TestCase
             $dom->loadHTML($handoffPage, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
             $href = (new \DOMXPath($dom))->evaluate('string(//a[contains(@href,"consent.example.test/authorize")]/@href)');
             parse_str((string) parse_url($href, PHP_URL_QUERY), $auth[$code]);
-            self::assertSame(self::ENDPOINT, $auth[$code]['resource']);
+            self::assertSame($this->endpoint, $auth[$code]['resource']);
             $callback = '/oauth/targets/callback/'.$key.'?'.http_build_query(['state' => $auth[$code]['state'], 'code' => $code]);
             // Wrong callback route cannot exchange a valid state.
             $wrongKey = str_repeat('0', 64);

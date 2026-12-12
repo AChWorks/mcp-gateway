@@ -604,6 +604,7 @@ def required_job_steps(output: dict) -> dict[str, set[str]]:
     if output["installed"]:
         for adapter in ("0.6.1", "0.7.2"):
             required[f"installed-mixed / installed-mixed ({adapter}, 0)"] = {"Prove installed HTTPS OAuth, MCP and native SSH"}
+        required["installed-mixed / installed-mixed (0.7.2, 0)"].add("Prove installed WordPress Plain Permalinks lifecycle")
     return required
 
 

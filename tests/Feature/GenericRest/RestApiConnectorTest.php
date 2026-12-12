@@ -28,6 +28,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
@@ -500,13 +501,19 @@ final class RestApiConnectorTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_admin_native_enrollment_settings_and_separate_checks(): void
+    public static function verificationUris(): array
+    {
+        return ['path' => ['/health'], 'fixed query' => ['/health?tenant=a%2fb&tag=one&tag=two']];
+    }
+
+    #[DataProvider('verificationUris')]
+    public function test_admin_native_enrollment_settings_and_separate_checks(string $probe): void
     {
         $owner = $this->owner();
         $this->actingAs($owner);
         $input = $this->input(['connector_type' => 'generic_rest', 'rest_auth_mode' => 'api_key',
             'rest_key_location' => 'header', 'rest_key_name' => 'X-API-Key',
-            'rest_auth_secret' => 'never-reflect-this-primary', 'rest_probe_path' => '/health',
+            'rest_auth_secret' => 'never-reflect-this-primary', 'rest_probe_path' => $probe,
             'rest_extra_auth' => [['mode' => 'api_key', 'location' => 'query', 'name' => 'account', 'secret' => 'never-reflect-this-extra']],
             'current_password' => 'CorrectHorse!234']);
         $this->get('/admin/targets/create?connector_type=generic_rest')->assertOk()->assertSee('Generic REST API');
@@ -519,14 +526,14 @@ final class RestApiConnectorTest extends TestCase
             ->assertSee('Verify configured GET request')->assertDontSee('never-reflect-this');
         $this->get('/admin/targets/rest-fixture/edit?section=api-connection')->assertOk()
             ->assertSee('Additional authentication bindings')->assertDontSee('never-reflect-this');
-        Http::fake(function (Request $request) {
+        Http::fake(function (Request $request) use ($probe) {
             if ($request->method() === 'HEAD') {
                 self::assertFalse($request->hasHeader('X-API-Key'));
                 self::assertSame('https://api.example.test/v1', $request->url());
 
                 return Http::response('', 401);
             }
-            self::assertSame('https://api.example.test/v1/health?account=never-reflect-this-extra', $request->url());
+            self::assertSame('https://api.example.test/v1'.$probe.(str_contains($probe, '?') ? '&' : '?').'account=never-reflect-this-extra', $request->url());
             self::assertTrue($request->hasHeader('X-API-Key', 'never-reflect-this-primary'));
 
             return Http::response(['status' => 'ok']);
@@ -557,6 +564,19 @@ final class RestApiConnectorTest extends TestCase
         self::assertSame('user_oauth', GenericRestTargetConfig::forTarget($target)->auth_mode);
         self::assertNull(GenericRestTargetConfig::credential($target));
         Http::assertSentCount(2);
+    }
+
+    public function test_registered_probe_query_auth_conflict_does_not_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'api_key', 'rest_key_location' => 'query', 'rest_key_name' => 'account',
+            'rest_auth_secret' => 'fixture-credential-value', 'rest_probe_path' => '/health?account=fixture-routing-value',
+        ]);
+        Http::fake();
+        $this->actingAs($owner)->post('/admin/targets/'.$target->target_id.'/test', ['rest_check' => 'authenticated'])
+            ->assertSessionHasErrors('target')->assertSessionHas('diagnostic_code', 'probe_auth_query_conflict');
+        self::assertNotSame('connected', $target->fresh()->getRawOriginal('connection_state'));
+        Http::assertNothingSent();
     }
 
     public function test_configuration_revision_uses_the_rendered_configuration_snapshot(): void
@@ -1526,10 +1546,11 @@ final class RestApiConnectorTest extends TestCase
         self::assertFalse($binding->scope->refreshIntents()->exists());
     }
 
-    public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(): void
+    #[DataProvider('verificationUris')]
+    public function test_personal_oauth_native_admin_review_handoff_and_account_isolation(string $probe): void
     {
         config()->set('bridge.client.redirect_uri', 'https://gateway.example.test/oauth/targets/callback');
-        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'user_oauth', 'rest_probe_path' => '/health']);
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'user_oauth', 'rest_probe_path' => $probe]);
         $other = $this->owner();
         $oauth = app(GenericRestOAuth::class);
         $issuer = 'https://auth.example.test/issuer';
@@ -1539,7 +1560,7 @@ final class RestApiConnectorTest extends TestCase
         $key = DownstreamOAuthClientDocument::callbackKey((string) $target->getKey(), $issuer);
         $params = [];
         $calls = [];
-        Http::fake(function (Request $request) use ($metadata, &$params, &$calls) {
+        Http::fake(function (Request $request) use ($metadata, &$params, &$calls, $probe) {
             if ($request->url() === 'https://auth.example.test/.well-known/oauth-authorization-server/issuer') {
                 self::assertFalse($request->hasHeader('Authorization'));
 
@@ -1557,7 +1578,7 @@ final class RestApiConnectorTest extends TestCase
 
                 return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-'.$code, 'refresh_token' => 'refresh-'.$code, 'expires_in' => $code === 'alpha' ? 0 : 3600]);
             }
-            self::assertSame('https://api.example.test/v1/health', $request->url());
+            self::assertContains($request->url(), ['https://api.example.test/v1'.$probe, 'https://api.example.test/v1/health']);
             $calls[] = $request->header('Authorization')[0];
 
             return Http::response(['ok' => true]);
@@ -1600,7 +1621,8 @@ final class RestApiConnectorTest extends TestCase
             $callback = '/oauth/targets/callback/'.$key.'?'.http_build_query(['state' => $params[$code]['state'], 'code' => $code]);
             $this->get($callback)->assertRedirect();
             $this->get($base.'/oauth-account')->assertOk()->assertDontSee('personal-'.$code);
-            $this->post($base.'/oauth-account/test')->assertRedirect();
+            $this->post($base.'/oauth-account/test')->assertRedirect()->assertSessionHas('status');
+            Http::assertSent(fn (Request $r) => $r->url() === 'https://api.example.test/v1'.$probe);
             request()->attributes->remove(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
             $result = app(RestApiOperations::class)->execute($actor, $target->target_id, 'GET', '/health');
             self::assertTrue($result['ok'], json_encode($result));
