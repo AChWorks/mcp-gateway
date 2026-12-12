@@ -59,13 +59,18 @@ final readonly class OpenApiDocumentRepresentation
             try {
                 $typed = Yaml::parse($source, Yaml::PARSE_OBJECT_FOR_MAP);
             } catch (ParseException) {
-                return new self($native, ['inspection_incomplete' => true, 'native_projection_only' => true]);
+                return new self($native, ['yaml_scalar_fidelity_unverified' => true,
+                    'inspection_incomplete' => true, 'native_projection_only' => true]);
             }
         }
         $changed = false;
         $aligned = true;
         $value = self::combine($native, $typed, $json, $changed, $aligned, $separateComparison ? $comparison : null);
         $evidence = [
+            // The supported YAML parser restores map shape but does not
+            // supply original scalar tokens. This is a document-level
+            // qualification limit, not detected loss in every definition.
+            ...(! $json ? ['yaml_scalar_fidelity_unverified' => true] : []),
             ...($formatInspectionIncomplete ? ['inspection_incomplete' => true] : []),
             ...(($fidelity['numeric_values_as_strings'] ?? false) ? ['numeric_precision_loss_detected' => true] : []),
             ...(($fidelity['duplicate_members_omitted'] ?? false) ? ['duplicate_members_omitted' => true] : []),

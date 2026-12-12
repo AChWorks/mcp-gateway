@@ -1031,6 +1031,47 @@ JSON;
         self::assertArrayHasKey('invocation', $detail);
     }
 
+    public function test_yaml_catalog_discloses_native_scalar_fidelity_scope_through_discovery(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $spec = <<<'YAML'
+openapi: 3.1.0
+paths:
+  /domains:
+    get:
+      operationId: domains
+      parameters:
+        - name: ratio
+          in: query
+          schema: {type: number, default: 0.123456789012345678901, examples: [{}, []]}
+YAML;
+        Http::fake(function (Request $request) use ($spec) {
+            self::assertStringContainsString('spec.example.test', $request->url());
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response($spec);
+        });
+        $catalog = app(ArvanApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertTrue($catalog['ok'], json_encode($catalog));
+        self::assertTrue($catalog['definition_projections'][0]['complete']);
+        self::assertArrayNotHasKey('representation', $catalog['definition_projections'][0]);
+        $evidence = ['root' => ['yaml_scalar_fidelity_unverified' => true]];
+        self::assertSame($evidence, $catalog['document_representation'] ?? null);
+        $schema = $catalog['operations'][0]['parameters'][0]['schema'];
+        self::assertSame(0.12345678901234568, $schema['default']);
+        self::assertInstanceOf(\stdClass::class, $schema['examples'][0]);
+        self::assertSame([], $schema['examples'][1]);
+        $discovery = app(CapabilityDiscovery::class);
+        $summary = $discovery->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($summary['coverage_complete']);
+        self::assertSame($evidence, $summary['coverage'][0]['evidence']['document_representation']);
+        $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'GET', 'path' => '/domains']);
+        self::assertSame($evidence, $detail['document_representation']);
+        self::assertSame(json_encode($catalog['operations'][0]), json_encode($detail['operation']));
+        self::assertTrue($detail['definition_projection']['complete']);
+        self::assertArrayHasKey('invocation', $detail);
+    }
+
     public function test_shared_api_query_budget_accepts_large_requests_and_preserves_explicit_rejection_evidence(): void
     {
         [$target, $owner] = $this->fixture();
