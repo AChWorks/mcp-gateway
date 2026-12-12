@@ -24,6 +24,7 @@ use App\Infrastructure\OAuth\OAuthBearerChallenge;
 use App\Models\User;
 use App\Support\CorrelationId;
 use Closure;
+use JsonException;
 use Mcp\Schema\Wire\McpHeader;
 use RuntimeException;
 use stdClass;
@@ -265,11 +266,12 @@ final readonly class GenericMcpClient
     }
 
     /** @param Closure():void $guard
+     * @param  (Closure(string,stdClass):void)|null  $observeMessage
      * @return array{tools:list<mixed>,next_cursor:?string}
      */
-    public function page(OutboundMcpConnection $connection, Closure $guard, ?string $cursor = null): array
+    public function page(OutboundMcpConnection $connection, Closure $guard, ?string $cursor = null, ?Closure $observeMessage = null): array
     {
-        $result = $this->request($connection, $guard, 'tools/list', $cursor === null ? [] : ['cursor' => $cursor]);
+        $result = $this->request($connection, $guard, 'tools/list', $cursor === null ? [] : ['cursor' => $cursor], observeMessage: $observeMessage);
         $tools = $result['tools'] ?? null;
         $next = $result['nextCursor'] ?? null;
         if (($connection->protocol->isModern() && ! OutboundMcpTransport::validCacheableResult($result))
@@ -294,8 +296,16 @@ final readonly class GenericMcpClient
             || ($tool->inputSchema->type ?? null) !== 'object') {
             return 'invalid_tool_schema';
         }
-        if ($modern && McpHeader::checkAnnotations($this->schema($tool)) !== null) {
-            return 'invalid_header_annotation';
+        if ($modern) {
+            try {
+                if (McpHeader::checkAnnotations($this->schema($tool)) !== null) {
+                    return 'invalid_header_annotation';
+                }
+            } catch (JsonException) {
+                // A native representation error in one schema is not a
+                // reason to discard the other catalog entries.
+                return 'schema_representation_unavailable';
+            }
         }
 
         return null;
@@ -307,20 +317,31 @@ final readonly class GenericMcpClient
         return json_decode(json_encode($tool->inputSchema, JSON_THROW_ON_ERROR), true, 64, JSON_THROW_ON_ERROR);
     }
 
-    /** @param Closure():void $guard */
-    public function find(OutboundMcpConnection $connection, Closure $guard, string $name): stdClass
+    /** @param Closure():void $guard
+     * @param  (Closure(?string,?stdClass,int,int):void)|null  $observeMatch
+     */
+    public function find(OutboundMcpConnection $connection, Closure $guard, string $name, ?Closure $observeMatch = null): stdClass
     {
         $cursor = null;
         $seen = [];
         do {
-            $page = $this->page($connection, $guard, $cursor);
-            $matches = array_values(array_filter($page['tools'],
-                static fn (mixed $tool): bool => $tool instanceof stdClass && ($tool->name ?? null) === $name));
+            $messageJson = null;
+            $message = null;
+            $observeMessage = $observeMatch === null ? null : static function (string $json, stdClass $wire) use (&$messageJson, &$message): void {
+                $messageJson = $json;
+                $message = $wire;
+            };
+            $page = $this->page($connection, $guard, $cursor, $observeMessage);
+            $matches = array_filter($page['tools'],
+                static fn (mixed $tool): bool => $tool instanceof stdClass && ($tool->name ?? null) === $name);
             if (count($matches) > 1) {
                 throw new OutboundMcpFailure('ambiguous_tool_name', 'not_executed', 'catalog', 'The current catalog repeats the selected tool name.');
             }
             if ($matches !== []) {
-                return $matches[0];
+                $index = array_key_first($matches);
+                $observeMatch?->__invoke($messageJson, $message, $index, count($page['tools']));
+
+                return $matches[$index];
             }
             $cursor = $page['next_cursor'];
             if ($cursor !== null) {
@@ -341,9 +362,16 @@ final readonly class GenericMcpClient
      */
     public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments, ?Closure $observeMessage = null, ?ExactMcpArguments $exactArguments = null): array
     {
-        if ($this->schemaProblem($tool, $connection->protocol->isModern()) !== null) {
+        $problem = $this->schemaProblem($tool, $connection->protocol->isModern());
+        if ($problem !== null) {
             throw new OutboundMcpFailure('unsupported_tool_schema', 'not_executed', 'input',
-                'The selected downstream tool has an invalid schema or header annotation.');
+                $problem === 'schema_representation_unavailable'
+                    ? 'The current SDK cannot represent the selected tool schema.'
+                    : 'The selected downstream tool has an invalid schema or header annotation.',
+                $problem === 'schema_representation_unavailable' ? [
+                    'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission', 'request_not_sent' => true,
+                    'source_error_message' => 'Native schema representation unavailable.',
+                ] : []);
         }
         $result = $this->request($connection, $guard, 'tools/call', [
             'name' => $tool->name, 'arguments' => $arguments,

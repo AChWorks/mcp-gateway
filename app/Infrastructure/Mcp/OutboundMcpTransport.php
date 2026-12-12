@@ -84,22 +84,23 @@ final readonly class OutboundMcpTransport
             $factory = new HeaderFactory($catalog);
             $mirrored = $factory->forMessage($headerPayload, $connection->protocol);
             if ($exactArguments !== null && $hasMirroredArguments) {
-                // Do not select the exact numeric profile when it would
-                // produce different mirrored headers under the current SDK.
-                // Unrepresentable mirrored values require a separate contract.
+                // Required routing metadata must remain consistent with
+                // the original application values. Compare using the same
+                // SDK factory; never dispatch the alternate projection.
                 $exactHeaderPayload = $headerPayload;
                 $exactHeaderPayload['params']['arguments'] = json_decode(
                     json_encode($exactArguments->numericProjection, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR,
                 );
                 if ($factory->forMessage($exactHeaderPayload, $connection->protocol) !== $mirrored) {
-                    $exactArguments = null;
-                    // The native profile retains its established encoder
-                    // validation when exact mirroring is unavailable.
-                    try {
-                        json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR);
-                    } catch (JsonException $exception) {
-                        throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', ['request_not_sent' => true], previous: $exception);
-                    }
+                    // The pinned SDK cannot form the required header for
+                    // this exact value. Do not silently fall back to a
+                    // rounded request, or fabricate routing metadata.
+                    throw new OutboundMcpFailure('unsupported_argument_representation', 'not_executed', 'input',
+                        'The current SDK cannot represent a required MCP parameter header faithfully.', [
+                            'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                            'request_not_sent' => true,
+                            'source_error_message' => 'Required MCP parameter header cannot represent the supplied numeric value with the current SDK.',
+                        ]);
                 }
             }
             $headers = [...$headers, ...$mirrored];

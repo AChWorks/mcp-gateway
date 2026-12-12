@@ -378,6 +378,19 @@ final class SshPrivateMcpFixtureTest extends TestCase
             json_encode($result['result']->structuredContent, JSON_THROW_ON_ERROR));
         self::assertStringContainsString('"quantity": 9223372036854775809', $result['result_json']);
         self::assertSame($effects + 1, $this->eventCount('effect'));
+
+        // The peer's native Python integer is exact. Verify the original
+        // input number survived the actual registered transport and the
+        // return projection; a rounded JSON float cannot pass this echo.
+        $echo = $this->executeObserved($this->owner, $target, 'fixture.echo',
+            '{"quantity":9223372036854775809,"emptyObject":{},"emptyList":[]}', expectForward: $transport === 'http');
+        self::assertTrue($echo['ok'], json_encode($echo, JSON_THROW_ON_ERROR));
+        self::assertSame('9223372036854775809', $echo['result']->structuredContent->arguments->quantity);
+        self::assertSame('{"quantity":"9223372036854775809","emptyObject":{},"emptyList":[]}',
+            json_encode($echo['result']->structuredContent->arguments, JSON_THROW_ON_ERROR));
+        self::assertTrue($echo['projection']['exact_json_available']);
+        self::assertStringContainsString('"quantity": 9223372036854775809', $echo['result_json']);
+        self::assertSame($effects + 2, $this->eventCount('effect'));
     }
 
     #[DataProvider('errorTransports')]

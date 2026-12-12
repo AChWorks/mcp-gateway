@@ -53,16 +53,28 @@ final class JsonFidelity
      */
     public static function objectMemberJson(string $json, string $name): ?string
     {
-        $pattern = <<<'REGEX'
+        return self::containerMemberJson($json, $name, '{');
+    }
+
+    /** Recover a unique array-valued member of the validated root object. */
+    public static function arrayMemberJson(string $json, string $name): ?string
+    {
+        return self::containerMemberJson($json, $name, '[');
+    }
+
+    private const CONTAINER_TOKENS = <<<'REGEX'
 ~"(?:[^"\\]++|\\.)*+"|[{}\[\]:,]~s
 REGEX;
+
+    private static function containerMemberJson(string $json, string $name, string $opening): ?string
+    {
         $offset = 0;
         $depth = 0;
         $matches = 0;
         $pending = false;
         $start = null;
         $end = null;
-        while (($status = preg_match($pattern, $json, $token, PREG_OFFSET_CAPTURE, $offset)) === 1) {
+        while (($status = preg_match(self::CONTAINER_TOKENS, $json, $token, PREG_OFFSET_CAPTURE, $offset)) === 1) {
             [$text, $position] = $token[0];
             $offset = $position + strlen($text);
             if ($text[0] === '"') {
@@ -73,7 +85,7 @@ REGEX;
                     }
                 }
             } elseif ($text === '{' || $text === '[') {
-                if ($depth === 1 && $pending && $text === '{') {
+                if ($depth === 1 && $pending && $text === $opening) {
                     $start = $position;
                 }
                 $depth++;
@@ -89,6 +101,76 @@ REGEX;
 
         return $status === 0 && $matches === 1 && $start !== null && $end !== null
             ? substr($json, $start, $end - $start) : null;
+    }
+
+    /**
+     * Original slices of a validated root list, aligned with native indices.
+     * Only needed for display evidence on a lossy catalog page. A single
+     * scan preserves nested objects, primitive entries and quoted delimiters.
+     *
+     * @return list<string>|null
+     */
+    public static function arrayElementsJson(string $json): ?array
+    {
+        $offset = 0;
+        $depth = 0;
+        $start = null;
+        $elements = [];
+        while (($status = preg_match(self::CONTAINER_TOKENS, $json, $token, PREG_OFFSET_CAPTURE, $offset)) === 1) {
+            [$text, $position] = $token[0];
+            $offset = $position + strlen($text);
+            if ($text === '[' || $text === '{') {
+                if ($depth === 0) {
+                    if ($text !== '[') {
+                        return null;
+                    }
+                    $start = $offset;
+                }
+                $depth++;
+            } elseif ($text === ']' || $text === '}') {
+                if ($depth === 1 && $text === ']' && $start !== null) {
+                    $last = trim(substr($json, $start, $position - $start));
+                    if ($last !== '') {
+                        $elements[] = $last;
+                    }
+                }
+                $depth--;
+            } elseif ($text === ',' && $depth === 1 && $start !== null) {
+                $elements[] = trim(substr($json, $start, $position - $start));
+                $start = $offset;
+            }
+        }
+
+        return $status === 0 && $start !== null && $depth === 0 ? $elements : null;
+    }
+
+    /**
+     * Native decoding may produce a non-finite float even for valid JSON.
+     * If exact token inspection was unavailable, keep other valid data;
+     * null is an explicit unavailable-number placeholder, not an estimate.
+     */
+    public static function replaceNonFinite(mixed $value, int &$unavailable): mixed
+    {
+        if (is_float($value) && ! is_finite($value)) {
+            $unavailable++;
+
+            return null;
+        }
+        if ($value instanceof stdClass) {
+            $object = new stdClass;
+            foreach (get_object_vars($value) as $name => $child) {
+                $object->{$name} = self::replaceNonFinite($child, $unavailable);
+            }
+
+            return $object;
+        }
+        if (is_array($value)) {
+            foreach ($value as $index => $child) {
+                $value[$index] = self::replaceNonFinite($child, $unavailable);
+            }
+        }
+
+        return $value;
     }
 
     /**

@@ -116,6 +116,12 @@ final class ChatGptOAuthFlowTest extends TestCase
         Http::fake(function (Request $request) use (&$calls, &$scenario, $user, $authorizationId) {
             self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-downstream-only'));
             $json = json_decode($request->body());
+            if ($json->method === 'tools/list' && $scenario === 'lossy-catalog') {
+                $exactTool = '{"name":"new.inspect","inputSchema":{"type":"object","properties":{"amount":{"type":"integer","maximum":9223372036854775809}}},"_meta":{"threshold":0.123456789012345678901}}';
+                $body = '{"jsonrpc":"2.0","id":'.json_encode($json->id).',"result":{"resultType":"complete","cacheScope":"private","ttlMs":0,"tools":['.$exactTool.',{"name":"other","description":"separate sibling","inputSchema":{"type":"object"}}]}}';
+
+                return Http::response($body, 200, ['Content-Type' => 'application/json']);
+            }
             if ($json->method === 'tools/list') {
                 // Simulate a committed Owner decision while the live
                 // catalog request is returning, before the effect dispatch.
@@ -177,6 +183,22 @@ final class ChatGptOAuthFlowTest extends TestCase
         foreach (['mcp-tools-list', 'mcp-tool-detail', 'mcp-tool-call'] as $name) {
             self::assertContains($name, array_column($tools, 'name'));
         }
+        $scenario = 'lossy-catalog';
+        $catalog = $request('tools/call', ['name' => 'mcp-tools-list', 'arguments' => ['target_id' => 'generic-oauth-test']])->assertOk()
+            ->assertJsonPath('result.structuredContent.ok', true)
+            ->assertJsonPath('result.structuredContent.projection.complete', false)
+            ->assertJsonPath('result.structuredContent.tools.0.inputSchema.properties.amount.maximum', '9223372036854775809')
+            ->assertJsonPath('result.structuredContent.tools.1.name', 'other')
+            ->assertJsonPath('result.structuredContent.catalog_issues.0.projection.exact_json_available', true);
+        $this->assertCompactResultMirror($catalog);
+        $detail = $request('tools/call', ['name' => 'mcp-tool-detail', 'arguments' => ['target_id' => 'generic-oauth-test', 'name' => 'new.inspect']])->assertOk()
+            ->assertJsonPath('result.structuredContent.projection.complete', false)
+            ->assertJsonPath('result.structuredContent.tool._meta.threshold', '0.123456789012345678901');
+        self::assertSame($catalog->json('result.structuredContent.catalog_issues.0.tool_json'), $detail->json('result.structuredContent.tool_json'));
+        self::assertStringNotContainsString('separate sibling', $detail->streamedContent());
+        $this->assertCompactResultMirror($detail);
+        self::assertSame(0, $calls);
+        $scenario = 'success';
         $arguments = ['target_id' => 'generic-oauth-test', 'name' => 'new.inspect', 'arguments_json' => '{"a":{},"b":[]}'];
         $response = $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertOk();
         $response->assertJsonPath('result.structuredContent.ok', true);

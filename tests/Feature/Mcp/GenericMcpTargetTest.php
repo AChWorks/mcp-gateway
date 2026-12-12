@@ -543,6 +543,140 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame(1, $calls);
     }
 
+    public function test_unrepresentable_required_mirror_is_reported_without_sending_altered_application_data(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $schema = ['type' => 'object', 'properties' => ['quantity' => ['type' => 'integer', 'x-mcp-header' => 'Quantity']]];
+        $calls = 0;
+        Http::fake(function (Request $request) use ($schema, &$calls) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            if ($wire->method === 'tools/call') {
+                $calls++;
+                self::assertSame(42, $wire->params->arguments->quantity);
+                self::assertTrue($request->hasHeader('Mcp-Param-Quantity', '42'));
+            }
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => $schema]]],
+                'tools/call' => ['content' => []],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result]],
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $operations = app(GenericMcpOperations::class);
+        self::assertTrue($operations->execute($owner, 'mcp-demo', 'fixture.read', '{"quantity":42}')['ok']);
+        self::assertSame(1, $calls);
+        $failure = $operations->execute($owner, 'mcp-demo', 'fixture.read', '{"quantity":9223372036854775809}');
+        self::assertFalse($failure['ok']);
+        self::assertSame('unsupported_argument_representation', $failure['error']);
+        self::assertSame('not_executed', $failure['outcome']);
+        self::assertTrue($failure['diagnostics']['request_not_sent']);
+        self::assertSame('gateway_admission', $failure['diagnostics']['failure_origin']);
+        self::assertStringContainsString('current SDK', $failure['diagnostics']['source_error_message']);
+        self::assertStringNotContainsString('9223372036854775809', json_encode($failure, JSON_THROW_ON_ERROR));
+        self::assertSame(1, $calls);
+    }
+
+    public static function catalogFidelityProfiles(): array
+    {
+        return [[false], [true]];
+    }
+
+    #[DataProvider('catalogFidelityProfiles')]
+    public function test_catalog_and_detail_preserve_usable_metadata_and_safe_exact_selected_evidence(bool $secretEcho): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $precise = '{"name":"precise","title":"Precise amounts","description":'
+            .($secretEcho ? '"fixture-\\u0073ecret-one"' : '"first description"')
+            .',"description":"safe description","inputSchema":{"type":"object","properties":'
+            .'{"quantity":{"type":"integer","maximum":9223372036854775809},"decimal":{"type":"number","default":0.123456789012345678901}}},'
+            .'"_meta":{"overflow":1e400,"empty":{},"list":[]}}';
+        $overflow = '{"name":"overflow-schema","inputSchema":{"type":"object","properties":{"amount":{"type":"number","maximum":1e400}}}}';
+        $normal = '{"name":"normal","description":"distinct sibling marker","inputSchema":{"type":"object"}}';
+        $calls = 0;
+        Http::fake(function (Request $request) use ($precise, $overflow, $normal, &$calls) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            if ($wire->method === 'tools/call') {
+                $calls++;
+                $result = '{"content":[],"structuredContent":{"received":true}}';
+            } elseif ($wire->method === 'server/discover') {
+                $result = '{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}';
+            } else {
+                self::assertSame('tools/list', $wire->method);
+                $result = '{"tools":['.$normal.',42,'.$precise.','.$overflow.']}';
+            }
+
+            return Http::response('{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"result":'
+                .'{"resultType":"complete","cacheScope":"private","ttlMs":0,'.substr($result, 1).'}',
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $operations = app(GenericMcpOperations::class);
+        $list = $operations->catalog($owner, 'mcp-demo');
+        self::assertTrue($list['ok'], json_encode($list, JSON_THROW_ON_ERROR));
+        self::assertCount(4, $list['tools']);
+        self::assertSame('normal', $list['tools'][0]->name);
+        self::assertSame(42, $list['tools'][1]);
+        self::assertSame('9223372036854775809', $list['tools'][2]->inputSchema->properties->quantity->maximum);
+        self::assertSame('0.123456789012345678901', $list['tools'][2]->inputSchema->properties->decimal->default);
+        self::assertSame('1e400', $list['tools'][2]->_meta->overflow);
+        self::assertSame('safe description', $list['tools'][2]->description);
+        self::assertSame('1e400', $list['tools'][3]->inputSchema->properties->amount->maximum);
+        self::assertFalse($list['projection']['complete']);
+        self::assertTrue($list['projection']['numeric_values_as_strings']);
+        self::assertTrue($list['projection']['duplicate_members_omitted']);
+        $byReason = array_values(array_filter($list['catalog_issues'], static fn (array $issue): bool => ($issue['name'] ?? null) === 'precise'));
+        self::assertCount(1, $byReason);
+        self::assertSame('json_fidelity_incomplete', $byReason[0]['reason']);
+        self::assertSame(! $secretEcho, $byReason[0]['projection']['exact_json_available']);
+        if ($secretEcho) {
+            self::assertArrayNotHasKey('tool_json', $byReason[0]);
+            self::assertSame('credential_protection', $byReason[0]['projection']['exact_json_unavailable_reason']);
+        } else {
+            self::assertSame($precise, $byReason[0]['tool_json']);
+        }
+        self::assertContains('schema_representation_unavailable', array_column($list['catalog_issues'], 'reason'));
+        self::assertStringNotContainsString('fixture-secret-one', json_encode($list, JSON_THROW_ON_ERROR));
+        self::assertStringNotContainsString('fixture-\\u0073ecret-one', json_encode($list, JSON_THROW_ON_ERROR));
+
+        $detail = $operations->detail($owner, 'mcp-demo', 'precise');
+        self::assertTrue($detail['ok']);
+        self::assertTrue($detail['identity_available']);
+        self::assertFalse($detail['projection']['complete']);
+        self::assertSame(! $secretEcho, $detail['projection']['exact_json_available']);
+        self::assertEquals($list['tools'][2]->inputSchema, $detail['tool']->inputSchema);
+        if ($secretEcho) {
+            self::assertArrayNotHasKey('tool_json', $detail);
+        } else {
+            self::assertSame($precise, $detail['tool_json']);
+        }
+        self::assertStringNotContainsString('distinct sibling marker', json_encode($detail, JSON_THROW_ON_ERROR));
+        $discovery = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: 'mcp-demo');
+        self::assertFalse($discovery['coverage_complete']);
+        self::assertContains('normal', array_column($discovery['items'], 'name'));
+        $discoveryIssues = $discovery['coverage'][0]['evidence']['catalog_issues'];
+        foreach ($discoveryIssues as $issue) {
+            self::assertArrayNotHasKey('tool_json', $issue);
+            if (($issue['projection']['exact_json_available'] ?? false) === true) {
+                self::assertSame('mcp-tool-detail', $issue['exact_json_location']);
+            }
+        }
+        $filtered = $operations->catalog($owner, 'mcp-demo', search: 'normal');
+        self::assertCount(1, $filtered['tools']);
+        self::assertSame('normal', $filtered['tools'][0]->name);
+        self::assertNotContains('tool_json', array_merge(...array_map('array_keys', $filtered['catalog_issues'])));
+
+        // A representation issue in a neighbor does not prevent an
+        // existing valid operation or change its native tool identity.
+        self::assertTrue($operations->execute($owner, 'mcp-demo', 'normal')['ok']);
+        self::assertSame(1, $calls);
+    }
+
     public static function resultFidelityProfiles(): array
     {
         return [
