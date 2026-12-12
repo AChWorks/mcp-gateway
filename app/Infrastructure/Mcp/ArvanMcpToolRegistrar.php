@@ -51,7 +51,7 @@ final readonly class ArvanMcpToolRegistrar
                 'properties' => [
                     'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
                     'method' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 32],
-                    'path' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 1024],
+                    'path' => ['type' => 'string', 'minLength' => 1],
                     'query' => [
                         'anyOf' => [
                             ['type' => 'object'],

@@ -22,6 +22,33 @@ final class OutboundTargetPolicyTest extends TestCase
         self::assertSame(443, $target->port);
     }
 
+    public function test_dynamic_api_path_capacity_does_not_change_other_url_profiles_or_destination_checks(): void
+    {
+        $policy = $this->policy([
+            'api.example.test' => ['1.1.1.1'],
+            'private.example.test' => ['127.0.0.1'],
+        ]);
+        $path = '/objects/'.str_repeat('x', 3072);
+        $url = 'https://api.example.test'.$path;
+        $target = $policy->validateApiOperationUrl($url);
+        self::assertSame($url, $target->url);
+        self::assertSame(['1.1.1.1'], $target->addresses);
+        foreach ([
+            fn () => $policy->validate($url),
+            fn () => $policy->validateApiDocumentUrl($url),
+            fn () => $policy->validateRegisteredEndpointUrl($url),
+            fn () => $policy->validateApiOperationUrl('http://api.example.test'.$path),
+            fn () => $policy->validateApiOperationUrl('https://private.example.test'.$path),
+        ] as $validate) {
+            try {
+                $validate();
+                self::fail('Existing outbound target validation must remain in force.');
+            } catch (UnsafeOutboundTarget) {
+                self::assertTrue(true);
+            }
+        }
+    }
+
     public function test_private_or_mixed_dns_answers_fail_closed(): void
     {
         $policy = $this->policy([

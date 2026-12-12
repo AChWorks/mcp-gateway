@@ -31,6 +31,7 @@ final readonly class ApiHttpBudgets
 
         return [
             'scope' => 'single_ordinary_gateway_api_request',
+            'encoded_path_max_bytes' => null,
             'encoded_query_max_bytes' => $this->apiQueryMaxBytes(),
             'buffered_response_max_bytes' => min($budget->responseBytes, SafeHttpClient::bufferedResponseCeilingBytes()),
             'connect_timeout_seconds' => $budget->connectSeconds,

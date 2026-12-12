@@ -184,7 +184,7 @@ final class SafeHttpClient
         // The API connector supplies its existing response budget along
         // with its time profile. send() still enforces the shared ceiling.
         return $this->send($method, $url, $headers, $payload, $format,
-            relay: $relay, query: $query, rawContentType: $contentType, beforeDispatch: $beforeDispatch, budget: $budget);
+            relay: $relay, query: $query, rawContentType: $contentType, beforeDispatch: $beforeDispatch, budget: $budget, apiOperation: true);
     }
 
     /** @param array<string, string> $headers */
@@ -199,7 +199,7 @@ final class SafeHttpClient
      * @param  'none'|'form'|'json'|'raw_body'|'multipart'  $format
      * @param  array<string,mixed>|ApiWireParameters  $query
      */
-    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null, bool $apiDocument = false, bool $registeredEndpoint = false): SafeHttpResponse
+    private function send(string $method, string $url, array $headers, array|string $payload, string $format, ?int $responseLimitBytes = null, ?OperationTiming $timing = null, bool $chatgptFile = false, mixed $fileSink = null, ?LocalSocks5Route $relay = null, array|ApiWireParameters $query = [], ?string $rawContentType = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, ?OAuthEndpoint $oauthEndpoint = null, bool $apiDocument = false, bool $registeredEndpoint = false, bool $apiOperation = false): SafeHttpResponse
     {
         // Existing connector calls retain their operational settings exactly.
         // A new connector supplies its own budget instead of inheriting WP policy.
@@ -236,6 +236,7 @@ final class SafeHttpClient
                     $chatgptFile => $this->targets->validateChatgptFileUrl($url, $deadlineNs),
                     $apiDocument => $this->targets->validateApiDocumentUrl($url, 2048, $deadlineNs),
                     $registeredEndpoint => $this->targets->validateRegisteredEndpointUrl($url, 2048, $deadlineNs),
+                    $apiOperation => $this->targets->validateApiOperationUrl($url, $deadlineNs),
                     default => $this->targets->validate($url, 2048, $deadlineNs),
                 };
             }
