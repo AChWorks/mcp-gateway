@@ -1,3 +1,14 @@
+# MCP Gateway v3.6.1
+
+**Stable v3.6.1 — Refined Owner software updater presentation.**
+
+- **Updater:** separate version comparison, update status, and release notes into a responsive Gateway-styled panel. Show the actual operation phase, available actions, warnings, and recovery state without inventing completion percentages or changing update behavior. Temporary/manual pages and recovery views use the same self-contained presentation, including when the installed stylesheet is unavailable.
+- **Compatibility:** preserve existing Owner authentication, CSRF, official release and checksum selection, worker execution, update/recovery engine, persistent data, and Nginx route contract. No new dependencies, database migrations, configuration requirements or admission policy.
+
+### Installation and update
+
+Use the existing permanent Owner updater for a compatible official Stable once published. The rolling direct-update window is v3.5.1, v3.5.2 and v3.6.0, subject to exact release-package qualification. Publication does not install the release; actual installed online update acceptance remains tracked in [#330](https://github.com/AChWorks/mcp-gateway/issues/330).
+
 # MCP Gateway v3.6.0
 
 **Stable v3.6.0 — Preserve data fidelity, native operation evidence and connector capacity.**

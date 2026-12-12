@@ -31,7 +31,13 @@ final class AdminUiPresentationTest extends TestCase
     {
         $source = (string) file_get_contents(public_path('update.php'));
         self::assertStringContainsString('href="/css/admin.css"', $source);
-        self::assertStringContainsString('<details><summary>Release notes</summary>', $source);
+        self::assertStringContainsString('class="updater-topbar"', $source);
+        self::assertStringContainsString('class="updater-stack"', $source);
+        self::assertStringContainsString("updaterPanel('Release notes'", $source);
+        self::assertStringContainsString('data-version="installed"', $source);
+        self::assertStringContainsString('data-version="destination"', $source);
+        self::assertStringContainsString('prefers-color-scheme: dark', $source);
+        self::assertStringContainsString('prefers-reduced-motion: reduce', $source);
         self::assertStringContainsString('name="action" value="online-start"', $source);
         self::assertStringContainsString('method="post" action="/update/"', $source);
         self::assertStringContainsString('name="_token"', $source);

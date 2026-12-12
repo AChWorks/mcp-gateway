@@ -230,8 +230,22 @@ login owner
 touch "$tmp/unavailable"
 [[ "$(request -b "$tmp/owner.cookies" -o "$tmp/unavailable.html" -w '%{http_code}' "$origin/update/")" == 503 ]]
 grep -F 'Synthetic official release service unavailable.' "$tmp/unavailable.html" >/dev/null
+grep -F '<h2>Versions</h2>' "$tmp/unavailable.html" >/dev/null
+grep -F '<h2>Update status</h2>' "$tmp/unavailable.html" >/dev/null
 ! grep -F 'name="action" value="online-start"' "$tmp/unavailable.html" >/dev/null
 rm "$tmp/unavailable"
+cp "$tmp/release.json" "$tmp/next-release.json"
+python3 - "$tmp/release.json" "$from" <<'PY_RELEASE'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+r = json.loads(p.read_text())
+r["tag_name"] = "v" + sys.argv[2]
+p.write_text(json.dumps(r))
+PY_RELEASE
+[[ "$(request -b "$tmp/owner.cookies" -o "$tmp/current.html" -w '%{http_code}' "$origin/update/")" == 200 ]]
+grep -F 'No newer official Stable is available.' "$tmp/current.html" >/dev/null
+! grep -F 'name="action" value="online-start"' "$tmp/current.html" >/dev/null
+mv "$tmp/next-release.json" "$tmp/release.json"
 code="$(request -c "$tmp/owner.cookies" -b "$tmp/owner.cookies" -o "$tmp/owner.html" -w '%{http_code}' "$origin/update/")"
 [[ "$code" == 200 ]] || { echo "Owner online preflight HTTP $code"; python3 -c 'import re,sys; print(re.findall("role="+chr(34)+"alert"+chr(34)+">(.*?)</div>",open(sys.argv[1]).read()))' "$tmp/owner.html"; tail -15 "$tmp/php.log"; exit 1; }
 grep -F "Available compatible update" "$tmp/owner.html" >/dev/null
