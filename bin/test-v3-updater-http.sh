@@ -107,17 +107,34 @@ case "${UPDATE_TEST_HTTP_OPCACHE_PROFILE:-native}" in
   sticky) grep -F '"cache_enabled":true' <<< "$profile" >/dev/null ;;
   disabled) grep -F '"cache_enabled":false' <<< "$profile" >/dev/null ;;
 esac
-grep -F "Synthetic loaded runtime health $baseline_identity" "$tmp/http.log" >/dev/null
+# PHP-FPM may flush the HTTP response before its shutdown receipt reaches
+# the log. Wait for the actual generation evidence, not merely HTTP 200.
+wait_runtime_receipt() {
+  local kind="$1" expected="$2"
+  for i in {1..30}; do
+    if grep -F "Synthetic loaded runtime $kind $expected" "$tmp/http.log" >/dev/null; then return 0; fi
+    sleep .1
+  done
+  echo "Expected runtime $kind: $expected" >&2
+  grep -F "Synthetic loaded runtime $kind " "$tmp/http.log" >&2 || true
+  return 1
+}
+wait_runtime_receipt health "$baseline_identity"
 if [[ "$native_nginx" == nginx && ! -f "$site/public/update.php" ]]; then
   # Existing v3.5.x before first adoption: temporarily hold only the
   # freshly extracted test staging. The maintained routing must preserve
   # 410 for old unstaged installs, then use the exact temporary entry.
   mv "$site/update" "$tmp/qa-held-update"
   mv "$site/public/update" "$tmp/qa-held-public-update"
-  [[ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base/update/")" == 410 ]]
-  [[ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base/update")" == 301 ]]
+  expect_route() {
+    local path="$1" expected="$2" actual
+    actual="$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base$path")"
+    [[ "$actual" == "$expected" ]] || { echo "Maintained Nginx route $path: expected $expected, got $actual" >&2; exit 1; }
+  }
+  expect_route /update/ 410
+  expect_route /update 301
   for path in /install /install/ /install.php; do
-    [[ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base$path")" == 302 ]]
+    expect_route "$path" 302
   done
   mv "$tmp/qa-held-update" "$site/update"
   mv "$tmp/qa-held-public-update" "$site/public/update"
@@ -267,14 +284,14 @@ if [[ "$finish" != 200 ]]; then
 fi
 grep -F 'MCP Gateway Updated' "$tmp/finish.html" >/dev/null
 grep -F "MCP Gateway $from → $to" "$tmp/finish.html" >/dev/null
-if ! grep -F "Synthetic loaded runtime finish $target_identity" "$tmp/http.log" >/dev/null; then
+if ! wait_runtime_receipt finish "$target_identity"; then
   echo "Finish executed a different runtime generation: expected $target_identity" >&2
   grep -F 'Synthetic loaded runtime finish ' "$tmp/http.log" >&2 || true
   exit 1
 fi
 health="$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/up")"
 [[ "$health" == 200 ]] || { echo "Post-upgrade /up HTTP $health" >&2; exit 1; }
-if ! tail -n 12 "$tmp/http.log" | grep -F "Synthetic loaded runtime health $target_identity" >/dev/null; then
+if ! wait_runtime_receipt health "$target_identity"; then
   echo "Post-upgrade health executed a different runtime generation: expected $target_identity" >&2
   grep -F 'Synthetic loaded runtime health ' "$tmp/http.log" >&2 || true
   exit 1
