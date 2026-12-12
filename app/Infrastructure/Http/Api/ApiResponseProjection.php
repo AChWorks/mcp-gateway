@@ -43,7 +43,8 @@ final class ApiResponseProjection
             'data_format' => $body['data_format'], 'data' => $body['data'],
             'projection' => ['complete' => $body['projection']['complete'] && $redactedHeaders === 0,
                 'body_redacted' => $body['projection']['body_redacted'], 'omitted_header_values' => $redactedHeaders,
-                ...($body['projection']['numeric_values_as_strings'] ?? false ? ['numeric_values_as_strings' => true] : [])]];
+                ...($body['projection']['numeric_values_as_strings'] ?? false ? ['numeric_values_as_strings' => true] : []),
+                ...($body['projection']['duplicate_members_omitted'] ?? false ? ['duplicate_members_omitted' => true] : [])]];
     }
 
     /**
@@ -53,7 +54,7 @@ final class ApiResponseProjection
      * identical for all connectors.
      *
      * @param  list<string>  $secrets
-     * @return array{media_type:?string,data_format:string,data:mixed,projection:array{complete:bool,body_redacted:bool,numeric_values_as_strings?:bool}}
+     * @return array{media_type:?string,data_format:string,data:mixed,projection:array{complete:bool,body_redacted:bool,numeric_values_as_strings?:bool,duplicate_members_omitted?:bool}}
      */
     public function projectBody(SafeHttpResponse $response, array $secrets, bool $retainPartialBody = true): array
     {
@@ -71,6 +72,7 @@ final class ApiResponseProjection
                 'projection' => ['complete' => false, 'body_redacted' => true]];
         }
         $numberStrings = false;
+        $duplicateMembers = false;
         if ($response->body === '') {
             $data = null;
             $format = 'empty';
@@ -88,9 +90,22 @@ final class ApiResponseProjection
                 // or turn an out-of-range integer into a string. Inspect
                 // numeric tokens before redaction, preserving exact lexemes
                 // as strings only when their native representation is lossy.
-                $roundTrips = json_encode($decoded) === $response->body;
+                $native = json_encode($decoded);
+                $roundTrips = $native === $response->body;
+                // A JSON Unicode escape for colon is the only normalization
+                // that can introduce a colon inside a string. Without it,
+                // any collapsed member removes at least its separator.
+                // Compare byte counts in native code in that common case.
+                // Otherwise use the exact count of colons outside strings.
+                $wireMembers = ! $roundTrips && ($native === false || stripos($response->body, '\\u003a') !== false) ? 0 : null;
+                $duplicateMembers = ! $roundTrips && $wireMembers === null && $native !== false
+                    && substr_count($response->body, ':') > substr_count($native, ':');
+                unset($native);
                 $numericJson = $roundTrips
-                    ? $response->body : $this->preserveNumbers($response->body, $numberStrings);
+                    ? $response->body : $this->inspectJsonTokens($response->body, $numberStrings, $wireMembers);
+                if ($wireMembers !== null && $numericJson !== null) {
+                    $duplicateMembers = $wireMembers > self::objectMemberCount($decoded);
+                }
                 if ($numericJson === null) {
                     // Inspection itself could not complete. Retain exact safe
                     // wire text, never an unchecked redacted representation.
@@ -121,9 +136,9 @@ final class ApiResponseProjection
                         $body['complete'] = false;
                         $data = null;
                         $format = 'redacted';
-                    } elseif ($numberStrings && $body['complete']) {
+                    } elseif (($numberStrings || $duplicateMembers) && $body['complete']) {
                         // The original JSON text is lossless and safe. Do not
-                        // present a rounded number or changed type as exact.
+                        // present rounded numbers or collapsed members as exact.
                         $data = $response->body;
                         $format = 'text';
                     } else {
@@ -151,27 +166,38 @@ final class ApiResponseProjection
             $format = 'redacted';
         }
         $numericTypeChanged = $format === 'json' && $numberStrings;
+        $membersOmitted = $format === 'json' && $duplicateMembers;
 
         return ['media_type' => $media, 'data_format' => $format, 'data' => $data,
-            'projection' => ['complete' => $body['complete'] && ! $numericTypeChanged,
+            'projection' => ['complete' => $body['complete'] && ! $numericTypeChanged && ! $membersOmitted,
                 'body_redacted' => ! $body['complete'],
-                ...($numericTypeChanged ? ['numeric_values_as_strings' => true] : [])]];
+                ...($numericTypeChanged ? ['numeric_values_as_strings' => true] : []),
+                ...($membersOmitted ? ['duplicate_members_omitted' => true] : [])]];
     }
 
     /**
-     * The body has already passed native JSON validation. Scan its number
-     * tokens without touching string tokens or parsing a second JSON grammar.
+     * The body has already passed native JSON validation. Scan number and
+     * object-member separator tokens without touching string tokens or
+     * parsing a second JSON grammar.
      * Compare decimal value (coefficient and exponent), not binary floats.
      * If a token cannot round-trip as a JSON number, retain its exact text.
      */
-    private function preserveNumbers(string $json, bool &$changed): ?string
+    private function inspectJsonTokens(string $json, bool &$changed, ?int &$members): ?string
     {
         $pattern = <<<'REGEX'
 ~"(?:[^"\\]++|\\.)*+"(*SKIP)(*F)|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?~s
 REGEX;
+        if ($members !== null) {
+            $pattern = substr($pattern, 0, -2).'|:~s';
+        }
 
-        return preg_replace_callback($pattern, static function (array $match) use (&$changed): string {
+        return preg_replace_callback($pattern, static function (array $match) use (&$changed, &$members): string {
             $token = $match[0];
+            if ($token === ':') {
+                $members = ($members ?? 0) + 1;
+
+                return $token;
+            }
             $value = json_decode($token, false, 512, JSON_BIGINT_AS_STRING);
             $encoded = json_encode($value);
             if ($encoded === $token) {
@@ -187,6 +213,25 @@ REGEX;
 
             return '"'.$token.'"';
         }, $json);
+    }
+
+    private static function objectMemberCount(mixed $value): int
+    {
+        if (! is_array($value) && ! $value instanceof stdClass) {
+            return 0;
+        }
+        $count = 0;
+        $object = $value instanceof stdClass;
+        foreach ($value as $child) {
+            if ($object) {
+                $count++;
+            }
+            if (is_array($child) || $child instanceof stdClass) {
+                $count += self::objectMemberCount($child);
+            }
+        }
+
+        return $count;
     }
 
     /** @return array{string,int}|null Exact base-ten coefficient and power. */

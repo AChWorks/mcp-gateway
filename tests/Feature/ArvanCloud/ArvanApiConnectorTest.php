@@ -963,6 +963,12 @@ YAML, 200);
         });
         $discovery = app(CapabilityDiscovery::class);
         $api = app(ArvanApiOperations::class);
+        $native = $api->catalog($owner, $target->target_id);
+        self::assertTrue($native['ok']);
+        self::assertSame(['complete' => false, 'issues' => ['unresolved_path_item' => 1]], $native['catalog_projection']);
+        self::assertSame([true, false, false], array_column($native['definition_projections'], 'complete'));
+        self::assertSame(1, $requests);
+
         $page = $discovery->discover($owner, 'operations', targetId: $target->target_id);
         self::assertTrue($page['ok']);
         self::assertSame(['aliased', 'partial', 'schema'], array_column($page['items'], 'title'));
@@ -973,7 +979,7 @@ YAML, 200);
         self::assertNull($page['items'][0]['definition_projection']['complete']);
         self::assertFalse($page['items'][1]['definition_projection']['complete']);
         self::assertNull($page['items'][2]['definition_projection']['complete']);
-        self::assertSame(1, $requests);
+        self::assertSame(2, $requests);
 
         $empty = $discovery->discover($owner, 'operations', 'nonexistent', $target->target_id);
         self::assertSame([], $empty['items']);
@@ -995,7 +1001,7 @@ YAML, 200);
         self::assertFalse($detail['catalog_projection']['complete']);
         self::assertSame('arvan-api-request', $detail['invocation']['tool']);
         self::assertSame($api->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/aliased')['operations'][0], $detail['operation']);
-        self::assertSame(7, $requests);
+        self::assertSame(8, $requests);
     }
 
     public function test_discovery_projects_openapi_and_resolves_exact_method_and_path(): void

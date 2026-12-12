@@ -112,6 +112,31 @@ final class OutboundMcpLineChannelTest extends TestCase
         self::assertSame(1, $writes);
     }
 
+    public function test_parser_depth_failure_reports_actual_limit_and_preserves_unknown_outcome(): void
+    {
+        $reply = '{"jsonrpc":"2.0","id":1,"result":{"value":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}}'."\n";
+        $writes = 0;
+        $channel = new OutboundMcpLineChannel(
+            static function () use (&$writes): void {
+                $writes++;
+            },
+            static fn (): string => $reply,
+            1024, hrtime(true) + 2_000_000_000,
+        );
+        try {
+            $channel->exchange(ProtocolVersion::V2025_11_25, 'tools/list', [], 1, static fn () => null);
+            self::fail('Parser boundary was not reported.');
+        } catch (OutboundMcpFailure $exception) {
+            self::assertSame('invalid_response_json', $exception->reason);
+            self::assertSame('unknown', $exception->outcome);
+            self::assertSame(JSON_ERROR_DEPTH, $exception->details['source_error_code']);
+            self::assertSame(64, $exception->details['json_decode_max_depth']);
+            self::assertSame('gateway_response', $exception->details['failure_origin']);
+            self::assertFalse($exception->details['request_not_sent']);
+        }
+        self::assertSame(1, $writes);
+    }
+
     public function test_already_buffered_stale_reply_prevents_next_dispatch(): void
     {
         $writes = 0;

@@ -216,6 +216,64 @@ final class ApiResponseProjectionTest extends TestCase
         }
     }
 
+    public function test_duplicate_object_members_retain_exact_safe_wire_without_collapsing_values(): void
+    {
+        $projector = new ApiResponseProjection;
+        $headers = ['Content-Type' => ['application/json']];
+        foreach ([
+            '{"value":1,"value":2}',
+            '{"outer":{"nested":{},"nested":{"a":3}},"items":[]}',
+            '{"name":1,"\u006eame":2}',
+            '{"items":[{"0":1,"0":2}]}',
+            '{"same":1,"same":1}',
+            '{"x":1,"x":2,"escaped":"\u003a"}',
+            '{"x":1,"x":2,"escaped":"\u003A"}',
+            '{"x":1,"\u0078":2,"escaped":"\u003a"}',
+            '{"x":1,"x":2,"quoted":"\\"value\\""}',
+        ] as $wire) {
+            $response = new SafeHttpResponse(200, $headers, $wire);
+            foreach ([$projector->project($response, []),
+                $projector->projectBody($response, [], retainPartialBody: false)] as $result) {
+                self::assertSame('text', $result['data_format'], $wire);
+                self::assertSame($wire, $result['data']);
+                self::assertTrue($result['projection']['complete']);
+            }
+        }
+
+        foreach ([
+            '{"outer":{"value":1},"other":{"value":2}}',
+            '{"x":1,"escaped":"\u003a","other":2}',
+            '{"x":1,"escaped":"\u003A","other":2}',
+            ' { "key" : "colon: inside string", "list" : [ { "key" : 2 }, {} ] } ',
+            '{"\u0061":1,"b":2,"nested":{"a":3},"escaped":"\\"quoted: text\\""}',
+        ] as $wire) {
+            $result = $projector->project(new SafeHttpResponse(200, $headers, $wire), []);
+            self::assertSame('json', $result['data_format'], $wire);
+            self::assertSame(json_encode(json_decode($wire), JSON_THROW_ON_ERROR), json_encode($result['data'], JSON_THROW_ON_ERROR));
+            self::assertTrue($result['projection']['complete']);
+        }
+    }
+
+    public function test_duplicate_members_disclose_incomplete_selective_projection_without_revealing_credentials(): void
+    {
+        $projector = new ApiResponseProjection;
+        $wire = '{"value":1,"value":2,"echo":"fixture-token","other":true}';
+        $response = new SafeHttpResponse(200, ['Content-Type' => ['application/json']], $wire);
+        $partial = $projector->project($response, ['fixture-token']);
+        self::assertSame('json', $partial['data_format']);
+        self::assertSame(2, $partial['data']->value);
+        self::assertTrue($partial['data']->other);
+        self::assertNull($partial['data']->echo);
+        self::assertTrue($partial['projection']['duplicate_members_omitted']);
+        self::assertFalse($partial['projection']['complete']);
+        self::assertStringNotContainsString('fixture-token', json_encode($partial, JSON_THROW_ON_ERROR));
+
+        $whole = $projector->projectBody($response, ['fixture-token'], retainPartialBody: false);
+        self::assertSame('redacted', $whole['data_format']);
+        self::assertSame('[REDACTED]', $whole['data']);
+        self::assertFalse($whole['projection']['complete']);
+    }
+
     public function test_lossy_numbers_and_credential_echo_preserve_safe_fields_without_undisclosed_type_changes(): void
     {
         $wire = '{"id":9223372036854775808,"nested":[9007199254740993.0,3.5,{"safe":true}],"echo":"fixture-token","numeric_echo":123456789012345678901}';

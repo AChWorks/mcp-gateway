@@ -6,6 +6,7 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Http\PublicIpAddressPolicy;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use JsonException;
 use Mcp\Schema\Enum\ProtocolVersion;
 use Throwable;
 
@@ -85,6 +86,20 @@ final class OperationDiagnostics
         }
 
         return $details;
+    }
+
+    /**
+     * Native decoder evidence, without copying the input or response bytes.
+     *
+     * @return array<string,mixed>
+     */
+    public static function jsonDecodeContext(JsonException $exception, int $depth): array
+    {
+        return [
+            'source_error_code' => $exception->getCode(),
+            'source_error_message' => $exception->getMessage(),
+            ...($exception->getCode() === JSON_ERROR_DEPTH ? ['json_decode_max_depth' => $depth] : []),
+        ];
     }
 
     /**
@@ -283,7 +298,7 @@ final class OperationDiagnostics
         ], true)) {
             $safe['response_phase'] = $phase;
         }
-        foreach (['limit_bytes', 'observed_bytes'] as $key) {
+        foreach (['limit_bytes', 'observed_bytes', 'json_decode_max_depth'] as $key) {
             $value = $details[$key] ?? null;
             if (is_int($value) && $value >= 0) {
                 $safe[$key] = $value;

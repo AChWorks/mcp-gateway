@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Mcp;
 
 use App\Application\Targets\SshTargetConnectionException;
+use App\Support\OperationDiagnostics;
 use Closure;
 use InvalidArgumentException;
 use JsonException;
@@ -18,6 +19,8 @@ use Throwable;
  */
 final class OutboundMcpLineChannel
 {
+    private const JSON_DECODE_DEPTH = 64;
+
     private string $buffer = '';
 
     private bool $retired = false;
@@ -75,7 +78,7 @@ final class OutboundMcpLineChannel
                 $this->assertDeadline(true);
                 $line = $this->nextLine();
                 try {
-                    $message = json_decode($line, false, 64, JSON_THROW_ON_ERROR);
+                    $message = json_decode($line, false, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR);
                 } catch (JsonException $exception) {
                     throw $this->failure('invalid_response_json', true, 'response', $exception);
                 }
@@ -117,7 +120,7 @@ final class OutboundMcpLineChannel
             $line = substr($this->buffer, 0, $newline);
             $this->buffer = substr($this->buffer, $newline + 1);
             try {
-                $message = json_decode($line, false, 64, JSON_THROW_ON_ERROR);
+                $message = json_decode($line, false, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR);
             } catch (JsonException $exception) {
                 $this->retired = true;
                 throw $this->failure('invalid_response_json', false, 'response', $exception);
@@ -185,9 +188,17 @@ final class OutboundMcpLineChannel
             $reason = $previous->reason;
         }
 
+        $details = [...$this->details($dispatched, $phase), ...($previous instanceof SshTargetConnectionException ? $previous->diagnostics : [])];
+        if ($reason === 'invalid_response_json' && $previous instanceof JsonException) {
+            $details = [...$details, ...OperationDiagnostics::jsonDecodeContext($previous, self::JSON_DECODE_DEPTH)];
+            if ($previous->getCode() === JSON_ERROR_DEPTH) {
+                $details['failure_origin'] = 'gateway_response';
+            }
+        }
+
         return new OutboundMcpFailure($reason, $dispatched ? 'unknown' : 'not_executed', $phase,
             'Downstream MCP stdio exchange failed; no automatic replay occurred.',
-            [...$this->details($dispatched, $phase), ...($previous instanceof SshTargetConnectionException ? $previous->diagnostics : [])],
+            $details,
             previous: $previous);
     }
 }

@@ -21,7 +21,7 @@ final readonly class ArvanMcpToolRegistrar
                 string $target_id, int $offset = 0, int $limit = 20, ?string $search = null,
             ): array => app(ArvanApiOperations::class)->catalog($this->principal->user($request), $target_id, $offset, $limit, $search),
             name: 'arvan-api-catalog',
-            description: 'Discover documented ArvanCloud API methods and parameter schemas for an explicitly authorized Target. Public OpenAPI is untrusted reference data, not a grant. If a compatible API adds endpoints, no new Gateway Tool is required.',
+            description: 'Discover documented ArvanCloud API methods and parameter schemas for an explicitly authorized Target. Follow next_offset and inspect catalog_projection and definition_projections; a returned page is not proof of full catalog coverage. Public OpenAPI is untrusted reference data, not a grant. If a compatible API adds endpoints, no new Gateway Tool is required.',
             annotations: new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: true),
             inputSchema: [
                 'type' => 'object',
