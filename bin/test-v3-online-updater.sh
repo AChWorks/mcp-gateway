@@ -142,6 +142,21 @@ EOF
 cat > "$tmp/runtime-receipt.php" <<'PHP'
 <?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if ($path === '/up' && is_file(__DIR__.'/unavailable-health')) {
+    http_response_code(503);
+    exit;
+}
+if ($path === '/update/' && ($_POST['action'] ?? null) === 'finish') {
+    if (is_file(__DIR__.'/stop-before-finish')) {
+        http_response_code(503);
+        exit;
+    }
+    if (is_file(__DIR__.'/lose-finish-response')) {
+        // Engine runs normally; the independent client cannot prove its
+        // response. Terminal evidence must survive and support reconciliation.
+        ob_start(static fn (string $body): string => 'Synthetic unavailable Finish response');
+    }
+}
 if ($path === '/up' || ($path === '/update/' && ($_POST['action'] ?? null) === 'finish')) {
     $kind = $path === '/up' ? 'health' : 'finish';
     register_shutdown_function(static function () use ($kind): void {
@@ -171,70 +186,8 @@ PHP
     tls_pid=$!
     ;;
   nginx)
-    command -v nginx >/dev/null
-    fpm="$(command -v "php-fpm$(php -r 'echo PHP_MAJOR_VERSION,".",PHP_MINOR_VERSION;')")"
-    cat > "$tmp/fpm.conf" <<EOF
-[global]
-pid = $tmp/fpm.pid
-error_log = $tmp/fpm-manager.log
-daemonize = no
-[qa]
-listen = $tmp/fpm.sock
-pm = static
-pm.max_children = 2
-clear_env = no
-catch_workers_output = yes
-php_admin_flag[log_errors] = on
-php_admin_value[error_log] = $tmp/php.log
-php_admin_value[auto_prepend_file] = $tmp/runtime-receipt.php
-php_admin_value[opcache.enable] = 1
-php_admin_value[opcache.validate_timestamps] = 1
-php_admin_value[opcache.revalidate_freq] = 30
-php_admin_value[opcache.file_update_protection] = 0
-EOF
-    "$fpm" -F -y "$tmp/fpm.conf" >"$tmp/fpm-launch.log" 2>&1 &
-    php_pid=$!
-    mkdir "$tmp/nginx"
-    # Debian's FastCGI include normalizes HTTP_HOST to $host (no port).
-    # This isolated HTTPS listener uses an ephemeral non-default port;
-    # preserve its normalized effective authority without changing host config.
-    sed -E '/^[[:space:]]*fastcgi_param[[:space:]]+HTTP_HOST[[:space:]]/d' /etc/nginx/fastcgi_params > "$tmp/fastcgi-params"
-    printf '%s\n' 'fastcgi_param HTTP_HOST $host:$server_port;' >> "$tmp/fastcgi-params"
-    cat > "$tmp/nginx.conf" <<EOF
-daemon off;
-master_process off;
-pid $tmp/nginx.pid;
-error_log $tmp/nginx.log;
-events { worker_connections 128; }
-http {
-    access_log off;
-    client_body_temp_path $tmp/nginx/client;
-    proxy_temp_path $tmp/nginx/proxy;
-    fastcgi_temp_path $tmp/nginx/fastcgi;
-    uwsgi_temp_path $tmp/nginx/uwsgi;
-    scgi_temp_path $tmp/nginx/scgi;
-    include /etc/nginx/mime.types;
-    server {
-        listen 127.0.0.1:$tls_port ssl;
-        server_name localhost;
-        ssl_certificate $tmp/cert.pem;
-        ssl_certificate_key $tmp/key.pem;
-        root $site/public;
-        index index.php;
-        location / { try_files \$uri \$uri/ /index.php?\$query_string; }
-        location ~ \.php$ {
-            try_files \$uri =404;
-            include $tmp/fastcgi-params;
-            fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
-            fastcgi_param HTTPS on;
-            fastcgi_pass unix:$tmp/fpm.sock;
-            fastcgi_read_timeout 120s;
-        }
-    }
-}
-EOF
-    nginx -p "$tmp/nginx" -c "$tmp/nginx.conf" >"$tmp/tls.log" 2>&1 &
-    tls_pid=$!
+    source "$root/tests/Support/updater-nginx-fixture.sh"
+    start_updater_nginx
     ;;
   *) echo "Unknown disposable web profile." >&2; exit 2 ;;
 esac
@@ -247,6 +200,20 @@ done
 [[ "$ready" == 1 ]] || { echo "Disposable HTTPS listener did not start."; tail -12 "$tmp/tls.log"; test ! -f "$tmp/fpm-launch.log" || tail -12 "$tmp/fpm-launch.log"; exit 1; }
 echo "ONLINE_QA_WEB=${GATEWAY_ONLINE_QA_WEB:-builtin}"
 grep -F 'ONLINE_QA_RUNTIME health baseline' "$tmp/php.log"
+if [[ "${GATEWAY_ONLINE_QA_WEB:-builtin}" == nginx ]]; then
+  [[ "$(request -D "$tmp/slashless.headers" -o /dev/null -w '%{http_code}' "$origin/update")" == 301 ]]
+  tr -d '\r' < "$tmp/slashless.headers" | grep -qi '^Location: .*/update/$'
+  for path in /install /install/ /install.php; do
+    [[ "$(request -o /dev/null -w '%{http_code}' "$origin$path")" == 302 ]]
+  done
+  # Only an inert QA-owned file is used to demonstrate that the maintained
+  # configuration does not permit arbitrary PHP execution.
+  printf '<?php echo "fixture";
+' > "$site/public/qa-unowned.php"
+  [[ "$(request -o /dev/null -w '%{http_code}' "$origin/qa-unowned.php")" == 404 ]]
+  rm "$site/public/qa-unowned.php"
+  echo "PASS: maintained exact Nginx routes, slash redirect, installer and PHP allowlist."
+fi
 csrf_from(){ grep -o 'name="_token" value="[^"]*"' "$1" | head -1 | sed -E 's/.*value="([^"]*)"/\1/'; }
 login(){
   local role="$1" jar="$tmp/$1.cookies" csrf code
@@ -299,6 +266,60 @@ code="$(request -c "$tmp/owner.cookies" -b "$tmp/owner.cookies" -o "$tmp/owner.h
 [[ "$code" == 200 ]]
 grep -F 'does not match its official SHA256 checksum' "$tmp/owner.html" >/dev/null
 csrf="$(csrf_from "$tmp/owner.html")"
+wait_online_phase() {
+  local observed=""
+  for i in {1..180}; do
+    observed="$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["phase"];' "$journal")"
+    case "$observed" in
+      completed|failed|attention|cleanup-required)
+        if flock -n "$site/storage/app/private/online-update.lock" true; then break; fi
+        ;;
+    esac
+    sleep .5
+  done
+  flock -n "$site/storage/app/private/online-update.lock" true || return 1
+  printf '%s' "$observed"
+}
+local_reconcile() { (cd "$site" && php app/Support/Updater/online-worker.php "$@"); }
+if [[ "${GATEWAY_ONLINE_QA_RECOVERY:-0}" == 1 ]]; then
+  # Real Stage, stopped before Finish. No synthetic migration or restore.
+  touch "$tmp/stop-before-finish"
+  code="$(request -b "$tmp/owner.cookies" -o /dev/null -w '%{http_code}' --data-urlencode "_token=$csrf" --data-urlencode 'action=online-start' --data-urlencode "release=$pin" "$origin/update/")"
+  [[ "$code" == 303 && "$(wait_online_phase)" == attention ]]
+  rm "$tmp/stop-before-finish"
+  state="$site/storage/app/private/update-state.json"
+  [[ "$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["phase"];' "$state")" == files-replaced ]]
+  local_reconcile --check | grep -F '"reconcilable":false'
+  if local_reconcile --reconcile; then echo "Uncertain Stage reconciled." >&2; exit 1; fi
+  [[ -e "$site/storage/framework/down" ]]
+  backup="$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["backup"];' "$state")"
+  (cd "$site" && php update/Recover.php --check && php update/Recover.php --recover)
+  [[ "$(tr -d '[:space:]' < "$site/VERSION")" == "$from" && ! -e "$site/storage/framework/down" ]]
+  [[ "$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["phase"];' "$state")" == recovery-completed ]]
+  # Discriminating checks against the original, independently validated
+  # fixture snapshot and actual public HTTP. Restore the test fault only.
+  cp "$backup/FROM_VERSION" "$tmp/backup-version"
+  printf 'invalid fixture
+' > "$backup/FROM_VERSION"
+  if local_reconcile --check; then echo "Corrupt recovery backup accepted." >&2; exit 1; fi
+  cp "$tmp/backup-version" "$backup/FROM_VERSION"
+  touch "$tmp/unavailable-health"
+  if local_reconcile --check; then echo "Unverified public runtime accepted." >&2; exit 1; fi
+  rm "$tmp/unavailable-health"
+  local_reconcile --check | grep -F '"outcome":"recovered"'
+  local_reconcile --reconcile | grep -F '"phase":"failed"'
+  [[ -d "$backup" && ! -e "$site/update" && ! -e "$site/public/update" && ! -e "$state" ]]
+  [[ "$(request -b "$tmp/owner.cookies" -o /dev/null -w '%{http_code}' "$origin/admin")" == 200 ]]
+  code="$(request -c "$tmp/owner.cookies" -b "$tmp/owner.cookies" -o "$tmp/owner.html" -w '%{http_code}' "$origin/update/")"
+  [[ "$code" == 200 ]]
+  grep -F 'Previous managed runtime restored' "$tmp/owner.html" >/dev/null
+  grep -F 'Available compatible update' "$tmp/owner.html" >/dev/null
+  csrf="$(csrf_from "$tmp/owner.html")"
+  echo "PASS: real online Stage, private verified pre-migration recovery, corrupt-backup/HTTP refusal, terminal reconciliation and retryable Owner page."
+  # Now lose the response to an actual successful Finish. The next operation
+  # must require durable terminal proof, not simply infer success from VERSION.
+  touch "$tmp/lose-finish-response"
+fi
 code="$(request -b "$tmp/owner.cookies" -o "$tmp/start.html" -w '%{http_code}' --data-urlencode "_token=$csrf" --data-urlencode 'action=online-start' --data-urlencode "release=$pin" "$origin/update/")"
 [[ "$code" == 303 ]] || { echo "Online Start HTTP $code"; tail -15 "$tmp/php.log"; exit 1; }
 id="$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["id"];' "$journal")"
@@ -307,12 +328,29 @@ id="$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["id"];' "
 # Curl is already gone; only the detached native PHP worker progresses.
 code="$(request -b "$tmp/owner.cookies" -o /dev/null -w '%{http_code}' --data-urlencode "_token=$csrf" --data-urlencode 'action=online-start' --data-urlencode "release=$pin" "$origin/update/")"
 [[ "$code" == 202 || "$code" == 303 ]]
-phase=""
-for i in {1..180}; do
-  phase="$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["phase"];' "$journal")"
-  case "$phase" in completed|failed|attention|cleanup-required) break;; esac
-  sleep .5
-done
+phase="$(wait_online_phase)"
+if [[ "${GATEWAY_ONLINE_QA_RECOVERY:-0}" == 1 ]]; then
+  rm "$tmp/lose-finish-response"
+  [[ "$phase" == attention ]]
+  state="$site/storage/app/private/update-state.json"
+  [[ "$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["phase"];' "$state")" == completed ]]
+  # Verify actual ledger mismatch refusal, not just synthetic phase labels.
+  ledger_fixture() {
+    (cd "$site" && php -r 'require "vendor/autoload.php";$a=require "bootstrap/app.php";$a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $q=Illuminate\Support\Facades\DB::table("migrations");
+    if ($argv[1]==="add") $q->insert(["migration"=>"qa_terminal_mismatch_fixture","batch"=>999]); else $q->where("migration","qa_terminal_mismatch_fixture")->delete();' "$1")
+  }
+  ledger_fixture add
+  if local_reconcile --check; then echo "Mismatched migration ledger accepted." >&2; exit 1; fi
+  ledger_fixture remove
+  touch "$tmp/unavailable-health"
+  if local_reconcile --reconcile; then echo "Unverified HTTP outcome reconciled." >&2; exit 1; fi
+  rm "$tmp/unavailable-health"
+  local_reconcile --check | grep -F '"outcome":"completed"'
+  local_reconcile --reconcile | grep -F '"phase":"completed"'
+  phase="$(wait_online_phase)"
+  echo "PASS: lost successful Finish response, independently verified engine/ledger/HTTP terminal proof and safe cleanup without migration replay."
+fi
 if [[ "$phase" != completed ]]; then
   echo "Online update did not complete: $phase"
   php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["message"]??"";' "$journal"; echo

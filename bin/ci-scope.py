@@ -1075,7 +1075,7 @@ class Plan:
         elif matches(path, ".github/workflows/update-package.yml", "bin/build-*-package.sh",
                      "bin/verify-*-package.sh", "bin/prune-production-vendor.php",
                      "bin/update-managed-public-paths.txt", "bin/test-update-*",
-                     "bin/test-v3-*", "tests/Support/populated-migration-fixture.php", "tests/Support/online-updater-tls-proxy.py", "tests/Support/online-updater-browser.cjs"):
+                     "bin/test-v3-*", "tests/Support/populated-migration-fixture.php", "tests/Support/online-updater-tls-proxy.py", "tests/Support/online-updater-nginx.py", "tests/Support/updater-nginx-fixture.sh", "tests/Support/online-updater-browser.cjs"):
             self.flags.add("package")
             if path == ".github/workflows/update-package.yml":
                 self.flags.add("release_metadata")

@@ -219,7 +219,9 @@ jobs:
           UPDATE_TEST_DB_DATABASE: mcp_gateway_test
           UPDATE_TEST_DB_USERNAME: mcp_gateway
           UPDATE_TEST_DB_PASSWORD: test-password
-        run: bash bin/test-v3-online-updater.sh "dist/$PACKAGE.zip" "dist/$UPDATE_PACKAGE.zip"
+        run: |
+          bash bin/test-v3-online-updater.sh "dist/$PACKAGE.zip" "dist/$UPDATE_PACKAGE.zip"
+          GATEWAY_ONLINE_QA_RECOVERY=1 bash bin/test-v3-online-updater.sh "dist/$PACKAGE.zip" "dist/$UPDATE_PACKAGE.zip"
 
       - name: Publish v3 deployment and browser-update release
         env:

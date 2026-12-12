@@ -216,7 +216,7 @@ This ownership example is **only for a new, dedicated installation root** where 
 
 ### 3. Configure Nginx and PHP-FPM
 
-Create `/etc/nginx/sites-available/mcp-gateway` with the following **example** server block. Replace the hostname, app root and `fastcgi_pass` socket path if your distribution differs. The exact PHP script allowlist matters: this Gateway uses **`public/install.php` before Laravel is installed**, the regular **`public/index.php`** front controller, and the temporary **`public/update/index.php`** browser updater.
+Create `/etc/nginx/sites-available/mcp-gateway` with the following **example** server block. Replace the hostname, app root and `fastcgi_pass` socket path if your distribution differs. The exact PHP script allowlist matters: this Gateway uses **`public/install.php` before Laravel is installed**, the regular **`public/index.php`** front controller, the permanent **`public/update.php`** browser updater (v3.6.0+), and the temporary **`public/update/index.php`** staged updater.
 
 ```nginx
 server {
@@ -230,7 +230,7 @@ server {
     location = /install  { rewrite ^ /install.php last; }
     location = /install/ { rewrite ^ /install.php last; }
 
-    # The update package temporarily stages public/update/index.php.
+    # Prefer temporary staging; fall back to the permanent Owner page.
     location = /update  { return 301 /update/; }
     location = /update/ { rewrite ^ /update/index.php last; }
 
@@ -253,13 +253,23 @@ server {
     }
 
     location = /update/index.php {
-        try_files $uri =410;
+        try_files $uri /update.php;
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root/update/index.php;
         fastcgi_param HTTPS $https if_not_empty;
         fastcgi_param HTTP_AUTHORIZATION $http_authorization;
         fastcgi_param HTTP_X_XSRF_TOKEN $http_x_xsrf_token;
         fastcgi_read_timeout 300s;  # Bounded example; verify upgrade budgets.
+        fastcgi_pass unix:/run/php/php8.5-fpm.sock;
+    }
+
+    location = /update.php {
+        try_files $uri =410;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $realpath_root/update.php;
+        fastcgi_param HTTPS $https if_not_empty;
+        fastcgi_param HTTP_AUTHORIZATION $http_authorization;
+        fastcgi_param HTTP_X_XSRF_TOKEN $http_x_xsrf_token;
         fastcgi_pass unix:/run/php/php8.5-fpm.sock;
     }
 
@@ -273,7 +283,7 @@ server {
 }
 ```
 
-**Important:** Nginx does **not** read the packaged `public/.htaccess`. A generic Laravel `try_files` rule without the specific `/install` and `/update/` handlers can break the standalone installer and updater. The update endpoint resolves to its staged PHP file during an approved update; without the file, the exact handler returns **410** for `/update/` (and `/update` redirects once to that status), not an infinite redirect or Laravel 404. These locations pass HTTPS and the OAuth Authorization header to PHP-FPM. Do not open up a generic executable `location ~ \.php` handler.
+**Important:** Nginx does **not** read the packaged `public/.htaccess`. A generic Laravel `try_files` rule without the specific `/install` and `/update/` handlers can break the standalone installer and updater. The update endpoint resolves to its staged PHP file when present, otherwise to the permanent Owner page. On pre-v3.6.0 installations without either file, the final exact handler returns **410**. The slashless URL redirects once to `/update/`. Existing Nginx operators must adopt these exact handlers before the first v3.6.0 ZIP update (or reconcile them afterwards if already updated), validate with `nginx -t`, and reload their own site configuration through the normal host administration procedure. The configuration is compatible with an older staged ZIP and preserves the existing installer; do not replace unrelated vhost settings. These locations pass HTTPS and the OAuth Authorization header to PHP-FPM. Do not open up a generic executable `location ~ \.php` handler.
 
 Enable the site and validate Nginx **before** modifying a live Nginx host:
 
@@ -875,18 +885,21 @@ Each release publishes a separate browser-update artifact named `mcp-gateway-upd
 
 The online mode uses the website's matching unprivileged PHP CLI with cURL and ZIP support, native process execution, writable existing deployment paths and private storage, and verified HTTPS access to the configured `APP_URL` (the same site origin) and GitHub's official release API/assets. It does not introduce a daemon, Cron, Composer, second account or separate database. Do not weaken TLS, `open_basedir`, permissions or hosting controls globally. If a native capability, official release or the site HTTPS preflight cannot be verified, use the existing manual ZIP workflow once no operation remains active or uncertain. Keep the actual worker execution and site HTTP evidence separate from CLI health.
 
-The private online journal `storage/app/private/online-update.json` records only the admitted release/asset IDs, hashed worker/browser proof and actual phase; the original session material is carried in memory through a private process pipe, not persisted. An idle or attention state is not proof of failure or success. Before Stage, reconcile the stopped worker and confirm the installed version, no engine journal/maintenance and no temporary staging. After possible Stage, use the existing engine recovery and HTTP verification below. Preserve both journals and backups until the actual outcome has been reconciled; do not remove a lock file or replay an uncertain operation.
+The private online journal `storage/app/private/online-update.json` records the admitted release/asset IDs, hashed worker/browser proof, actual phase and verified terminal outcome/digest when established; the original session material is carried in memory through a private process pipe, not persisted. An idle or attention state is not proof of failure or success. Before Stage, reconcile the stopped worker and confirm the installed version, no engine journal/maintenance and no temporary staging. After possible Stage, use the existing engine recovery and HTTP verification below. Preserve both journals and backups until the actual outcome has been reconciled; do not remove a lock file or replay an uncertain operation.
 
-For an interrupted online admission **before Stage**, or a known successful update with only cleanup outstanding, use the private local command as the actual unprivileged site PHP worker (never root):
+For an interrupted online admission or a separately verified terminal engine outcome, use the private local command as the actual unprivileged site PHP worker (never root):
 
 ```bash
 php app/Support/Updater/online-worker.php --check
 php app/Support/Updater/online-worker.php --reconcile
 ```
 
-The read-only check must report `reconcilable: true`; the explicit reconciliation takes the exclusive online execution lock, rechecks the installed version and absence of staging, maintenance and engine state, and clears only the stopped pre-staging attempt or the previously verified cleanup-only receipt. For cleanup-only, reconcile the existing engine's retained files/state and verify the site first. An uncertain Stage or migration is **not** eligible for this command; use the existing Owner-local engine recovery procedure and an explicit evidence-based cleanup decision.
+- A stopped admission **before Stage** is reconcilable only when the installed baseline matches and there is no engine journal, staging or maintenance marker.
+- If Stage may have occurred, preserve both journals, staging and backups. For the proven pre-migration case, use `php update/Recover.php --check` and `--recover` below first; verify authenticated Admin and the relevant read-only Target/OAuth behavior. The existing engine must establish `recovery-completed`. If Finish actually succeeded but its response was lost, the engine's durable `completed` marker is retained. The online check uses `update/Recover.php --check-online-terminal` to revalidate the exact admission/engine identity, package, backup, restored or installed managed runtime, migration ledger and configured public HTTP endpoints.
+- Only when `--check` reports `reconcilable: true` may the explicit `--reconcile` run. It repeats the proof, serializes against online and engine execution, durably acknowledges the exact terminal result before engine cleanup, and removes only the resolved staging. A verified recovery returns to the previous installed version with a truthful failed/recovered receipt, preserving original backups and recovery archives; a verified successful update records completion. Both restore normal updater admission without replaying migrations.
+- A still-uncertain Stage, missing or corrupt proof, unverified HTTP runtime, possible migration interruption or mismatched ledger is not reconcilable. Use the existing release-specific Owner-approved recovery procedure rather than forcing a journal reset. If cleanup alone fails after a durable terminal acknowledgement, the private online journal retains `cleanup-required`, `terminal_outcome` and the exact engine journal digest. Verify the receipt, installed version, HTTP health and both idle execution locks; if the engine journal is already absent, inspect and remove only the remaining staging of that resolved operation (`update/`, `public/update/`), retaining all recovery backups and any unrelated host files. Then rerun the local check/reconcile. If the engine journal is still present, let the command revalidate it and complete its own cleanup. Never delete the online journal or use these steps to clear an unverified outcome.
 
-**Manual ZIP adoption and fallback (including existing v3.5.x):** For an authorized upgrade:
+**Manual ZIP adoption and fallback (including existing v3.5.x):** For an authorized upgrade, first ensure the maintained [Nginx handlers](#3-configure-nginx-and-php-fpm) are adopted on Nginx installations; OpenLiteSpeed/Apache use the packaged rules.
 
 1. Capture the recovery set above when the release contains or may contain migrations.
 2. Download the exact named update ZIP for the intended release and, when practical, compare it with its published `.sha256` file.
@@ -926,7 +939,7 @@ Before mutation, the browser updater verifies its private manifest and temporary
 - runs `gateway:check`;
 - resumes the application only after successful postflight validation;
 - retains only the three newest updater-created code backups;
-- removes private engine update state, root `update/` staging, and `public/update/` after success; the permanent authenticated page is not temporary staging;
+- removes private engine update state, root `update/` staging, and `public/update/` after success; online Finish retains its terminal engine marker until the coordinator durably acknowledges it and verifies HTTP readiness. The permanent authenticated page is not temporary staging;
 - removes only the exact canonical uploaded `mcp-gateway-update-vX.Y.Z.zip` and matching checksum when those files are present in the application root; arbitrarily renamed files are not deleted.
 
 #### Browser updater recovery state machine
@@ -957,7 +970,7 @@ php update/Recover.php --recover
 
 `--check` is a read-only updater preflight that deliberately **does not bootstrap the staged candidate Laravel runtime**. It validates the private package and authenticated previous-code snapshot, then uses the previous snapshot's library parser plus a bounded read-only PDO migration-ledger query with the preserved private database configuration. If database identity cannot be independently established, it fails closed; no candidate config cache is executed. It refuses busy locks, changed/missing or symlinked backups, mismatched archive identity/package hashes, unknown/possibly started migrations or a migration ledger not equal to the previous release. `--recover` repeats the same checks under the exclusive updater lock, creates and verifies a **separate protected copy of the replaced code**, writes and fsyncs a temporary private `recovery-restoring` journal file, atomically renames it and fsyncs its parent directory **before** changing managed files, restores only Gateway-managed paths from the authenticated pre-upgrade backup and verifies their hashes. Original state, backup, recovery archive, DB, `.env`, APP_KEY, private `storage/`, OAuth credentials/keys, Targets, aaPanel `.user.ini` and unknown public files are retained.
 
-The command boots the **restored** Laravel runtime in new unprivileged PHP subprocesses for `optimize:clear`, `gateway:check` and `up`. It verifies `bootstrap/cache` and only the non-secret generated `packages.php` / `services.php` readability; generated `config.php` remains mode `0600` if present. It then makes five non-destructive HTTP GET readiness requests against the configured `APP_URL` (`/up`, `/admin/login` and the three OAuth metadata endpoints). Missing readiness is reported as `recovery-http-unverified`, **not success**; original evidence remains for reconciliation. A repeated command may retry the safe verification phase without re-running database migrations. `recovery-completed` proves restored public HTTP bootstrap only: independently test authenticated Admin and read-only Target/OAuth behavior before accepting installed-site recovery. Do **not** automatically delete private state or the archive after recovery; reconcile it under an explicit operator cleanup decision.
+The command boots the **restored** Laravel runtime in new unprivileged PHP subprocesses for `optimize:clear`, `gateway:check` and `up`. It verifies `bootstrap/cache` and only the non-secret generated `packages.php` / `services.php` readability; generated `config.php` remains mode `0600` if present. It then makes five non-destructive HTTP GET readiness requests against the configured `APP_URL` (`/up`, `/admin/login` and the three OAuth metadata endpoints). Missing readiness is reported as `recovery-http-unverified`, **not success**; original evidence remains for reconciliation. A repeated command may retry the safe verification phase without re-running database migrations. `recovery-completed` proves restored public HTTP bootstrap only: independently test authenticated Admin and read-only Target/OAuth behavior before accepting installed-site recovery. Do **not** automatically delete private state or the archive after recovery; reconcile it under an explicit operator cleanup decision. For an online-origin operation use the online check/reconcile command above to revalidate the engine result, retain the backups and restore future updater availability.
 
 Never invoke root Artisan with restrictive `umask 077`, broadly change permissions/ownership or declare recovery from CLI-only `gateway:check`. If CLI cannot bootstrap, rollback was interrupted in an unknown place, migration data differs, the backup is corrupted or HTTP remains 500, stop and inspect a sanitized first Laravel/LSAPI error. Keep unrelated PRs, worktrees, release artifacts and installed WordPress authorizations untouched.
 

@@ -291,7 +291,9 @@ function updaterOnlineStatus(string $base, array $record): never
     $terminal = in_array($phase, ['attention', 'invalid', 'cleanup-required'], true);
     $body = '<p><strong>'.updaterEscape((string) ($record['from'] ?? '?')).' → '.updaterEscape((string) ($record['to'] ?? '?')).'</strong></p>';
     if ($phase === 'cleanup-required') {
-        updaterRender('MCP Gateway Updated', $body.'<div class="success" role="status">Update and HTTP health verified.</div>'
+        $recovered = ($record['terminal_outcome'] ?? null) === 'recovered';
+        updaterRender($recovered ? 'MCP Gateway Recovery Verified' : 'MCP Gateway Updated',
+            $body.'<div class="success" role="status">'.($recovered ? 'Previous runtime and HTTP health verified.' : 'Update and HTTP health verified.').'</div>'
             .'<div class="notice" role="alert">'.updaterEscape((string) $record['message']).'</div>'
             .'<p>Do not repeat migrations. Follow the local recovery and cleanup guidance.</p><p><a href="/admin">Administrator panel</a></p>');
     }
@@ -411,6 +413,7 @@ if ($path === '/update') {
     exit;
 }
 $online = updaterOnlineRecord($basePath);
+$worker = false;
 if ($temporary && updaterOnlineActive($online)) {
     $worker = updaterOnlineProof($online, 'worker_hash', $_SERVER['HTTP_X_GATEWAY_UPDATE_WORKER'] ?? null)
         && updaterOnlineProof($online, 'browser_hash', $_COOKIE['mcp_gateway_update_session'] ?? null);
@@ -490,7 +493,7 @@ if ($temporary && $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'finish')
     }
     try {
         $app->make(ConsoleKernel::class)->bootstrap();
-        $result = $updater->finish($browserToken, $continuation);
+        $result = $updater->finish($browserToken, $continuation, $worker);
         if ($result['state_retained']) {
             // Keep the authorized browser tied to its completed recovery record.
             // Clearing it here would turn successful postflight into a false 403.
@@ -500,7 +503,7 @@ if ($temporary && $_SERVER['REQUEST_METHOD'] === 'POST' && $action === 'finish')
         }
 
         $warning = $result['cleanup_warning'] === null
-            ? '<p>The temporary updater, staging payload, and canonical uploaded update ZIP were cleaned up automatically.</p>'
+            ? ($worker ? '<p>The server is verifying the terminal outcome before removing temporary staging.</p>' : '<p>The temporary updater, staging payload, and canonical uploaded update ZIP were cleaned up automatically.</p>')
             : '<div class="notice">'.updaterEscape($result['cleanup_warning']).'</div>';
 
         updaterRender(

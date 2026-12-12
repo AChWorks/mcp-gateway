@@ -23,8 +23,8 @@ if (PHP_SAPI !== 'cli') {
 
 $arguments = $argv ?? [];
 $mode = $arguments[1] ?? '';
-if (count($arguments) !== 2 || ! in_array($mode, ['--check', '--recover'], true)) {
-    fwrite(STDERR, "Usage: php update/Recover.php --check|--recover\nRun as the site's unprivileged LSAPI PHP worker, never root.\n");
+if (count($arguments) !== 2 || ! in_array($mode, ['--check', '--recover', '--check-online-terminal'], true)) {
+    fwrite(STDERR, "Usage: php update/Recover.php --check|--recover|--check-online-terminal\nRun as the site's unprivileged LSAPI PHP worker, never root.\n");
     exit(2);
 }
 
@@ -37,6 +37,23 @@ try {
         throw new RuntimeException('Run recovery as the real unprivileged LSAPI PHP worker; root is forbidden.');
     }
     $workerUid = posix_geteuid();
+    // The coordinator owns the admission across Stage and Finish requests.
+    // A local recovery must not begin between those requests. The internal
+    // terminal proof is read-only and is invoked under the parent's lock.
+    $onlineLock = null;
+    $onlinePath = $basePath.'/storage/app/private/online-update.json';
+    if ($mode !== '--check-online-terminal' && (file_exists($onlinePath) || is_link($onlinePath))) {
+        $lockPath = $basePath.'/storage/app/private/online-update.lock';
+        if (is_link($lockPath)) {
+            throw new RuntimeException('The private online execution lock is unsafe.');
+        }
+        $onlineLock = fopen($lockPath, 'c');
+        if ($onlineLock === false || ! chmod($lockPath, 0600) || ! flock($onlineLock, LOCK_EX | LOCK_NB)) {
+            throw new RuntimeException('An independent online update is still active. Do not start recovery.');
+        }
+        // The CLI process owns this lock until exit, including readiness.
+    }
+
     if (is_link($statePath) || ! is_file($statePath) || fileowner($statePath) !== $workerUid) {
         throw new RuntimeException('The update state is missing or belongs to another PHP worker. Stop and reconcile ownership.');
     }
@@ -211,68 +228,82 @@ try {
 
     $updater = new WebUpdater($basePath, $basePath.'/update', null, $readOldMigrationLedger);
 
-    $plan = $updater->preMigrationRecoveryStatus();
-    printf("PRE_MIGRATION_PROOF=PASS phase=%s from=%s to=%s\n",
-        $plan['phase'], $plan['from'], $plan['to']);
+    $onlineProof = $mode === '--check-online-terminal';
+    if ($onlineProof) {
+        $onlinePath = $basePath.'/storage/app/private/online-update.json';
+        if (is_link($onlinePath) || ! is_file($onlinePath) || fileowner($onlinePath) !== $workerUid) {
+            throw new RuntimeException('The private online admission journal is missing or belongs to another PHP worker.');
+        }
+        $identity = json_decode((string) file_get_contents($onlinePath), true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($identity)) {
+            throw new RuntimeException('The private online admission journal is invalid.');
+        }
+        $plan = $updater->onlineTerminalEvidence($identity);
+    } else {
+        $plan = $updater->preMigrationRecoveryStatus();
+        printf("PRE_MIGRATION_PROOF=PASS phase=%s from=%s to=%s\n",
+            $plan['phase'], $plan['from'], $plan['to']);
 
-    if ($mode === '--check') {
-        echo "CHECK_ONLY=PASS No candidate Laravel bootstrap, updater stage, database migration, managed-code replacement, or maintenance transition requested.\n";
-        exit(0);
+        if ($mode === '--check') {
+            echo "CHECK_ONLY=PASS No candidate Laravel bootstrap, updater stage, database migration, managed-code replacement, or maintenance transition requested.\n";
+            exit(0);
+        }
+
+        $plan = $updater->recoverPreMigrationFiles();
+        printf("RECOVERY_FILES=%s Code-only snapshot retained; database untouched.\n", $plan['phase']);
+
+        // A new process MUST bootstrap the restored runtime. The currently
+        // executing PHP process still contains classes from the newer candidate.
+        // Suppress child stdout/stderr: Artisan errors can contain environment
+        // details. A safe reference and command name suffice for diagnostics.
+        $runArtisan = static function (string $command) use ($basePath): void {
+            $process = proc_open(
+                [PHP_BINARY, $basePath.'/artisan', $command, '--no-interaction', '--no-ansi'],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+                $pipes,
+                $basePath,
+            );
+            if (! is_resource($process)) {
+                throw new RuntimeException('Could not launch restored-runtime check '.$command.'.');
+            }
+            $status = proc_close($process);
+            if ($status !== 0) {
+                throw new RuntimeException('Restored-runtime '.$command.' failed; maintenance/state retained where possible.');
+            }
+            echo 'RESTORED_ARTISAN_'.strtoupper(str_replace(':', '_', $command))."=PASS\n";
+        };
+
+        $runArtisan('optimize:clear');
+        $runArtisan('gateway:check');
+
+        $cacheDir = $basePath.'/bootstrap/cache';
+        if (is_link($cacheDir) || ! is_dir($cacheDir) || ! is_readable($cacheDir) || ! is_writable($cacheDir)) {
+            throw new RuntimeException('bootstrap/cache is not accessible to the actual PHP worker.');
+        }
+        // PHP's generated package/service manifests are not secret; fix ONLY
+        // these two paths if required, never recursive chmod/chown or config.php.
+        foreach (['packages.php', 'services.php'] as $filename) {
+            $path = $cacheDir.'/'.$filename;
+            if (! file_exists($path)) {
+                continue;
+            }
+            if (is_link($path) || ! is_file($path)) {
+                throw new RuntimeException('Generated Laravel cache manifest has an unsafe filesystem type.');
+            }
+            if (! is_readable($path) || ! chmod($path, 0644)) {
+                throw new RuntimeException('Generated Laravel cache manifest is not safely readable by the PHP worker.');
+            }
+        }
+        $configCache = $cacheDir.'/config.php';
+        if (is_file($configCache) && (is_link($configCache) || ! chmod($configCache, 0600))) {
+            throw new RuntimeException('Private Laravel configuration-cache permissions could not be secured.');
+        }
+
+        $runArtisan('up');
+        $updater->markPreMigrationRecoveryStatus('recovery-http-unverified');
+        echo "MAINTENANCE_EXITED=PASS HTTP verification is required before recovery completion.\n";
+
     }
-
-    $plan = $updater->recoverPreMigrationFiles();
-    printf("RECOVERY_FILES=%s Code-only snapshot retained; database untouched.\n", $plan['phase']);
-
-    // A new process MUST bootstrap the restored runtime. The currently
-    // executing PHP process still contains classes from the newer candidate.
-    // Suppress child stdout/stderr: Artisan errors can contain environment
-    // details. A safe reference and command name suffice for diagnostics.
-    $runArtisan = static function (string $command) use ($basePath): void {
-        $process = proc_open(
-            [PHP_BINARY, $basePath.'/artisan', $command, '--no-interaction', '--no-ansi'],
-            [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
-            $pipes,
-            $basePath,
-        );
-        if (! is_resource($process)) {
-            throw new RuntimeException('Could not launch restored-runtime check '.$command.'.');
-        }
-        $status = proc_close($process);
-        if ($status !== 0) {
-            throw new RuntimeException('Restored-runtime '.$command.' failed; maintenance/state retained where possible.');
-        }
-        echo 'RESTORED_ARTISAN_'.strtoupper(str_replace(':', '_', $command))."=PASS\n";
-    };
-
-    $runArtisan('optimize:clear');
-    $runArtisan('gateway:check');
-
-    $cacheDir = $basePath.'/bootstrap/cache';
-    if (is_link($cacheDir) || ! is_dir($cacheDir) || ! is_readable($cacheDir) || ! is_writable($cacheDir)) {
-        throw new RuntimeException('bootstrap/cache is not accessible to the actual PHP worker.');
-    }
-    // PHP's generated package/service manifests are not secret; fix ONLY
-    // these two paths if required, never recursive chmod/chown or config.php.
-    foreach (['packages.php', 'services.php'] as $filename) {
-        $path = $cacheDir.'/'.$filename;
-        if (! file_exists($path)) {
-            continue;
-        }
-        if (is_link($path) || ! is_file($path)) {
-            throw new RuntimeException('Generated Laravel cache manifest has an unsafe filesystem type.');
-        }
-        if (! is_readable($path) || ! chmod($path, 0644)) {
-            throw new RuntimeException('Generated Laravel cache manifest is not safely readable by the PHP worker.');
-        }
-    }
-    $configCache = $cacheDir.'/config.php';
-    if (is_file($configCache) && (is_link($configCache) || ! chmod($configCache, 0600))) {
-        throw new RuntimeException('Private Laravel configuration-cache permissions could not be secured.');
-    }
-
-    $runArtisan('up');
-    $updater->markPreMigrationRecoveryStatus('recovery-http-unverified');
-    echo "MAINTENANCE_EXITED=PASS HTTP verification is required before recovery completion.\n";
 
     // Read only public, non-destructive endpoints at the configured origin.
     // Loopback plaintext is allowed solely in explicitly disposable test env.
@@ -338,6 +369,11 @@ try {
             throw new RuntimeException('HTTP readiness failed for '.$route.' (HTTP '.$httpCode.', expected 200). Retained recovery state; inspect the first web-PHP bootstrap error.');
         }
         echo 'HTTP_READINESS_'.strtoupper(str_replace(['/', '.', '-'], ['_', '_', '_'], $route))."=200\n";
+    }
+
+    if ($onlineProof) {
+        echo 'ONLINE_TERMINAL_PROOF='.json_encode($plan, JSON_THROW_ON_ERROR)."\n";
+        exit(0);
     }
 
     $updater->markPreMigrationRecoveryStatus('recovery-completed');

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Support\Updater;
 
+use McpGatewayUpdate\WebUpdater;
 use Throwable;
 use ZipArchive;
 
@@ -203,12 +204,7 @@ final class OnlineUpdate
             }
             $this->removeScratch($scratch);
             $scratch = null;
-            if ($this->engineState() !== null || is_dir($this->base.'/update') || is_dir($this->base.'/public/update')
-                || str_contains($body, '<div class="notice">')) {
-                $this->phase($record, 'cleanup-required', 'Update engine, maintenance exit and HTTP health passed. The existing updater reported retained cleanup evidence; reconcile it before another update.');
-            } else {
-                $this->phase($record, 'completed', 'Update engine, maintenance exit, cleanup and public HTTP health passed.');
-            }
+            $this->settleTerminal($record, null);
         } catch (Throwable $exception) {
             if ($admitted && is_array($record)) {
                 // Only controlled orchestration errors are presented. Never
@@ -223,7 +219,8 @@ final class OnlineUpdate
                         $message .= ' Private download cleanup also needs attention.';
                     }
                 }
-                $this->phase($record, $published ? 'attention' : 'failed', $message);
+                $verified = isset($record['terminal_outcome']);
+                $this->phase($record, $verified ? 'cleanup-required' : ($published ? 'attention' : 'failed'), $message);
             }
             error_log('MCP Gateway online updater stopped: '.$exception::class);
         } finally {
@@ -232,8 +229,9 @@ final class OnlineUpdate
     }
 
     /**
-     * Local operator-only admission reconciliation. This never restores code,
-     * alters a migration ledger or declares an unknown engine result safe.
+     * Reconcile an idle admission without replaying Stage/Finish. A terminal
+     * engine result must first be independently proved by the existing
+     * private recovery CLI, then acknowledged durably under both locks.
      *
      * @return array<string,mixed>
      */
@@ -250,41 +248,138 @@ final class OnlineUpdate
                 'to' => $record['to'] ?? null, 'id' => $record['id'] ?? null,
                 'reconcilable' => false,
             ];
-            $unstarted = in_array($record['phase'], ['queued', 'downloading'], true);
-            $cleanup = $record['phase'] === 'cleanup-required';
-            if (! $unstarted && ! $cleanup) {
+            $id = $record['id'] ?? null;
+            if (! is_string($id) || preg_match('/^[a-f0-9]{32}$/D', $id) !== 1) {
+                throw new UpdateFailure('The private online journal identity is invalid.');
+            }
+            if (in_array($record['phase'], ['completed', 'failed'], true)) {
+                return $receipt;
+            }
+            $engine = $this->engineState();
+            if ($engine !== null) {
+                if (! in_array($engine['phase'] ?? null, ['completed', 'recovery-completed'], true)) {
+                    if ($apply) {
+                        throw new UpdateFailure('Stage, recovery or postflight is still uncertain. Follow the existing engine recovery procedure; no cleanup is permitted.');
+                    }
+
+                    return $receipt;
+                }
+                $proof = $this->checkTerminal();
+                $receipt['reconcilable'] = true;
+                $receipt['outcome'] = $proof['outcome'];
                 if ($apply) {
-                    throw new UpdateFailure('No safely reconcilable online admission. Follow the existing engine recovery procedure for an uncertain Stage or migration.');
+                    $this->removeAdmissionScratch($id);
+                    $this->settleTerminal($record, $proof);
+                    $receipt['phase'] = $record['phase'];
                 }
 
                 return $receipt;
             }
 
-            $version = $unstarted ? ($record['from'] ?? null) : ($record['to'] ?? null);
-            $id = $record['id'] ?? null;
-            if (! is_string($version) || ! is_string($id) || preg_match('/^[a-f0-9]{32}$/D', $id) !== 1) {
-                throw new UpdateFailure('The private online journal identity is invalid.');
+            $unstarted = in_array($record['phase'], ['queued', 'downloading'], true);
+            $outcome = $record['terminal_outcome'] ?? null;
+            $cleanup = $record['phase'] === 'cleanup-required'
+                && in_array($outcome, ['completed', 'recovered'], true)
+                && is_string($record['terminal_engine_sha256'] ?? null)
+                && preg_match('/^[a-f0-9]{64}$/D', $record['terminal_engine_sha256']) === 1;
+            if (! $unstarted && ! $cleanup) {
+                if ($apply) {
+                    throw new UpdateFailure('No safely reconcilable online admission. A missing engine journal or installed VERSION alone cannot establish a terminal outcome.');
+                }
+
+                return $receipt;
+            }
+            $version = $unstarted || $outcome === 'recovered' ? ($record['from'] ?? null) : ($record['to'] ?? null);
+            if (! is_string($version)) {
+                throw new UpdateFailure('The private online journal version is invalid.');
             }
             $this->assertUnstaged($version);
             $receipt['reconcilable'] = true;
             if ($apply) {
-                $scratch = $this->base.'/.gateway-online-update-'.$id;
-                if (is_link($scratch)) {
-                    throw new UpdateFailure('The private download staging identity is unsafe.');
-                }
-                if (is_dir($scratch)) {
-                    $this->removeScratch($scratch);
-                }
-                $this->phase($record, $unstarted ? 'failed' : 'completed',
+                $this->removeAdmissionScratch($id);
+                $this->phase($record, $unstarted || $outcome === 'recovered' ? 'failed' : 'completed',
                     $unstarted
                         ? 'The local operator reconciled an interrupted pre-staging attempt. No engine staging or migration state was present.'
-                        : 'The local operator reconciled the retained cleanup after the previously verified update and HTTP health.');
+                        : $this->terminalMessage((string) $outcome));
                 $receipt['phase'] = $record['phase'];
             }
 
             return $receipt;
         } finally {
             $this->release($lock);
+        }
+    }
+
+    /** @return array<string,mixed> */
+    private function checkTerminal(): array
+    {
+        $script = $this->base.'/update/Recover.php';
+        if (! is_file($script) || is_link($script)) {
+            throw new UpdateFailure('The existing private engine recovery command is unavailable.');
+        }
+        $process = proc_open([PHP_BINARY, $script, '--check-online-terminal'], [
+            0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w'],
+        ], $pipes, $this->base);
+        if (! is_resource($process)) {
+            throw new UpdateFailure('Could not launch the independent terminal recovery check.');
+        }
+        $output = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        if (proc_close($process) !== 0 || ! is_string($output)
+            || preg_match('/^ONLINE_TERMINAL_PROOF=(.+)$/m', $output, $match) !== 1) {
+            throw new UpdateFailure('Terminal engine proof, backup, migration ledger or HTTP readiness could not be verified. Inspect php update/Recover.php --check-online-terminal as the site worker.');
+        }
+        $proof = json_decode($match[1], true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($proof)) {
+            throw new UpdateFailure('The terminal recovery proof is invalid.');
+        }
+
+        return $proof;
+    }
+
+    /** @param array<string,mixed> $record
+     * @param  array<string,mixed>|null  $proof
+     */
+    private function settleTerminal(array &$record, ?array $proof): void
+    {
+        $script = $this->base.'/update/WebUpdater.php';
+        if (! is_file($script) || is_link($script)) {
+            throw new UpdateFailure('The retained engine is unavailable for terminal cleanup.');
+        }
+        require_once $script;
+        $engine = new WebUpdater($this->base, $this->base.'/update');
+        $warning = $engine->finalizeOnlineTerminal($record, $proof, function (array $verified) use (&$record): void {
+            // A durable acknowledgement precedes any engine cleanup. If
+            // cleanup or its response is interrupted, the verified outcome
+            // survives without a second migration or a blind journal reset.
+            $record['terminal_outcome'] = $verified['outcome'];
+            $record['terminal_engine_sha256'] = $verified['state_sha256'];
+            $this->phase($record, 'cleanup-required', 'Terminal engine outcome and HTTP readiness verified; cleanup is outstanding.');
+        });
+        $outcome = (string) $record['terminal_outcome'];
+        if ($warning !== null || $this->engineState() !== null || is_dir($this->base.'/update') || is_dir($this->base.'/public/update')) {
+            $this->phase($record, 'cleanup-required', $this->terminalMessage($outcome).' '.($warning ?? 'Temporary staging remains; operator cleanup is required.'));
+
+            return;
+        }
+        $this->phase($record, $outcome === 'recovered' ? 'failed' : 'completed', $this->terminalMessage($outcome));
+    }
+
+    private function terminalMessage(string $outcome): string
+    {
+        return $outcome === 'recovered'
+            ? 'Previous managed runtime restored; unchanged migration ledger and public HTTP readiness verified. Original recovery backups retained.'
+            : 'Update engine, maintenance exit and public HTTP health verified.';
+    }
+
+    private function removeAdmissionScratch(string $id): void
+    {
+        $scratch = $this->base.'/.gateway-online-update-'.$id;
+        if (is_link($scratch)) {
+            throw new UpdateFailure('The private download staging identity is unsafe.');
+        }
+        if (is_dir($scratch)) {
+            $this->removeScratch($scratch);
         }
     }
 
@@ -306,11 +401,18 @@ final class OnlineUpdate
     private function engineState(): ?array
     {
         $path = $this->base.'/storage/app/private/update-state.json';
-        if (! file_exists($path)) {
+        if (! file_exists($path) && ! is_link($path)) {
             return null;
         }
+        if (is_link($path) || ! is_file($path)) {
+            throw new UpdateFailure('The engine journal is unsafe.');
+        }
+        $state = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($state) || ! is_string($state['phase'] ?? null)) {
+            throw new UpdateFailure('The engine journal is invalid.');
+        }
 
-        return json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+        return $state;
     }
 
     /** Validate all archive paths/types before extracting any member. */

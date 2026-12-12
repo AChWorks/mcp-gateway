@@ -173,10 +173,31 @@ try {
     file_put_contents($journal, json_encode($record, JSON_THROW_ON_ERROR));
     check(! $updater->reconcile(false)['reconcilable'], 'Uncertain Stage declared safe.');
     refused(fn () => $updater->reconcile(true), 'Uncertain Stage reconciliation accepted.');
+    // An installed target alone is not evidence of a terminal update.
     $record['phase'] = 'cleanup-required';
     file_put_contents($journal, json_encode($record, JSON_THROW_ON_ERROR));
     file_put_contents($root.'/VERSION', "3.6.0\n");
+    check(! $updater->reconcile(false)['reconcilable'], 'A cleanup record without engine evidence was accepted.');
+    refused(fn () => $updater->reconcile(true), 'Cleanup without engine evidence was accepted.');
+    $record['terminal_outcome'] = 'completed';
+    $record['terminal_engine_sha256'] = str_repeat('b', 64);
+    file_put_contents($journal, json_encode($record, JSON_THROW_ON_ERROR));
     check($updater->reconcile(true)['phase'] === 'completed', 'Verified cleanup reconciliation failed.');
+    $record['terminal_outcome'] = 'recovered';
+    file_put_contents($journal, json_encode($record, JSON_THROW_ON_ERROR));
+    file_put_contents($root.'/VERSION', "3.5.0\n");
+    check($updater->reconcile(true)['phase'] === 'failed', 'Verified recovery cleanup did not restore a retryable baseline.');
+    unset($record['terminal_outcome'], $record['terminal_engine_sha256']);
+    $record['phase'] = 'attention';
+    file_put_contents($journal, json_encode($record, JSON_THROW_ON_ERROR));
+    $enginePath = $root.'/storage/app/private/update-state.json';
+    foreach (['files-replaced', 'migrate', 'failed-after-migration-start', 'recovery-http-unverified', 'failed-before-migration-backup'] as $phase) {
+        file_put_contents($enginePath, json_encode(['phase' => $phase], JSON_THROW_ON_ERROR));
+        check(! $updater->reconcile(false)['reconcilable'], 'Uncertain engine phase accepted: '.$phase);
+        refused(fn () => $updater->reconcile(true), 'Uncertain engine phase reconciled: '.$phase);
+        check(is_file($enginePath), 'Uncertain engine evidence was removed.');
+    }
+    unlink($enginePath);
 
 } finally {
     $remove = static function (string $path) use (&$remove): void {

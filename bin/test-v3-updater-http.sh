@@ -4,6 +4,7 @@
 set -euo pipefail
 [[ $# -eq 4 ]] || { echo "Usage: $0 <site> <temp> <from> <to>" >&2; exit 2; }
 site="$1"; tmp="$2"; from="$3"; to="$4"
+root="$(cd "$(dirname "$0")/.." && pwd)"
 [[ "$from" == 3.* && "$to" == 3.* && -f "$site/artisan" && -f "$site/public/update/index.php" ]] || exit 2
 python3 "$(dirname "$0")/test-v3-updater-http-diagnostics.py" --self-test
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
@@ -20,7 +21,7 @@ runtime_identity() {
 baseline_identity="$(runtime_identity "$site")"
 target_identity="$(runtime_identity "$site/update/payload")"
 [[ "$baseline_identity" != unavailable && "$target_identity" != unavailable ]]
-cat > "$tmp/router.php" <<'PHP'
+cat > "$tmp/runtime-receipt.php" <<'PHP'
 <?php
 require __DIR__.'/runtime-identity.php';
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
@@ -50,6 +51,11 @@ if ($path === '/up') {
     ], JSON_THROW_ON_ERROR));
 }
 
+PHP
+cat > "$tmp/router.php" <<'PHP'
+<?php
+require __DIR__.'/runtime-receipt.php';
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?: '/';
 $file = rtrim($_SERVER['DOCUMENT_ROOT'], '/').$path;
 if ($path !== '/' && (is_file($file) || is_dir($file))) return false;
 require $_SERVER['DOCUMENT_ROOT'].'/index.php';
@@ -64,9 +70,30 @@ case "${UPDATE_TEST_HTTP_OPCACHE_PROFILE:-native}" in
   disabled) php_args=(-d opcache.enable=0) ;;
   *) echo "Unknown disposable HTTP OPcache profile" >&2; exit 2 ;;
 esac
-(cd "$site" && exec php "${php_args[@]}" -S "127.0.0.1:$port" -t public "$tmp/router.php") >"$tmp/http.log" 2>&1 &
-pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+php_pid="" tls_pid=""
+stop_http_fixture() {
+  for p in "$tls_pid" "$php_pid"; do
+    if [[ -n "$p" ]]; then kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true; fi
+  done
+}
+trap stop_http_fixture EXIT
+native_nginx="${GATEWAY_MANUAL_QA_WEB:-builtin}"
+case "$native_nginx" in
+  builtin)
+    (cd "$site" && exec php "${php_args[@]}" -S "127.0.0.1:$port" -t public "$tmp/router.php") >"$tmp/http.log" 2>&1 &
+    php_pid=$!
+    ;;
+  nginx)
+    tls_port="$port"
+    base="https://127.0.0.1:$tls_port"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+      -addext 'subjectAltName=IP:127.0.0.1' -keyout "$tmp/key.pem" -out "$tmp/cert.pem" >/dev/null 2>&1
+    curl() { command curl --cacert "$tmp/cert.pem" "$@"; }
+    source "$root/tests/Support/updater-nginx-fixture.sh"
+    UPDATER_QA_LOG="$tmp/http.log" start_updater_nginx
+    ;;
+  *) echo "Unknown manual QA web profile." >&2; exit 2 ;;
+esac
 
 ready=0
 for i in {1..50}; do
@@ -81,6 +108,21 @@ case "${UPDATE_TEST_HTTP_OPCACHE_PROFILE:-native}" in
   disabled) grep -F '"cache_enabled":false' <<< "$profile" >/dev/null ;;
 esac
 grep -F "Synthetic loaded runtime health $baseline_identity" "$tmp/http.log" >/dev/null
+if [[ "$native_nginx" == nginx && ! -f "$site/public/update.php" ]]; then
+  # Existing v3.5.x before first adoption: temporarily hold only the
+  # freshly extracted test staging. The maintained routing must preserve
+  # 410 for old unstaged installs, then use the exact temporary entry.
+  mv "$site/update" "$tmp/qa-held-update"
+  mv "$site/public/update" "$tmp/qa-held-public-update"
+  [[ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base/update/")" == 410 ]]
+  [[ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base/update")" == 301 ]]
+  for path in /install /install/ /install.php; do
+    [[ "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' "$base$path")" == 302 ]]
+  done
+  mv "$tmp/qa-held-update" "$site/update"
+  mv "$tmp/qa-held-public-update" "$site/public/update"
+  echo "PASS: maintained Nginx routing preserves old unstaged 410 and installer."
+fi
 
 csrf_from() { grep -o 'name="_token" value="[^"]*"' "$1" | head -n 1 | sed -E 's/.*value="([^"]*)"/\1/'; }
 login() {
@@ -244,7 +286,9 @@ echo "PASS: v3 authenticated HTTP update, guest/role/stale denial, CSRF, cookies
 # auth and denial without depending on the live GitHub release catalog.
 if [[ -f "$site/public/update.php" ]]; then
   [[ "$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/update/")" == 302 ]]
-  [[ "$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/update")" == 303 ]]
+  slash_code=303
+  if [[ "$native_nginx" == nginx ]]; then slash_code=301; fi
+  [[ "$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/update")" == "$slash_code" ]]
   [[ "$(curl -sS --max-time 20 -H "$proto" -b "$tmp/operator.cookies" -o /dev/null -w '%{http_code}' "$base/update/")" == 403 ]]
   [[ "$(curl -sS --max-time 20 -H "$proto" -H "Cookie: $cookies" --data-urlencode 'action=online-start' --data-urlencode '_token=invalid' -o /dev/null -w '%{http_code}' "$base/update/")" == 419 ]]
   [[ ! -e "$site/storage/app/private/online-update.json" && ! -e "$site/update" && ! -e "$site/public/update" ]]

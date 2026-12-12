@@ -265,12 +265,12 @@ final class WebUpdater
     }
 
     /** @return array{from:string,to:string,cleanup_warning:?string,state_retained:bool} */
-    public function finish(string $browserToken, string $continuation): array
+    public function finish(string $browserToken, string $continuation, bool $retainTerminal = false): array
     {
-        return $this->withExecutionLock(fn (): array => $this->timed('finish-total', fn (): array => $this->finishLocked($browserToken, $continuation)));
+        return $this->withExecutionLock(fn (): array => $this->timed('finish-total', fn (): array => $this->finishLocked($browserToken, $continuation, $retainTerminal)));
     }
 
-    private function finishLocked(string $browserToken, string $continuation): array
+    private function finishLocked(string $browserToken, string $continuation, bool $retainTerminal): array
     {
         $state = $this->readState();
         $this->assertContinuation($state, $browserToken, $continuation);
@@ -368,7 +368,7 @@ final class WebUpdater
         return [
             'from' => $from,
             'to' => $to,
-            'cleanup_warning' => $this->finishSuccessfulUpdate($state, $to),
+            'cleanup_warning' => $this->finishSuccessfulUpdate($state, $to, $retainTerminal),
             'state_retained' => is_file($this->statePath()),
         ];
     }
@@ -380,7 +380,7 @@ final class WebUpdater
      *
      * @param  array<string,mixed>  $state
      */
-    private function finishSuccessfulUpdate(array $state, string $to): ?string
+    private function finishSuccessfulUpdate(array $state, string $to, bool $retainTerminal = false): ?string
     {
         $warnings = [];
         $state['phase'] = 'completed';
@@ -393,8 +393,23 @@ final class WebUpdater
             error_log('MCP Gateway updater completion marker write failed after successful postflight.');
         }
 
+        // The independent worker must durably acknowledge the engine's terminal
+        // result before its evidence or staging can disappear. A lost Finish
+        // response must not strand an otherwise verified installation.
+        if ($retainTerminal) {
+            return $warnings === [] ? null : implode(' ', $warnings);
+        }
+
+        return $this->cleanupTerminal($to, $warnings);
+    }
+
+    /** @param list<string> $warnings */
+    private function cleanupTerminal(string $to, array $warnings = [], bool $recovered = false): ?string
+    {
         try {
-            $this->pruneBackups();
+            if (! $recovered) {
+                $this->pruneBackups();
+            }
         } catch (Throwable) {
             $warnings[] = 'Old code backups could not be pruned; operator cleanup is required.';
             error_log('MCP Gateway updater backup pruning failed after successful postflight.');
@@ -408,7 +423,7 @@ final class WebUpdater
         }
 
         try {
-            $cleanupWarning = $this->cleanupUpdater($to);
+            $cleanupWarning = $this->cleanupUpdater($to, ! $recovered);
             if ($cleanupWarning !== null) {
                 $warnings[] = $cleanupWarning;
             }
@@ -627,30 +642,7 @@ final class WebUpdater
         // source of prior script identity during Owner-only recovery.
         $this->assertManagedMutationPreflight($backup);
 
-        // The original source's migration files define the exact pre-upgrade
-        // ledger. If DDL may have begun without ledger completion, the
-        // updater's write-ahead migration_started=true forbids this path.
-        if ($this->recoveryLedgerReader === null && ! Schema::hasTable('migrations')) {
-            throw new RuntimeException('Migration ledger is absent; operator reconciliation required.');
-        }
-        $expected = [];
-        foreach (glob($backup.'/files/database/migrations/*.php') ?: [] as $path) {
-            if (is_link($path) || ! is_file($path)) {
-                throw new RuntimeException('Backup contains an invalid migration path.');
-            }
-            $expected[] = basename($path, '.php');
-        }
-        $actual = $this->recoveryLedgerReader !== null
-            ? ($this->recoveryLedgerReader)($backup)
-            : DB::table('migrations')->pluck('migration')->all();
-        if ($expected === [] || ! is_array($actual) || count($actual) !== count(array_unique($actual))) {
-            throw new RuntimeException('Migration ledger cannot prove the original schema state.');
-        }
-        sort($expected, SORT_STRING);
-        sort($actual, SORT_STRING);
-        if ($actual !== $expected) {
-            throw new RuntimeException('Database migration ledger differs from the old runtime. No automatic code rollback is permitted.');
-        }
+        $this->assertMigrationLedgerMatches($backup.'/files/database/migrations', $backup);
 
         if ($phase === 'files-replaced') {
             $this->assertInstalledRuntimeMatchesPackage($to);
@@ -667,6 +659,140 @@ final class WebUpdater
 
         return ['phase' => $phase, 'from' => $from, 'to' => $to, 'backup' => $backup,
             'ready' => true];
+    }
+
+    private function assertMigrationLedgerMatches(string $directory, string $backup): void
+    {
+        // The verified release's migration files define its exact ledger.
+        // A matching ledger alone never proves an interrupted DDL outcome;
+        // callers must first establish their engine phase boundary.
+        if ($this->recoveryLedgerReader === null && ! Schema::hasTable('migrations')) {
+            throw new RuntimeException('Migration ledger is absent; operator reconciliation required.');
+        }
+        $expected = [];
+        foreach (glob($directory.'/*.php') ?: [] as $path) {
+            if (is_link($path) || ! is_file($path)) {
+                throw new RuntimeException('Migration proof contains an invalid migration path.');
+            }
+            $expected[] = basename($path, '.php');
+        }
+        $actual = $this->recoveryLedgerReader !== null
+            ? ($this->recoveryLedgerReader)($backup)
+            : DB::table('migrations')->pluck('migration')->all();
+        if ($expected === [] || ! is_array($actual) || count($actual) !== count(array_unique($actual))) {
+            throw new RuntimeException('Migration ledger cannot prove the expected schema state.');
+        }
+        sort($expected, SORT_STRING);
+        sort($actual, SORT_STRING);
+        if ($actual !== $expected) {
+            throw new RuntimeException('Database migration ledger differs from the expected runtime. No automatic code rollback or terminal reconciliation is permitted.');
+        }
+
+    }
+
+    /**
+     * Reuse the existing snapshot, manifest, ledger and execution lock to
+     * prove a terminal engine outcome. The proof is bound to this exact
+     * online admission and journal; VERSION/HTTP alone never suffice.
+     *
+     * @param  array<string,mixed>  $identity
+     * @return array<string,mixed>
+     */
+    public function onlineTerminalEvidence(array $identity): array
+    {
+        return $this->withExecutionLock(fn (): array => $this->onlineTerminalEvidenceLocked($identity, true));
+    }
+
+    /**
+     * Only the coordinator acknowledges the verified outcome before cleanup.
+     * Local reconciliation supplies the fresh private recovery CLI proof;
+     * ordinary Finish has just completed the engine and HTTP checks.
+     *
+     * @param  array<string,mixed>  $identity
+     * @param  array<string,mixed>|null  $proof
+     */
+    public function finalizeOnlineTerminal(array $identity, ?array $proof, \Closure $beforeCleanup): ?string
+    {
+        return $this->withExecutionLock(function () use ($identity, $proof, $beforeCleanup): ?string {
+            $current = $this->onlineTerminalEvidenceLocked($identity, false);
+            if (($proof === null && $current['outcome'] !== 'completed')
+                || ($proof !== null && $proof !== $current)) {
+                throw new RuntimeException('The verified terminal engine outcome changed. Repeat the read-only proof, not the update.');
+            }
+            $beforeCleanup($current);
+
+            // Recovery preserves both the original snapshot and forensic
+            // archive; only the already reconciled staging is removable.
+            return $this->cleanupTerminal($current['to'], recovered: $current['outcome'] === 'recovered');
+        });
+    }
+
+    /**
+     * @param  array<string,mixed>  $identity
+     * @return array<string,mixed>
+     */
+    private function onlineTerminalEvidenceLocked(array $identity, bool $verifyLedger): array
+    {
+        $path = $this->statePath();
+        if (is_link($path) || is_link($this->basePath.'/storage/framework/down')
+            || file_exists($this->basePath.'/storage/framework/down')) {
+            throw new RuntimeException('Terminal reconciliation requires a safe journal and confirmed maintenance exit.');
+        }
+        $state = $this->readState();
+        $from = $this->requireStateString($state, 'from');
+        $to = $this->requireStateString($state, 'to');
+        $hash = $this->requireStateString($state, 'browser_token_hash');
+        if (($identity['from'] ?? null) !== $from || ($identity['to'] ?? null) !== $to
+            || ! is_string($identity['browser_hash'] ?? null) || ! hash_equals($hash, $identity['browser_hash'])) {
+            throw new RuntimeException('The terminal engine journal does not belong to this online admission.');
+        }
+        $phase = $state['phase'] ?? null;
+        $recovered = $phase === 'recovery-completed' && ($state['migration_started'] ?? null) === false
+            && is_int($state['recovery_http_verified_at'] ?? null) && $state['recovery_http_verified_at'] > 0;
+        $completed = $phase === 'completed' && ($state['migration_started'] ?? null) === true
+            && is_int($state['postflight_completed_at'] ?? null) && $state['postflight_completed_at'] > 0;
+        if (! $recovered && ! $completed) {
+            throw new RuntimeException('Stage, recovery or postflight is still uncertain. No terminal cleanup is permitted.');
+        }
+
+        $backup = $this->requireStateString($state, 'backup');
+        $root = realpath($this->basePath.'/storage/app/private/update-backups');
+        $resolved = realpath($backup);
+        if ($root === false || $resolved === false || dirname($resolved) !== $root || $backup !== $resolved || is_link($backup)
+            || $this->readVersion($this->packagePath.'/UPDATE_VERSION', 'Terminal UPDATE_VERSION') !== $to) {
+            throw new RuntimeException('The retained backup or package identity cannot be reconciled.');
+        }
+        if ($recovered && $verifyLedger) {
+            // Includes original DB identity, snapshot, ledger and restored files.
+            $this->preMigrationRecoveryPlan($state);
+        } else {
+            $this->assertPackageIntegrity();
+            $this->assertBackupCredible($backup, $from, $to);
+            if ($recovered) {
+                $this->assertRestoredRuntimeMatchesBackup($backup, true);
+            } else {
+                $this->assertInstalledRuntimeMatchesPackage($to, true);
+                if ($verifyLedger) {
+                    $this->assertMigrationLedgerMatches($this->packagePath.'/payload/database/migrations', $backup);
+                }
+            }
+        }
+        $installed = $recovered ? $from : $to;
+        if ($this->readVersion($this->basePath.'/VERSION', 'Terminal installed VERSION') !== $installed) {
+            throw new RuntimeException('The installed runtime does not match the verified terminal outcome.');
+        }
+
+        $digest = hash_file('sha256', $path);
+        if (! is_string($digest)) {
+            throw new RuntimeException('The terminal engine journal could not be bound to its verified outcome.');
+        }
+
+        return [
+            'outcome' => $recovered ? 'recovered' : 'completed',
+            'from' => $from, 'to' => $to, 'installed' => $installed,
+            'state_sha256' => $digest,
+            'backup' => $backup,
+        ];
     }
 
     private function assertRestoredRuntimeMatchesBackup(string $backup, bool $allowGeneratedCache = false): void
@@ -1129,7 +1255,7 @@ final class WebUpdater
         }
     }
 
-    private function assertInstalledRuntimeMatchesPackage(string $targetVersion): void
+    private function assertInstalledRuntimeMatchesPackage(string $targetVersion, bool $allowGeneratedCache = false): void
     {
         if ($this->readVersion($this->basePath.'/VERSION', 'Installed VERSION') !== $targetVersion) {
             throw new RuntimeException('Installed managed runtime version does not match the update target.');
@@ -1146,6 +1272,11 @@ final class WebUpdater
             }
 
             $relative = $match[2];
+            // Postflight may legitimately regenerate these non-authoritative
+            // cache manifests; the pre-migration check remains byte-exact.
+            if ($allowGeneratedCache && in_array($relative, ['bootstrap/cache/packages.php', 'bootstrap/cache/services.php'], true)) {
+                continue;
+            }
             $target = str_starts_with($relative, 'public/')
                 ? $this->basePath.'/public/'.substr($relative, strlen('public/'))
                 : $this->basePath.'/'.$relative;
@@ -1338,12 +1469,12 @@ final class WebUpdater
         }
     }
 
-    private function cleanupUpdater(string $version): ?string
+    private function cleanupUpdater(string $version, bool $removeUpload = true): ?string
     {
         $warning = null;
         $canonicalZip = $this->basePath.'/mcp-gateway-update-v'.$version.'.zip';
 
-        foreach ([$canonicalZip, $canonicalZip.'.sha256'] as $file) {
+        foreach ($removeUpload ? [$canonicalZip, $canonicalZip.'.sha256'] : [] as $file) {
             if (is_file($file) && ! @unlink($file)) {
                 $warning = 'Update completed, but the uploaded release ZIP/checksum could not be removed automatically.';
             }

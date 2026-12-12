@@ -169,7 +169,9 @@ jobs:
           UPDATE_TEST_DB_DATABASE: mcp_gateway_test
           UPDATE_TEST_DB_USERNAME: mcp_gateway
           UPDATE_TEST_DB_PASSWORD: test-password
-        run: bash bin/test-v3-online-updater.sh "dist/$RUNTIME_PACKAGE.zip" dist/mcp-gateway-update-ci.zip
+        run: |
+          bash bin/test-v3-online-updater.sh "dist/$RUNTIME_PACKAGE.zip" dist/mcp-gateway-update-ci.zip
+          GATEWAY_ONLINE_QA_RECOVERY=1 bash bin/test-v3-online-updater.sh "dist/$RUNTIME_PACKAGE.zip" dist/mcp-gateway-update-ci.zip
 
       - name: Prepare owner-test candidate artifacts
         if: github.event_name == 'pull_request' && steps.version_policy.outputs.is_candidate == 'true'
