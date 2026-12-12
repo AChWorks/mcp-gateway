@@ -101,6 +101,42 @@ final class ArvanApiConnectorTest extends TestCase
         }
     }
 
+    public function test_registered_arvan_operations_preserve_long_paths_and_provider_rejection(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $base = 'https://api.example.test/cdn/4.0';
+        $prefix = '/objects/';
+        $paths = [];
+        foreach ([1023, 1024, 1025, 2049] as $length) {
+            $paths[] = $prefix.str_repeat('x', $length - strlen($prefix));
+        }
+        $paths[] = $prefix.rawurlencode(str_repeat("\u{4E2D}", 340).'.txt');
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls, $base, $paths) {
+            $calls[] = $request->url();
+            self::assertTrue($request->hasHeader('Authorization', 'Apikey '.self::KEY));
+
+            return $request->url() === $base.$paths[4].'/provider-limit'
+                ? Http::response(['error' => 'provider URI limit'], 414)
+                : Http::response(['ok' => true]);
+        });
+        $api = app(ArvanApiOperations::class);
+        foreach ($paths as $path) {
+            $result = $api->execute($owner, $target->target_id, 'GET', $path);
+            self::assertTrue($result['ok'], json_encode($result));
+        }
+        $failedPath = $paths[4].'/provider-limit';
+        $failure = $api->execute($owner, $target->target_id, 'GET', $failedPath);
+        self::assertFalse($failure['ok']);
+        self::assertSame('upstream_http_error', $failure['error']['code']);
+        self::assertSame([...array_map(static fn (string $path): string => $base.$path, $paths), $base.$failedPath], $calls);
+        Http::assertSentCount(6);
+        $events = DB::table('activity_events')->where('operation', 'arvan-api-request')->get();
+        self::assertCount(6, $events);
+        self::assertStringContainsString(hash('sha256', $failedPath), (string) json_encode($events));
+        self::assertStringNotContainsString(self::KEY, (string) json_encode($events));
+    }
+
     public function test_long_unicode_catalog_search_uses_bounded_pages_without_artificial_filter_ceiling(): void
     {
         [$target, $owner] = $this->fixture();

@@ -153,7 +153,7 @@ final readonly class ArvanApiOperations
         }
         if (! preg_match('/^[A-Z][A-Z0-9-]*$/D', $method)
             || in_array($method, ['CONNECT', 'TRACE'], true)
-            || $path === '' || strlen($path) > 1024
+            || $path === ''
             || ($bodyJson !== null && ! json_validate($bodyJson))) {
             return $this->failed($operation, $target, 'invalid_input');
         }

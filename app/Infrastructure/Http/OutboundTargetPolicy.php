@@ -102,6 +102,21 @@ final class OutboundTargetPolicy
 
     public function validate(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
     {
+        return $this->validateHttpsUrl($url, $maxLength, $deadlineNs);
+    }
+
+    /**
+     * Ordinary registered API operations carry a dynamic path, not a
+     * persisted endpoint identity. The incoming request budget and actual
+     * HTTP/provider capacity still apply; all destination checks are shared.
+     */
+    public function validateApiOperationUrl(string $url, ?int $deadlineNs = null): ValidatedOutboundUrl
+    {
+        return $this->validateHttpsUrl($url, null, $deadlineNs);
+    }
+
+    private function validateHttpsUrl(string $url, ?int $maxLength, ?int $deadlineNs): ValidatedOutboundUrl
+    {
         $parts = $this->parseHttpsUrl($url, $maxLength);
         $canonical = $this->buildUrl($parts, false);
         $addresses = $this->resolvePublicAddresses($parts['host'], $deadlineNs);
@@ -143,10 +158,10 @@ final class OutboundTargetPolicy
     /**
      * @return array{host:string,port?:int,path:string}
      */
-    private function parseHttpsUrl(string $url, int $maxLength): array
+    private function parseHttpsUrl(string $url, ?int $maxLength): array
     {
         $url = trim($url);
-        if ($url === '' || strlen($url) > $maxLength || preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
+        if ($url === '' || ($maxLength !== null && strlen($url) > $maxLength) || preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
             throw new UnsafeOutboundTarget('Outbound target URL is invalid.', 'invalid_url');
         }
 

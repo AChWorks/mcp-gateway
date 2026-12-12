@@ -215,6 +215,8 @@ final class TargetTransferCapabilitiesTest extends TestCase
             $context = $handlers->targetContext($owner, $target->target_id)['target'];
             $capacity = $context['operation_capacity'];
             self::assertSame('single_ordinary_gateway_api_request', $capacity['scope']);
+            self::assertArrayHasKey('encoded_path_max_bytes', $capacity);
+            self::assertNull($capacity['encoded_path_max_bytes']);
             self::assertSame(65536, $capacity['encoded_query_max_bytes']);
             self::assertSame(1500000, $capacity['buffered_response_max_bytes']);
             self::assertSame(9, $capacity['request_timeout_seconds']);

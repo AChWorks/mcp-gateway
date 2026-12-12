@@ -298,6 +298,38 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSentCount(5);
     }
 
+    public function test_registered_api_operation_preserves_long_encoded_paths_and_provider_rejection(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $base = 'https://api.example.test/v1';
+        $prefix = '/objects/';
+        $paths = [];
+        foreach ([2047, 2048, 2049] as $length) {
+            $paths[] = $prefix.str_repeat('x', $length - strlen($base) - strlen($prefix));
+        }
+        $name = str_repeat("\u{4E2D}", 340).'.txt';
+        self::assertSame(1024, strlen($name));
+        $paths[] = $prefix.rawurlencode($name);
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls, $base, $paths) {
+            $calls[] = $request->url();
+
+            return $request->url() === $base.$paths[3].'/provider-limit'
+                ? Http::response(['error' => 'provider URI limit'], 414)
+                : Http::response(['ok' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        foreach ($paths as $path) {
+            $result = $ops->execute($owner, $target->target_id, 'GET', $path);
+            self::assertTrue($result['ok'], json_encode($result));
+        }
+        $failure = $ops->execute($owner, $target->target_id, 'GET', $paths[3].'/provider-limit');
+        self::assertFalse($failure['ok']);
+        self::assertSame(414, $failure['http_status']);
+        self::assertSame([...array_map(static fn (string $path): string => $base.$path, $paths), $base.$paths[3].'/provider-limit'], $calls);
+        Http::assertSentCount(5);
+    }
+
     public function test_api_query_capacity_is_configurable_and_reports_actual_encoded_boundaries(): void
     {
         [$target, $owner] = $this->fixture([
@@ -508,9 +540,12 @@ final class RestApiConnectorTest extends TestCase
                 'parameters' => [['name' => 'id', 'in' => 'path', 'required' => true, 'schema' => ['type' => 'string']],
                     ['name' => 'tag', 'in' => 'query', 'style' => 'form', 'explode' => true, 'schema' => ['type' => 'array', 'items' => ['type' => 'string']]]],
                 'responses' => ['200' => ['description' => 'OK']]]]]];
+        $longId = str_repeat("\u{4E2D}", 340).'.txt';
+        $longUrl = 'https://api.example.test/v1/items/'.rawurlencode($longId).'?tag=a&tag=b';
         Http::fake([
             'https://spec.example.test/api.json' => fn () => Http::response($document),
             'https://api.example.test/v1/items/alpha?tag=a&tag=b' => fn () => Http::response(['ok' => true]),
+            $longUrl => fn () => Http::response(['ok' => true]),
         ]);
         $operations = app(RestApiOperations::class);
         $catalog = $operations->catalog($owner, $target->target_id);
@@ -525,6 +560,11 @@ final class RestApiConnectorTest extends TestCase
         ]);
         self::assertTrue($result['ok'], json_encode($result));
         Http::assertSent(fn (Request $r) => $r->url() === 'https://api.example.test/v1/items/alpha?tag=a&tag=b');
+        $longResult = $operations->execute($owner, $target->target_id, 'GET', '/items/{id}', [
+            'parameters' => ['path' => ['id' => $longId], 'query' => ['tag' => ['a', 'b']]],
+        ]);
+        self::assertTrue($longResult['ok'], json_encode($longResult));
+        Http::assertSent(fn (Request $r) => $r->url() === $longUrl);
     }
 
     public function test_swagger_and_openapi_query_defaults_preserve_exact_wire_bytes(): void

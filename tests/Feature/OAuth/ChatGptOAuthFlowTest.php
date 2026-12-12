@@ -1222,6 +1222,7 @@ final class ChatGptOAuthFlowTest extends TestCase
         $modernSchemas = array_column((array) $modernTools->json('result.tools'), 'inputSchema', 'name');
         self::assertSame(['type' => 'string'], $modernSchemas['arvan-api-catalog']['properties']['search']);
         self::assertSame(100, $modernSchemas['arvan-api-catalog']['properties']['limit']['maximum']);
+        self::assertSame(['type' => 'string', 'minLength' => 1], $modernSchemas['arvan-api-request']['properties']['path']);
 
         $modernCall = $this->withHeaders([
             ...$mcpHeaders,
@@ -1260,7 +1261,7 @@ final class ChatGptOAuthFlowTest extends TestCase
                 'arguments' => [
                     'target_id' => 'unassigned-arvan-cloud',
                     'method' => 'GET',
-                    'path' => '/domains',
+                    'path' => '/domains/'.str_repeat('x', 3072),
                 ],
                 '_meta' => $modernMeta,
             ],
