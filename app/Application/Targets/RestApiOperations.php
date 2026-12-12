@@ -18,6 +18,7 @@ use App\Infrastructure\Http\Api\ApiOperationParameters;
 use App\Infrastructure\Http\Api\ApiParameterSerializer;
 use App\Infrastructure\Http\Api\ApiResponseProjection;
 use App\Infrastructure\Http\Api\ApiWireParameters;
+use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
@@ -111,6 +112,15 @@ final readonly class RestApiOperations
             $page = $this->catalog->page($references->root(), $offset, $limit, summaryOnly: $summaryOnly, exactMethod: $exactMethod,
                 exactPath: $exactPath, summaryFilter: $summaryFilter, withProjection: true, includeWireMetadata: true, references: $references);
             $guard();
+            // Partial catalog coverage is usable, but retain the first
+            // representation failure for the host operator independently
+            // from the public projection and successful catalog Activity.
+            $inspection = $references->referenceEvidence(operatorLog: true)['reference_inspection']['first_failure'] ?? null;
+            if (is_array($inspection)) {
+                $page['reference_inspection']['diagnostic_reference'] = OperationDiagnostics::failure(
+                    $operation, 'catalog_projection_incomplete', $target, ['representation_failure' => $inspection],
+                );
+            }
         } catch (OutboundRequestException $exception) {
             return $this->failed($operation, $target, $exception->reason, [
                 ...$exception->details, 'request_not_sent' => $exception->preDispatch,
@@ -201,7 +211,7 @@ final readonly class RestApiOperations
                     $failure['error']['api_request_not_sent'] = true;
                     $evidence = [];
                     if (($result['ok'] ?? false) === true) {
-                        $evidence = array_intersect_key($result, ['catalog_projection' => true, 'reference_capacity' => true, 'reference_decode' => true]);
+                        $evidence = [...array_intersect_key($result, ['catalog_projection' => true]), ...OpenApiDocumentReferences::projectedEvidence($result)];
                         if (($result['total'] ?? 0) === 1 && isset($result['definition_projections'][0])) {
                             $evidence['definition_projection'] = $result['definition_projections'][0];
                         }

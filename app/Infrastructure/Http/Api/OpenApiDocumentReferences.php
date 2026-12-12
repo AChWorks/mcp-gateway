@@ -114,9 +114,10 @@ final class OpenApiDocumentReferences
                             ...$exception->details, 'request_not_sent' => $exception->preDispatch,
                         ]),
                     ]);
-                } elseif ($exception->reason === 'document_json_decode_failed') {
-                    $this->recordReferenceFailure('reference_decode', OperationDiagnostics::representationFailureContext(
-                        (array) ($exception->details['representation_failure'] ?? []),
+                } elseif (in_array($exception->reason, ['document_json_decode_failed', 'document_inspection_failed'], true)) {
+                    $kind = $exception->reason === 'document_json_decode_failed' ? 'reference_decode' : 'reference_inspection';
+                    $this->recordReferenceFailure($kind, OperationDiagnostics::representationFailureContext(
+                        (array) ($exception->details['representation_failure'] ?? []), operatorLog: true,
                     ));
                 } else {
                     throw $exception;
@@ -158,9 +159,27 @@ final class OpenApiDocumentReferences
     }
 
     /** @return array<string,array{unavailable_documents:int,first_failure:array<string,mixed>}> */
-    public function referenceEvidence(): array
+    public function referenceEvidence(bool $operatorLog = false): array
     {
-        return $this->referenceFailures;
+        $evidence = $this->referenceFailures;
+        if (! $operatorLog && isset($evidence['reference_inspection'])) {
+            $evidence['reference_inspection']['first_failure'] = OperationDiagnostics::representationFailureContext(
+                $evidence['reference_inspection']['first_failure'],
+            );
+        }
+
+        return $evidence;
+    }
+
+    /**
+     * Keep reference evidence together when forwarding catalog projections.
+     *
+     * @param  array<string,mixed>  $result
+     * @return array<string,mixed>
+     */
+    public static function projectedEvidence(array $result): array
+    {
+        return array_intersect_key($result, ['reference_capacity' => true, 'reference_decode' => true, 'reference_inspection' => true]);
     }
 
     /** @param array<string,mixed> $evidence */

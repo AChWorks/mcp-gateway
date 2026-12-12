@@ -2,6 +2,8 @@
 
 namespace App\Application\Discovery;
 
+use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
+
 /** One HTTP capability identity and loss-aware projection across REST connectors. */
 final class HttpCapabilityProjection
 {
@@ -29,7 +31,7 @@ final class HttpCapabilityProjection
 
         return new CapabilityPage($items, $result['next_offset'] === null ? null : (string) $result['next_offset'],
             $complete, $complete ? 'available' : 'projection_incomplete',
-            ['catalog_projection' => $result['catalog_projection'], ...array_intersect_key($result, ['reference_capacity' => true, 'reference_decode' => true])]);
+            ['catalog_projection' => $result['catalog_projection'], ...OpenApiDocumentReferences::projectedEvidence($result)]);
     }
 
     /**
@@ -57,13 +59,13 @@ final class HttpCapabilityProjection
         if ($result['total'] !== 1) {
             return ['ok' => false, 'error' => $result['total'] === 0
                 ? ($catalogProjection['complete'] ? 'operation_not_found' : 'operation_unconfirmed') : 'ambiguous_operation',
-                'catalog_projection' => $catalogProjection, ...array_intersect_key($result, ['reference_capacity' => true, 'reference_decode' => true])];
+                'catalog_projection' => $catalogProjection, ...OpenApiDocumentReferences::projectedEvidence($result)];
         }
 
         $projection = $result['definition_projections'][0];
 
         return ['ok' => true, 'operation' => $result['operations'][0], 'catalog_projection' => $catalogProjection, 'definition_projection' => $projection,
-            ...array_intersect_key($result, ['resolved_references' => true, 'reference_capacity' => true, 'reference_decode' => true]),
+            ...array_intersect_key($result, ['resolved_references' => true]), ...OpenApiDocumentReferences::projectedEvidence($result),
             ...($projection['complete'] === true ? ['invocation' => ['tool' => $tool,
                 'arguments' => ['target_id' => $targetId, 'method' => $identity['method'], 'path' => $identity['path']],
                 'note' => $note]] : [])];

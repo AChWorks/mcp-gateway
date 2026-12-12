@@ -14,6 +14,7 @@ use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use Closure;
 use InvalidArgumentException;
+use JsonException;
 
 /** Registered optional source and explicitly selected document authentication. */
 final readonly class RestCatalogSource
@@ -105,9 +106,7 @@ final readonly class RestCatalogSource
             $remaining -= $bytes;
             // A provider echo of configured secret material is not
             // descriptive metadata. Never disclose it as a schema or ref.
-            if (! ApiCredentialEcho::project($document, $secrets)['complete']) {
-                return null;
-            }
+            $this->assertDocumentInspection($document, $secrets, $documentOrigin !== RestDocumentBundle::ORIGIN, $uri === $root);
 
             return $document;
         };
@@ -123,9 +122,7 @@ final readonly class RestCatalogSource
                 'representation_failure' => $exception->evidence($remote),
             ], ! $remote);
         }
-        if (! ApiCredentialEcho::project(json_encode($spec, JSON_THROW_ON_ERROR), $secrets)['complete']) {
-            OpenApiDocumentReferences::unavailable();
-        }
+        $this->assertParsedDocumentInspection($spec, $secrets, $config->spec_url !== null, true);
 
         return new OpenApiDocumentReferences($root, $spec, function (string $uri) use ($read, $secrets): mixed {
             $bytes = $read($uri);
@@ -135,7 +132,10 @@ final readonly class RestCatalogSource
             try {
                 $parsed = $this->catalog->parseDocument($bytes);
 
-                return ApiCredentialEcho::project(json_encode($parsed, JSON_THROW_ON_ERROR), $secrets)['complete'] ? $parsed : null;
+                $this->assertParsedDocumentInspection($parsed, $secrets,
+                    OpenApiDocumentReferences::origin($uri) !== RestDocumentBundle::ORIGIN, false);
+
+                return $parsed;
             } catch (OpenApiJsonParseFailure $exception) {
                 $remote = OpenApiDocumentReferences::origin($uri) !== RestDocumentBundle::ORIGIN;
                 throw new OutboundRequestException('document_json_decode_failed', $exception->getMessage(), [
@@ -145,5 +145,50 @@ final readonly class RestCatalogSource
                 return null;
             }
         });
+    }
+
+    /**
+     * @param  list<string>  $secrets
+     */
+    private function assertDocumentInspection(string $document, array $secrets, bool $remote, bool $root): void
+    {
+        $failure = ApiCredentialEcho::inspectionFailure($document, $secrets);
+        if ($failure === null) {
+            return;
+        }
+        $reason = $failure === ApiCredentialEcho::CREDENTIAL_OVERLAP
+            ? 'document_credential_overlap' : 'document_protective_inspection_incomplete';
+        $this->documentRepresentationUnavailable($reason, $remote, $root);
+    }
+
+    /** @param list<string> $secrets */
+    private function assertParsedDocumentInspection(mixed $document, array $secrets, bool $remote, bool $root): void
+    {
+        try {
+            $serialized = json_encode($document, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            // A successfully parsed document need not be serializable in the
+            // native representation. Never substitute a different value.
+            $this->documentRepresentationUnavailable('document_serialization_failed', $remote, $root, [
+                'source_error_code' => $exception->getCode(),
+                'source_error_message' => $exception->getMessage(),
+            ]);
+        }
+        $this->assertDocumentInspection($serialized, $secrets, $remote, $root);
+    }
+
+    /** @param array<string,mixed> $native */
+    private function documentRepresentationUnavailable(string $reason, bool $remote, bool $root, array $native = []): never
+    {
+        throw new OutboundRequestException($root ? 'catalog_unavailable' : 'document_inspection_failed',
+            'API description representation is unavailable.', [
+                'representation_failure' => [
+                    'reason' => $reason,
+                    'failure_origin' => $remote ? 'gateway_response' : 'gateway_admission',
+                    'failure_stage' => $remote ? 'response_body' : 'admission',
+                    'request_not_sent' => ! $remote,
+                    ...$native,
+                ],
+            ], ! $remote);
     }
 }

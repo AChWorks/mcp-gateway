@@ -15,6 +15,10 @@ final class ApiCredentialEcho
 
     private const DIAGNOSTIC_JSON_DEPTH = 64;
 
+    public const CREDENTIAL_OVERLAP = 'credential_overlap';
+
+    public const INSPECTION_INCOMPLETE = 'inspection_incomplete';
+
     /**
      * Bounded identity for operator reconciliation; secrets, body and query
      * are never retained. Hash lets the operator compare an unredacted known
@@ -28,13 +32,13 @@ final class ApiCredentialEcho
         // can be URL-decoded (even repeatedly or partially) into this key.
         // Preserve unrelated path segments for reconciliation.
         $redacted = implode('/', array_map(
-            fn (string $segment): string => self::containsCredentialEcho($segment, $key)
+            fn (string $segment): string => self::urlInspectionFailure($segment, $key) !== null
                 ? '[REDACTED]' : $segment,
             explode('/', $path),
         ));
         // A credential can itself contain a literal slash and span segments;
         // retain only the fingerprint if segment-level masking cannot cover it.
-        if (self::containsCredentialEcho($redacted, $key)) {
+        if (self::urlInspectionFailure($redacted, $key) !== null) {
             $redacted = '/[REDACTED]';
         }
 
@@ -51,12 +55,12 @@ final class ApiCredentialEcho
      * URL decoding converges: each valid %XX reduces length, and '+' becomes
      * space at most once. Compare before each step to retain both meanings.
      */
-    private static function containsCredentialEcho(string $text, string $key): bool
+    private static function urlInspectionFailure(string $text, string $key): ?string
     {
         // Without either URL escape introducer, both decoders are identity.
         // The literal match still applies, including an empty key.
         if (! str_contains($text, '%') && ! str_contains($text, '+')) {
-            return str_contains($text, $key);
+            return str_contains($text, $key) ? self::CREDENTIAL_OVERLAP : null;
         }
 
         // The two decoders differ only for a literal plus, including one
@@ -70,7 +74,7 @@ final class ApiCredentialEcho
             $candidate = $text;
             for ($pass = 0; $pass < self::DIAGNOSTIC_URL_DECODE_PASSES; $pass++) {
                 if (str_contains($candidate, $key)) {
-                    return true;
+                    return self::CREDENTIAL_OVERLAP;
                 }
                 if (! $formEncoding && str_contains($candidate, '+')) {
                     $formMayDiffer = true;
@@ -83,12 +87,15 @@ final class ApiCredentialEcho
             }
             // Deeply nested encodings are not reliably diagnosable. Mask the
             // field if another percent decoding could still change it.
-            if (str_contains($candidate, $key) || preg_match('/%[0-9a-f]{2}/i', $candidate) === 1) {
-                return true;
+            if (str_contains($candidate, $key)) {
+                return self::CREDENTIAL_OVERLAP;
+            }
+            if (preg_match('/%[0-9a-f]{2}/i', $candidate) === 1) {
+                return self::INSPECTION_INCOMPLETE;
             }
         }
 
-        return false;
+        return null;
     }
 
     public static function redactCredentialEcho(string $text, string $key): string
@@ -99,8 +106,8 @@ final class ApiCredentialEcho
         // returning provider data or recording a persistent error excerpt.
         // Only this affected field is dropped; HTTP status, safe request ID,
         // method, path fingerprint and outcome evidence remain intact.
-        return self::containsCredentialEcho($text, $key)
-            || self::jsonContainsCredentialEcho($text, $key)
+        return (self::urlInspectionFailure($text, $key)
+            ?? self::jsonInspectionFailure($text, $key)) !== null
                 ? '[REDACTED]' : $text;
     }
 
@@ -110,16 +117,16 @@ final class ApiCredentialEcho
      * inside another JSON response, including encoded keys as well as values.
      * Fail closed if nested decoding cannot be safely exhausted.
      */
-    private static function jsonContainsCredentialEcho(string $text, string $key, int $depth = 0): bool
+    private static function jsonInspectionFailure(string $text, string $key, int $depth = 0): ?string
     {
         if ($depth >= self::DIAGNOSTIC_JSON_DEPTH) {
-            return true;
+            return self::INSPECTION_INCOMPLETE;
         }
 
         // No URL decoding can change this candidate. Still inspect its JSON
         // structure and escapes, including the existing recursive depth fence.
         if (! str_contains($text, '%') && ! str_contains($text, '+')) {
-            return self::jsonCandidateContainsCredentialEcho($text, $key, $depth);
+            return self::jsonCandidateInspectionFailure($text, $key, $depth);
         }
 
         // The entire provider field might itself have been URL-encoded.
@@ -135,8 +142,8 @@ final class ApiCredentialEcho
             }
             $candidate = $text;
             for ($pass = 0; $pass < self::DIAGNOSTIC_URL_DECODE_PASSES; $pass++) {
-                if (self::jsonCandidateContainsCredentialEcho($candidate, $key, $depth)) {
-                    return true;
+                if (($failure = self::jsonCandidateInspectionFailure($candidate, $key, $depth)) !== null) {
+                    return $failure;
                 }
                 if (! $formEncoding && str_contains($candidate, '+')) {
                     $formMayDiffer = true;
@@ -149,10 +156,10 @@ final class ApiCredentialEcho
             }
         }
 
-        return false;
+        return null;
     }
 
-    private static function jsonCandidateContainsCredentialEcho(string $text, string $key, int $depth): bool
+    private static function jsonCandidateInspectionFailure(string $text, string $key, int $depth): ?string
     {
         // Without escapes, only JSON objects, arrays and strings can lead to
         // further key/value inspection. Other valid scalars or invalid text
@@ -160,7 +167,7 @@ final class ApiCredentialEcho
         if ($depth + 1 < self::DIAGNOSTIC_JSON_DEPTH && ! str_contains($text, '\\')) {
             $offset = strspn($text, " \t\r\n");
             if (! isset($text[$offset]) || ! str_contains('{["', $text[$offset])) {
-                return false;
+                return null;
             }
         }
 
@@ -175,82 +182,86 @@ final class ApiCredentialEcho
             if ($valid) {
                 $tokens = ValidatedJsonTokens::scan($text);
                 foreach ($tokens as $start => $end) {
-                    if ($text[$start] === '"' && self::quotedTokenContainsCredentialEcho(substr($text, $start, $end - $start), $key, $depth)) {
-                        return true;
+                    if ($text[$start] === '"'
+                        && ($failure = self::quotedTokenInspectionFailure(substr($text, $start, $end - $start), $key, $depth)) !== null) {
+                        return $failure;
                     }
                 }
                 if (! $tokens->getReturn()) {
-                    return true;
+                    return self::INSPECTION_INCOMPLETE;
                 }
             } else {
                 // Opaque, non-JSON provider fields keep the established
                 // conservative fragment inspection and fail-closed policy.
                 $count = preg_match_all('/"(?:\\\\.|[^"\\\\])*"/s', $text, $tokens);
                 if ($count === false) {
-                    return true;
+                    return self::INSPECTION_INCOMPLETE;
                 }
                 foreach ($tokens[0] as $token) {
-                    if (self::quotedTokenContainsCredentialEcho($token, $key, $depth)) {
-                        return true;
+                    if (($failure = self::quotedTokenInspectionFailure($token, $key, $depth)) !== null) {
+                        return $failure;
                     }
                 }
             }
         }
 
         if ($valid) {
-            return self::jsonValueContainsCredentialEcho($decoded, $key, $depth + 1);
+            return self::jsonValueInspectionFailure($decoded, $key, $depth + 1);
         }
 
         // A request ID is not necessarily a JSON document, but can contain
         // JSON string escapes. Decode its contents as a quoted JSON string
         // without changing the actual upstream response or request URL.
         if (! str_contains($text, '\\')) {
-            return false;
+            return null;
         }
         $unescaped = json_decode('"'.$text.'"', true);
         if (json_last_error() === JSON_ERROR_NONE && is_string($unescaped)) {
             return $unescaped !== $text
-                && (self::containsCredentialEcho($unescaped, $key)
-                    || self::jsonContainsCredentialEcho($unescaped, $key, $depth + 1));
+                ? (self::urlInspectionFailure($unescaped, $key)
+                    ?? self::jsonInspectionFailure($unescaped, $key, $depth + 1))
+                : null;
         }
 
         // Malformed/too-deep JSON or an invalid opaque string containing
         // recognizable JSON escape syntax cannot be safely inspected.
-        return preg_match('/\\\\(?:u[0-9a-f]{4}|["\\\\\/bfnrt])/i', $text) === 1;
+        return preg_match('/\\\\(?:u[0-9a-f]{4}|["\\\\\/bfnrt])/i', $text) === 1 ? self::INSPECTION_INCOMPLETE : null;
     }
 
-    private static function quotedTokenContainsCredentialEcho(string $token, string $key, int $depth): bool
+    private static function quotedTokenInspectionFailure(string $token, string $key, int $depth): ?string
     {
         $string = json_decode($token, true);
 
         return json_last_error() === JSON_ERROR_NONE && is_string($string)
-            && (self::containsCredentialEcho($string, $key)
-                || self::jsonContainsCredentialEcho($string, $key, $depth + 1));
+            ? (self::urlInspectionFailure($string, $key)
+                ?? self::jsonInspectionFailure($string, $key, $depth + 1))
+            : null;
     }
 
-    private static function jsonValueContainsCredentialEcho(mixed $value, string $key, int $depth): bool
+    private static function jsonValueInspectionFailure(mixed $value, string $key, int $depth): ?string
     {
         if ($depth >= self::DIAGNOSTIC_JSON_DEPTH) {
-            return true;
+            return self::INSPECTION_INCOMPLETE;
         }
         if (is_array($value)) {
             foreach ($value as $name => $part) {
                 if (is_string($name)
-                    && (self::containsCredentialEcho($name, $key)
-                        || self::jsonContainsCredentialEcho($name, $key, $depth + 1))) {
-                    return true;
+                    && ($failure = self::urlInspectionFailure($name, $key)
+                        ?? self::jsonInspectionFailure($name, $key, $depth + 1)) !== null) {
+                    return $failure;
                 }
-                if (self::jsonValueContainsCredentialEcho($part, $key, $depth + 1)) {
-                    return true;
+                if (($failure = self::jsonValueInspectionFailure($part, $key, $depth + 1)) !== null) {
+                    return $failure;
                 }
             }
 
-            return false;
+            return null;
         }
 
         return is_string($value)
-            && (self::containsCredentialEcho($value, $key)
-                || self::jsonContainsCredentialEcho($value, $key, $depth + 1));
+            ? (self::urlInspectionFailure($value, $key)
+                ?? self::jsonInspectionFailure($value, $key, $depth + 1))
+            : null;
     }
 
     /**
@@ -289,13 +300,28 @@ final class ApiCredentialEcho
      */
     public static function project(string $value, array $secrets): array
     {
+        return self::inspectionFailure($value, $secrets) !== null
+            ? ['value' => '[REDACTED]', 'complete' => false]
+            : ['value' => $value, 'complete' => true];
+    }
+
+    /**
+     * The first observed protection failure, not proof that all checks ran.
+     * Incomplete inspection never establishes absence of credential material.
+     * Keep the existing short-circuit and fail-closed decisions; report only
+     * a fixed reason, never matched values, locations or inspected bytes.
+     *
+     * @param  list<string>  $secrets
+     */
+    public static function inspectionFailure(string $value, array $secrets): ?string
+    {
         foreach ($secrets as $secret) {
-            if ($secret !== '' && (self::containsCredentialEcho($value, $secret)
-                || self::jsonContainsCredentialEcho($value, $secret))) {
-                return ['value' => '[REDACTED]', 'complete' => false];
+            if ($secret !== '' && ($failure = self::urlInspectionFailure($value, $secret)
+                ?? self::jsonInspectionFailure($value, $secret)) !== null) {
+                return $failure;
             }
         }
 
-        return ['value' => $value, 'complete' => true];
+        return null;
     }
 }
