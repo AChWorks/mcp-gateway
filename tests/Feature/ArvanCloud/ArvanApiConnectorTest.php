@@ -101,6 +101,58 @@ final class ArvanApiConnectorTest extends TestCase
         }
     }
 
+    public function test_long_unicode_catalog_search_uses_bounded_pages_without_artificial_filter_ceiling(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $summary = str_repeat('Catalog description ', 20)."\u{00C9}vidence";
+        $search = mb_strtolower($summary, 'UTF-8');
+        self::assertGreaterThan(255, mb_strlen($search));
+        Http::fake(function (Request $request) use ($summary) {
+            self::assertFalse($request->hasHeader('Authorization'));
+            self::assertStringContainsString('spec.example.test', $request->url());
+
+            return Http::response(['openapi' => '3.1.0', 'paths' => [
+                '/one' => ['get' => ['operationId' => 'first', 'summary' => $summary]],
+                '/unrelated' => ['get' => ['operationId' => 'other', 'summary' => 'Other']],
+                '/two' => ['get' => ['operationId' => 'second', 'summary' => $summary]],
+            ]]);
+        });
+        $api = app(ArvanApiOperations::class);
+        $first = $api->catalog($owner, $target->target_id, limit: 1, search: $search);
+        self::assertTrue($first['ok'], json_encode($first));
+        self::assertSame(2, $first['total']);
+        self::assertSame(['first'], array_column($first['operations'], 'operation_id'));
+        self::assertSame(1, $first['next_offset']);
+        $second = $api->catalog($owner, $target->target_id, offset: $first['next_offset'], limit: 1, search: $search);
+        self::assertTrue($second['ok']);
+        self::assertSame(['second'], array_column($second['operations'], 'operation_id'));
+        self::assertNull($second['next_offset']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_catalog_document_capacity_preserves_reason_and_safe_evidence_in_discovery(): void
+    {
+        [$target, $owner] = $this->fixture();
+        config()->set(['bridge.http.api_document_max_bytes' => 1024, 'bridge.http.buffered_max_response_bytes' => 2048]);
+        Http::fake(fn () => Http::response(str_repeat('x', 1025), 200, ['Content-Length' => '1025']));
+        $result = app(ArvanApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertFalse($result['ok']);
+        self::assertSame('response_too_large', $result['error']['code']);
+        $evidence = $result['error']['diagnostics'];
+        self::assertSame(1024, $evidence['limit_bytes']);
+        self::assertSame(1025, $evidence['observed_bytes']);
+        self::assertSame('gateway_response', $evidence['failure_origin']);
+        self::assertFalse($evidence['request_not_sent']);
+        self::assertStringContainsString('document', $result['error']['next_step']);
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($page['ok']);
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame([], $page['items']);
+        self::assertSame('response_too_large', $page['coverage'][0]['status']);
+        self::assertSame($evidence, $page['coverage'][0]['evidence']['diagnostics']);
+        Http::assertSentCount(2);
+    }
+
     public function test_missing_optional_arvan_catalog_spec_retains_actionable_diagnostics_without_outbound_request(): void
     {
         [$target, $owner] = $this->fixture();

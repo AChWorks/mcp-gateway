@@ -60,7 +60,7 @@ final readonly class ArvanApiOperations
         if (($reason = $this->blockedReason($context, $user, $target, GatewayPermission::ArvanApiInspect)) !== null) {
             return $this->failed($operation, $target, $reason);
         }
-        if ($offset < 0 || $limit < 1 || $limit > 100 || ($search !== null && mb_strlen($search) > 255)) {
+        if ($offset < 0 || $limit < 1 || $limit > 100) {
             return $this->failed($operation, $target, 'invalid_input');
         }
         $config = $this->config($target);
@@ -86,11 +86,19 @@ final readonly class ArvanApiOperations
                 ]);
             }
             $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter, $withProjection);
-        } catch (OutboundRequestException|InvalidArgumentException $exception) {
-            $code = $exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed'], true)
+        } catch (OutboundRequestException $exception) {
+            $code = in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed', 'response_too_large'], true)
                 ? $exception->reason : 'catalog_unavailable';
 
             return $this->failed($operation, $target, $code, [
+                'failure_stage' => 'operation',
+                ...$exception->details,
+                'request_not_sent' => $exception->preDispatch,
+                'exception_class' => $exception::class,
+                'source_error_message' => $exception->getMessage(),
+            ]);
+        } catch (InvalidArgumentException $exception) {
+            return $this->failed($operation, $target, 'catalog_unavailable', [
                 'failure_stage' => 'operation',
                 'exception_class' => $exception::class,
                 'source_error_message' => $exception->getMessage(),
@@ -313,7 +321,7 @@ final readonly class ArvanApiOperations
                 : 'ArvanCloud API operation could not complete.',
             'next_step' => ($code === 'catalog_unavailable' && ($details['source_error_code'] ?? null) === 'openapi_spec_url_missing')
                 ? 'Configure an optional OpenAPI description URL in this Target settings, or call arvan-api-request with an explicit approved relative path.'
-                : OperationDiagnostics::nextStep($code),
+                : OperationDiagnostics::nextStep($code, $details, $operation),
             'diagnostic_reference' => $reference,
         ]];
     }

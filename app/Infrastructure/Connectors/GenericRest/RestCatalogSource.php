@@ -60,6 +60,13 @@ final readonly class RestCatalogSource
                 $path = rawurldecode(ltrim((string) parse_url($uri, PHP_URL_PATH), '/'));
                 $document = $path === ($config->spec_entrypoint ?? 'openapi.yaml') ? $config->spec_document : ($config->spec_bundle[$path] ?? null);
             } else {
+                // A usable document cannot be empty. At exact exhaustion
+                // another fetch cannot contribute anything to this graph.
+                if ($remaining === 0) {
+                    throw new OutboundRequestException('document_graph_budget_exhausted', 'No document bytes remain in the current OpenAPI graph budget.', [
+                        'limit_bytes' => 0, 'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                    ], true);
+                }
                 // A reused API credential belongs to the explicitly configured
                 // document URL, never to references discovered inside it.
                 // Separate document credentials retain their existing origin scope.
@@ -69,7 +76,8 @@ final readonly class RestCatalogSource
                 try {
                     $response = $this->http->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
                 } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
-                    if ($exception instanceof OutboundRequestException && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable', 'document_auth_query_conflict'], true)) {
+                    if ($exception instanceof OutboundRequestException
+                        && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable', 'document_auth_query_conflict', 'response_too_large'], true)) {
                         throw $exception;
                     }
 
@@ -83,10 +91,17 @@ final readonly class RestCatalogSource
                 }
                 $document = $response->body;
             }
-            if (! is_string($document) || strlen($document) > $remaining) {
+            if (! is_string($document)) {
                 return null;
             }
-            $remaining -= strlen($document);
+            $bytes = strlen($document);
+            if ($bytes > $remaining) {
+                throw new OutboundRequestException('document_graph_budget_exhausted', 'The document exceeds the remaining decoded OpenAPI graph budget.', [
+                    'limit_bytes' => $remaining, 'observed_bytes' => $bytes,
+                    'failure_origin' => 'gateway_response', 'failure_stage' => 'response_body',
+                ], $documentOrigin === RestDocumentBundle::ORIGIN);
+            }
+            $remaining -= $bytes;
             // A provider echo of configured secret material is not
             // descriptive metadata. Never disclose it as a schema or ref.
             if (! ApiCredentialEcho::project($document, $secrets)['complete']) {

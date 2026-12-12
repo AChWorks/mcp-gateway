@@ -343,7 +343,7 @@ final readonly class RestApiOperations
             'message' => $unknown ? 'The provider may have applied the change; reconcile remote state before retrying.' : 'REST API operation could not complete.',
             'next_step' => in_array($code, ['catalog_unavailable', 'operation_definition_unavailable'], true)
                 ? 'Configure or inspect the optional OpenAPI source, or use an independently authorized explicit method and relative path.'
-                : OperationDiagnostics::nextStep($code),
+                : OperationDiagnostics::nextStep($code, $details, $operation),
             'diagnostic_reference' => $reference],
             'outcome' => $unknown ? 'unknown' : 'failed', 'retry_safe' => $details['retry_safe'] ?? false];
     }

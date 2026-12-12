@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Http\Api;
 
 use App\Infrastructure\Http\OutboundRequestException;
+use App\Support\OperationDiagnostics;
 use Closure;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
@@ -27,6 +28,11 @@ final class OpenApiDocumentReferences
 
     /** @var array<string,UriInterface> Resolved source-relative identities by projection key. */
     private array $referenceUris = [];
+
+    private int $referenceCapacityFailures = 0;
+
+    /** @var array<string,mixed>|null Bounded numeric evidence, never reference URLs or bodies. */
+    private ?array $firstReferenceCapacityFailure = null;
 
     private readonly string $rootUri;
 
@@ -100,7 +106,21 @@ final class OpenApiDocumentReferences
             if (isset($this->unavailable[$documentUri])) {
                 return null;
             }
-            $document = ($this->load)($documentUri);
+            try {
+                $document = ($this->load)($documentUri);
+            } catch (OutboundRequestException $exception) {
+                if (! in_array($exception->reason, ['response_too_large', 'document_graph_budget_exhausted'], true)) {
+                    throw $exception;
+                }
+                $this->referenceCapacityFailures++;
+                $this->firstReferenceCapacityFailure ??= [
+                    'reason' => $exception->reason,
+                    ...OperationDiagnostics::resourceLimitContext([
+                        ...$exception->details, 'request_not_sent' => $exception->preDispatch,
+                    ]),
+                ];
+                $document = null;
+            }
             if (! is_array($document) && ! is_bool($document)) {
                 $this->unavailable[$documentUri] = true;
 
@@ -133,6 +153,15 @@ final class OpenApiDocumentReferences
     public function resolved(): array
     {
         return $this->resolved;
+    }
+
+    /** @return array<string,mixed> Only observed capacity failures for distinct unavailable references. */
+    public function referenceCapacity(): array
+    {
+        return $this->firstReferenceCapacityFailure === null ? [] : [
+            'unavailable_documents' => $this->referenceCapacityFailures,
+            'first_failure' => $this->firstReferenceCapacityFailure,
+        ];
     }
 
     /** Rebase references at known schema-bearing and OpenAPI locations. */

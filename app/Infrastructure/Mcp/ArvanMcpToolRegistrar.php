@@ -29,7 +29,7 @@ final readonly class ArvanMcpToolRegistrar
                     'target_id' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 64],
                     'offset' => ['type' => 'integer', 'minimum' => 0, 'default' => 0],
                     'limit' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20],
-                    'search' => ['type' => 'string', 'maxLength' => 255],
+                    'search' => ['type' => 'string'],
                 ],
                 'required' => ['target_id'],
                 'additionalProperties' => false,

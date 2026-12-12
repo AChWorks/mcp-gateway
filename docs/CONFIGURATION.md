@@ -190,9 +190,11 @@ These settings are reused by registered REST API connectors, starting with Arvan
 
 | Key | Sample default | Effect / operator note |
 | --- | --- | --- |
-| `GATEWAY_API_DOCUMENT_MAX_BYTES` | `2097152` bytes (2 MiB) | Maximum retrieved YAML/JSON OpenAPI description for on-demand, uncredentialed catalog discovery, subject to transport ceiling; adjust for actual provider descriptions |
+| `GATEWAY_API_DOCUMENT_MAX_BYTES` | `2097152` bytes (2 MiB) | Maximum retrieved YAML/JSON OpenAPI description, also the existing aggregate decoded-document budget for Generic REST reference traversal, subject to the shared transport ceiling; qualify for actual provider descriptions |
 | `GATEWAY_API_RESPONSE_MAX_BYTES` | `1048576` bytes (1 MiB) | Maximum single in-memory REST response for registered API Targets, subject to transport ceiling; large binary transfers require a separate streaming/transfer contract |
 | `GATEWAY_API_QUERY_MAX_BYTES` | absent (no additional query ceiling) | Optional positive integer in encoded query bytes for ordinary API operations, including connector-supplied query authentication. Set only for an evidenced deployment/provider requirement. The MCP ingress and actual HTTP/client/provider limits still apply; no universal URL capacity is promised. |
+
+Catalog paging/filtering happens after reading the registered source and is not a substitute for source-document capacity. Local Arvan catalog search accepts Unicode text without a separate 255-character filter ceiling; ordinary request and document budgets still apply. Catalog root failures report safe size evidence rather than generic unavailability when a size boundary is known. Generic REST keeps usable definitions when references exceed the document budget, marks affected coverage/definitions incomplete, and exposes `reference_capacity` (distinct unavailable documents and the first observed failure). For `document_graph_budget_exhausted`, `limit_bytes` is the remaining decoded-document budget, not the maximum total API dataset size; `observed_bytes` is present only when known. At zero remaining bytes, no unnecessary reference fetch is made. No change to authorized origins, transport resource limits, or credentials.
 
 ### Gateway-to-WP AI Bridge identity, OAuth and I/O
 

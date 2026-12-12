@@ -579,6 +579,7 @@ final class OperationDiagnostics
             'connection_unavailable', 'ssh_handshake_failed' => __('The SSH connection could not be established securely.'),
             'outcome_unknown' => __('A remote command or file write may have occurred; do not retry automatically.'),
             'request_query_too_large' => __('The encoded query exceeds the configured API request budget.'),
+            'document_graph_budget_exhausted' => __('The remaining OpenAPI document budget cannot accommodate a referenced description.'),
             'response_too_large', 'file_too_large' => __('The data exceeds the configured safe resource limit.'),
             'script_cleanup_unconfirmed' => __('The staged script returned a known result, but its temporary staging cleanup was not confirmed.'),
             'script_preparation_failed' => __('The private staged-script directory or interpreter prerequisites could not be confirmed. The user script was not launched.'),
@@ -667,7 +668,11 @@ final class OperationDiagnostics
             'outcome_unknown' => __('Inspect the remote state and any transfer receipt before deciding whether another command or write is safe.'),
             'downstream_rejected' => __('A downstream MCP Tool reported an error but its provider cause may be unavailable. Use the diagnostic reference in authorized Admin Activity or the operation-diagnostics-read MCP Tool to inspect the original observed error. If the upstream Adapter stripped the provider cause, inspect Bridge/WordPress. Reconcile uncertain remote effects before any retry.'),
             'request_query_too_large' => __('Use provider-supported filters, pagination or a documented body-based operation, or ask the Owner to qualify the configured API query budget. Do not change the HTTP method or replay an uncertain operation automatically.'),
-            'response_too_large', 'file_too_large' => __('Reduce the payload or use a supported bounded transfer mode. Do not disable resource limits.'),
+            'document_graph_budget_exhausted' => __('Use a smaller provider-published description or ask the Owner to qualify the aggregate document budget. Available catalog items may still be usable; unresolved references do not prove that operations are absent.'),
+            'response_too_large' => in_array($operation, ['arvan-api-catalog', 'rest-api-catalog'], true)
+                ? __('Use a smaller provider-published OpenAPI document, or ask the Owner to qualify its document budget. Catalog pagination begins after loading the description and cannot reduce the source document size.')
+                : __('Reduce the payload or use a supported bounded transfer mode. Do not disable resource limits.'),
+            'file_too_large' => __('Reduce the payload or use a supported bounded transfer mode. Do not disable resource limits.'),
             'script_cleanup_unconfirmed' => __('Inspect the original private staging locator and recorded cleanup evidence. Do not replay the completed script merely to clean up.'),
             'script_preparation_failed' => __('Check the explicit interpreter, POSIX shell and writable private /var/tmp staging on the exact Target. Inspect any unconfirmed staging residue.'),
             'script_staging_failed', 'script_staging_identity_unverified' => __('Check SFTP support, current command/write authority and the shared exec/SFTP filesystem. Inspect the original staging locator; never launch unverified bytes.'),
