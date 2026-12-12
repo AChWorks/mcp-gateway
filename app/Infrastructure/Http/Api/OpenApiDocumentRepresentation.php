@@ -42,7 +42,6 @@ final readonly class OpenApiDocumentRepresentation
         $aligned = true;
         $value = self::combine($native, $typed, $json, $changed, $aligned);
         $evidence = [
-            ...(($fidelity['inspection_complete'] ?? true) === false ? ['inspection_incomplete' => true] : []),
             ...(($fidelity['numeric_values_as_strings'] ?? false) ? ['numeric_precision_loss_detected' => true] : []),
             ...(($fidelity['duplicate_members_omitted'] ?? false) ? ['duplicate_members_omitted' => true] : []),
         ];
