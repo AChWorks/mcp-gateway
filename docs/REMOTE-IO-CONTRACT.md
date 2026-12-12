@@ -235,8 +235,8 @@ are pessimistic, independent of untrusted Content-Length, and count ALL
 in-flight WordPress/SSH FileParams requests across PHP workers and
 Gateway nodes sharing the authoritative MariaDB/MySQL database.
 
-The new `chatgpt_file_admission_guard` singleton and
-`chatgpt_file_admission_leases` table are created by the **v2.3.5 migration**.
+The `chatgpt_file_admission_guard` singleton and
+`chatgpt_file_admission_leases` table belong to the v3 schema baseline.
 An atomic row lock serializes checking the configured global active count,
 per-mode count and aggregate reserved bytes before admitting a new lease.
 A refused/oversubscribed, missing-migration or unavailable-DB request

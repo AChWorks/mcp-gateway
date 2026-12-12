@@ -1,8 +1,9 @@
-# Owner-enrolled Reverse SSH — operator runbook (Issue #267)
+# Owner-enrolled Reverse SSH — operator runbook
 
 For optional one-time host setup and one-command Target enrollment, see
-[Managed Reverse SSH (Issue #270)](REVERSE-SSH-MANAGED.md). The manual
+[Managed Reverse SSH](REVERSE-SSH-MANAGED.md). The manual
 operator-managed allowlist path below remains independently supported.
+Remaining field acceptance is tracked in [#328](https://github.com/AChWorks/mcp-gateway/issues/328).
 
 **Deployment is a separate approval gate.** This document contains illustrative
 configuration ONLY: do not execute on production or a live target without a

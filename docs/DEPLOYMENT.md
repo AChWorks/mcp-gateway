@@ -744,7 +744,7 @@ Do not include access tokens, refresh tokens, authorization codes, client assert
 
 ### Structured diagnostics and safe support references
 
-In public v2.1.2 and later, operational failures across the Admin panel,
+In the supported v3 product line, operational failures across the Admin panel,
 WordPress and Direct SSH Target lifecycle, MCP tool results, optional SSH file
 exchange, OAuth callbacks, and HTTP request handling use bounded machine error
 codes and an actionable explanation rather than only a generic red alert.
