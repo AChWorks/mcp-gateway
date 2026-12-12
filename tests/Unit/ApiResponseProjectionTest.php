@@ -132,6 +132,27 @@ final class ApiResponseProjectionTest extends TestCase
         self::assertSame(['complete' => true, 'body_redacted' => false, 'omitted_header_values' => 0], $result['projection']);
     }
 
+    public function test_body_only_projection_reuses_lossless_output_without_disclosing_response_headers(): void
+    {
+        $projector = new ApiResponseProjection;
+        $wire = '{"object":{},"list":[],"data":[{"id":17,"flag":false}]}';
+        $response = new SafeHttpResponse(200, ['Content-Type' => ['application/json'], 'X-Private' => ['fixture-key']], $wire);
+        $full = $projector->project($response, ['fixture-key']);
+        $body = $projector->projectBody($response, ['fixture-key'], retainPartialBody: false);
+        self::assertSame('json', $body['data_format']);
+        self::assertSame($wire, json_encode($body['data'], JSON_THROW_ON_ERROR));
+        self::assertSame(json_encode($full['data'], JSON_THROW_ON_ERROR), json_encode($body['data'], JSON_THROW_ON_ERROR));
+        self::assertFalse($full['projection']['complete']);
+        self::assertTrue($body['projection']['complete']);
+        self::assertArrayNotHasKey('headers', $body);
+
+        $opaque = $projector->projectBody(new SafeHttpResponse(200, [], '{"echo":"fixture-key"}'),
+            ['fixture-key'], retainPartialBody: false);
+        self::assertSame('redacted', $opaque['data_format']);
+        self::assertSame('[REDACTED]', $opaque['data']);
+        self::assertFalse($opaque['projection']['complete']);
+    }
+
     public function test_unlocalizable_echo_across_json_boundaries_is_withheld(): void
     {
         $result = (new ApiResponseProjection)->project(

@@ -16,6 +16,7 @@ use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
+use App\Infrastructure\Http\Api\ApiResponseProjection;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -41,6 +42,7 @@ final readonly class ArvanApiOperations
         private SafeHttpClient $http,
         private ApiHttpTransport $transport,
         private ApiHttpBudgets $budgets,
+        private ApiResponseProjection $projection,
         private OpenApiOperationCatalog $catalog,
         private ArvanApiTargetVault $vault,
         private ConnectionRelayRoutes $relays,
@@ -201,12 +203,10 @@ final readonly class ArvanApiOperations
             $requestId = preg_replace('/[\x00-\x1f\x7f]/', '', $requestId) ?? '';
             $requestId = mb_strcut(ApiCredentialEcho::redactCredentialEcho($requestId, $key), 0, 256, 'UTF-8');
         }
-        // The provider may echo the credential in reversible URL encodings.
-        // Redact before either returning a response or persisting an excerpt.
-        $body = ApiCredentialEcho::redactCredentialEcho($response->body, $key);
-        $decoded = json_decode($body, true);
-        $payload = json_last_error() === JSON_ERROR_NONE ? $decoded : $body;
         if ($status < 200 || $status >= 300) {
+            // The retained diagnostic excerpt is separate from a successful
+            // response body. Never persist a credential-equivalent echo.
+            $body = ApiCredentialEcho::redactCredentialEcho($response->body, $key);
             $unknown = $permission !== GatewayPermission::ArvanApiRead;
 
             return $this->failed($operation, $target, $unknown ? 'outcome_unknown' : 'upstream_http_error', [
@@ -226,8 +226,17 @@ final readonly class ArvanApiOperations
             'api_operation' => [...$identity, 'provider_request_id' => $requestId],
         ]);
 
+        // Preserve the known provider outcome even if its representation
+        // cannot be projected; never suggest replaying a completed write.
+        try {
+            $body = $this->projection->projectBody($response, [$key], retainPartialBody: false);
+        } catch (Throwable) {
+            $body = ['media_type' => null, 'data_format' => 'unavailable', 'data' => null,
+                'projection' => ['complete' => false]];
+        }
+
         return ['ok' => true, 'target_id' => $target->target_id,
-            'http_status' => $status, 'upstream_request_id' => $requestId, 'data' => $payload,
+            'http_status' => $status, 'upstream_request_id' => $requestId, ...$body,
         ];
     }
 

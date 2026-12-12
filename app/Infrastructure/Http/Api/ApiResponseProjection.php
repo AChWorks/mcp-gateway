@@ -37,11 +37,39 @@ final class ApiResponseProjection
                 $headers[$name] = $safe;
             }
         }
+        $body = $this->projectBody($response, $secrets);
+
+        return ['http_status' => $response->status, 'media_type' => $body['media_type'], 'headers' => $headers,
+            'data_format' => $body['data_format'], 'data' => $body['data'],
+            'projection' => ['complete' => $body['projection']['complete'] && $redactedHeaders === 0,
+                'body_redacted' => $body['projection']['body_redacted'], 'omitted_header_values' => $redactedHeaders,
+                ...($body['projection']['numeric_values_as_strings'] ?? false ? ['numeric_values_as_strings' => true] : [])]];
+    }
+
+    /**
+     * Project only the response body for connectors that do not expose arbitrary
+     * response headers. Retain the caller's established whole-body redaction
+     * contract where required; the shared loss-aware numeric/format path is
+     * identical for all connectors.
+     *
+     * @param  list<string>  $secrets
+     * @return array{media_type:?string,data_format:string,data:mixed,projection:array{complete:bool,body_redacted:bool,numeric_values_as_strings?:bool}}
+     */
+    public function projectBody(SafeHttpResponse $response, array $secrets, bool $retainPartialBody = true): array
+    {
+        $secrets = ApiCredentialEcho::matchKeys($secrets);
         $media = $response->header('Content-Type');
-        if ($media !== null && ! ApiCredentialEcho::project($media, $secrets)['complete']) {
+        if ($media !== null && (! mb_check_encoding($media, 'UTF-8')
+            || ! ApiCredentialEcho::project($media, $secrets)['complete'])) {
             $media = null;
         }
         $body = ApiCredentialEcho::project($response->body, $secrets);
+        if (! $retainPartialBody && ! $body['complete']) {
+            // No need to decode or traverse a body that this connector
+            // already withholds in full. Never relax the original echo check.
+            return ['media_type' => $media, 'data_format' => 'redacted', 'data' => '[REDACTED]',
+                'projection' => ['complete' => false, 'body_redacted' => true]];
+        }
         $numberStrings = false;
         if ($response->body === '') {
             $data = null;
@@ -73,16 +101,18 @@ final class ApiResponseProjection
                         $decoded = json_decode($numericJson, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
                     }
                     $complete = true;
-                    // A fresh decoded value needs no redaction traversal when
-                    // there are no secrets. Preserve the numeric checks and
-                    // final serialization/fallback behavior below.
-                    $data = $secrets === [] ? $decoded : $this->jsonValue($decoded, $secrets, $complete);
+                    // Whole-body consumers have already inspected the full
+                    // source. They need only verify the final representation,
+                    // not build a second tree for selective redaction. Partial
+                    // consumers retain the established field-by-field policy.
+                    $data = $secrets === [] || ! $retainPartialBody
+                        ? $decoded : $this->jsonValue($decoded, $secrets, $complete);
                     $body['complete'] = $body['complete'] && $complete;
-                    // Recheck the resulting representation when an echo was
-                    // observed: a credential may span serialized boundaries.
-                    // The unchanged secret-free tree was already encoded
-                    // successfully if it round-tripped to the original bytes.
-                    $serialized = $roundTrips && $secrets === [] ? $response->body : json_encode($data);
+                    // Recheck changed representations: a credential may
+                    // span serialized boundaries. A previously inspected
+                    // whole body that round-trips needs no second encoding.
+                    $serialized = $roundTrips && ($secrets === [] || ! $retainPartialBody)
+                        ? $response->body : json_encode($data);
                     if ($serialized === false && $body['complete']) {
                         $data = $response->body;
                         $format = 'text';
@@ -114,12 +144,17 @@ final class ApiResponseProjection
             }
         }
 
+        if (! $retainPartialBody && (! $body['complete']
+            || ($format === 'base64' && ! ApiCredentialEcho::project($data, $secrets)['complete']))) {
+            $body['complete'] = false;
+            $data = '[REDACTED]';
+            $format = 'redacted';
+        }
         $numericTypeChanged = $format === 'json' && $numberStrings;
 
-        return ['http_status' => $response->status, 'media_type' => $media, 'headers' => $headers,
-            'data_format' => $format, 'data' => $data,
-            'projection' => ['complete' => $body['complete'] && $redactedHeaders === 0 && ! $numericTypeChanged,
-                'body_redacted' => ! $body['complete'], 'omitted_header_values' => $redactedHeaders,
+        return ['media_type' => $media, 'data_format' => $format, 'data' => $data,
+            'projection' => ['complete' => $body['complete'] && ! $numericTypeChanged,
+                'body_redacted' => ! $body['complete'],
                 ...($numericTypeChanged ? ['numeric_values_as_strings' => true] : [])]];
     }
 
