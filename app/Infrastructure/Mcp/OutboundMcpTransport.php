@@ -7,6 +7,7 @@ use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Support\DiagnosticRedactor;
+use App\Support\JsonFidelity;
 use App\Support\OperationDiagnostics;
 use App\Support\OperationTiming;
 use Closure;
@@ -428,9 +429,15 @@ final readonly class OutboundMcpTransport
         $evidence = [];
         if ($id !== null) {
             try {
-                $wire = $this->decode($response, $id, $connection->protocol, $stage, $connection->allowCompletedSse);
+                $messageJson = null;
+                $wire = $this->decode($response, $id, $connection->protocol, $stage, $connection->allowCompletedSse,
+                    static function (string $json, stdClass $wire) use (&$messageJson): void {
+                        if (property_exists($wire, 'error')) {
+                            $messageJson = $json;
+                        }
+                    });
                 if (property_exists($wire, 'error')) {
-                    $evidence = $this->rpcEvidence($wire->error, $connection);
+                    $evidence = $this->rpcEvidence($wire->error, $connection, $messageJson);
                 }
             } catch (OutboundMcpFailure) {
                 // A non-JSON or malformed HTTP rejection remains an HTTP
@@ -454,7 +461,7 @@ final readonly class OutboundMcpTransport
         );
     }
 
-    public function rpcFailure(?SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation'): OutboundMcpFailure
+    public function rpcFailure(?SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation', ?string $messageJson = null): OutboundMcpFailure
     {
         // A JSON-RPC error attests a reported failure, not rollback of a
         // possibly dispatched application effect. Only actual profile
@@ -465,7 +472,7 @@ final readonly class OutboundMcpTransport
             $error->code === -32022 ? 'unsupported_protocol' : 'downstream_rpc_error',
             'unknown', $profile ? 'protocol' : 'operation', 'Downstream MCP returned a JSON-RPC error.',
             [
-                ...$this->rpcEvidence($error, $connection), ...($response === null ? [] : ['http_status' => $response->status]),
+                ...$this->rpcEvidence($error, $connection, $messageJson), ...($response === null ? [] : ['http_status' => $response->status]),
                 'failure_origin' => 'downstream_mcp', 'failure_stage' => $stage, 'request_not_sent' => false,
             ],
             upstreamRequestId: $response === null ? null : $this->responseRequestId($response, $connection),
@@ -473,14 +480,39 @@ final readonly class OutboundMcpTransport
     }
 
     /** @return array<string,mixed> */
-    private function rpcEvidence(stdClass $error, OutboundMcpConnection $connection): array
+    private function rpcEvidence(stdClass $error, OutboundMcpConnection $connection, ?string $messageJson = null): array
     {
+        $data = $error->data ?? null;
+        $projection = [];
+        if ($messageJson !== null) {
+            // Inspect the unique, validated error object for diagnostic
+            // display only. Never replace native error code or message,
+            // or retain raw error bytes in Activity or logs.
+            $original = JsonFidelity::objectMemberJson($messageJson, 'error');
+            if ($original === null) {
+                $projection['json_inspection_incomplete'] = true;
+            } else {
+                $fidelity = JsonFidelity::inspect($original, $error);
+                foreach (['numeric_values_as_strings', 'duplicate_members_omitted'] as $flag) {
+                    if ($fidelity[$flag]) {
+                        $projection[$flag] = true;
+                    }
+                }
+                if (! $fidelity['inspection_complete']) {
+                    $projection['json_inspection_incomplete'] = true;
+                } elseif ($fidelity['value'] instanceof stdClass) {
+                    $data = $fidelity['value']->data ?? null;
+                }
+            }
+        }
+
         return [
             'rpc_code' => $error->code,
             ...OperationDiagnostics::safeContext([
                 'source_error_code' => $error->code,
                 'source_error_message' => $connection->redactSecrets($error->message),
-                ...(property_exists($error, 'data') ? ['source_error_details' => $connection->redactSecrets($error->data)] : []),
+                ...(property_exists($error, 'data') ? ['source_error_details' => $connection->redactSecrets($data)] : []),
+                'rpc_error_json_projection' => $projection,
             ]),
         ];
     }

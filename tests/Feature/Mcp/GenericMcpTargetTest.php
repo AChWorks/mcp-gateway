@@ -6,14 +6,19 @@ use App\Application\Access\UserAccessManager;
 use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Targets\GenericMcpOperations;
 use App\Domain\Targets\Target;
+use App\Infrastructure\Connectors\GenericMcp\GenericMcpClient;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetAdapter;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
 use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\Mcp\OutboundMcpConnection;
+use App\Infrastructure\Mcp\OutboundMcpFailure;
+use App\Infrastructure\Mcp\OutboundMcpLineChannel;
 use App\Models\User;
 use GuzzleHttp\Psr7\ServerRequest;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Mcp\Server;
 use Mcp\Server\Session\InMemorySessionStore;
@@ -745,6 +750,103 @@ final class GenericMcpTargetTest extends TestCase
             self::assertSame($resultJson, $result['result_json']);
             self::assertStringNotContainsString('outer metadata', $result['result_json']);
         }
+    }
+
+    public static function rpcErrorFidelityProfiles(): array
+    {
+        return [
+            'HTTP JSON' => [false, 200],
+            'completed SSE' => [true, 200],
+            'HTTP rejection' => [false, 400],
+        ];
+    }
+
+    #[DataProvider('rpcErrorFidelityProfiles')]
+    public function test_rpc_error_retains_safe_numeric_evidence_without_changing_outcome(bool $sse, int $status): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $calls = 0;
+        Http::fake(function (Request $request) use (&$calls, $sse, $status) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            if ($wire->method === 'tools/call') {
+                $calls++;
+                $body = '{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"error":'
+                    .'{"code":-32000,"message":"Provider error","data":{"measurement":1e400,'
+                    .'"quantity":9223372036854775809,"fraction":0.123456789012345678901,'
+                    .'"label":"first","label":"second","ordinary":42,"echo":"fixture-secret-one"}}}';
+
+                return Http::response($sse ? 'data: '.$body."\n\n" : $body, $status,
+                    ['Content-Type' => $sse ? 'text/event-stream' : 'application/json']);
+            }
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => ['type' => 'object']]]],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result]],
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.read');
+        self::assertFalse($result['ok']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame($status === 200 ? 'downstream_rpc_error' : 'downstream_protocol_rejected', $result['error']);
+        self::assertSame(1, $calls);
+        $diagnostics = $result['diagnostics'];
+        self::assertSame(-32000, $diagnostics['source_error_code']);
+        self::assertSame('Provider error', $diagnostics['source_error_message']);
+        self::assertSame(['numeric_values_as_strings' => true, 'duplicate_members_omitted' => true],
+            $diagnostics['rpc_error_json_projection']);
+        self::assertSame(['measurement' => '1e400', 'quantity' => '9223372036854775809',
+            'fraction' => '0.123456789012345678901', 'label' => 'second', 'ordinary' => 42, 'echo' => '[redacted]'],
+            $diagnostics['source_error_details']);
+        self::assertStringNotContainsString('fixture-secret-one', json_encode($result, JSON_THROW_ON_ERROR));
+        $stored = DB::table('activity_events')
+            ->where('correlation_id', $result['diagnostic_reference'])->value('diagnostic_context');
+        self::assertIsString($stored);
+        $retained = json_decode($stored, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame($diagnostics['source_error_details'], $retained['source_error_details']);
+        self::assertSame($diagnostics['rpc_error_json_projection'], $retained['rpc_error_json_projection']);
+        self::assertStringNotContainsString('fixture-secret-one', $stored);
+    }
+
+    public function test_stdio_rpc_error_uses_the_matching_native_frame_for_safe_diagnostics(): void
+    {
+        $reply = null;
+        $writes = 0;
+        $channel = new OutboundMcpLineChannel(
+            static function (string $frame) use (&$reply, &$writes): void {
+                $request = json_decode($frame, false, 64, JSON_THROW_ON_ERROR);
+                $writes++;
+                $reply = '{"jsonrpc":"2.0","id":'.json_encode($request->id).',"error":'
+                    .'{"code":-32000,"message":"Provider error","data":{"quantity":9223372036854775809,'
+                    .'"ordinary":42,"echo":"fixture-secret-one"}}}'."\n";
+            },
+            static function () use (&$reply): ?string {
+                return $reply;
+            }, 1024, hrtime(true) + 2_000_000_000,
+        );
+        $connection = new OutboundMcpConnection(
+            'stdio://fixture', null, 'fixture', line: $channel, extraSecrets: ['fixture-secret-one'],
+        );
+
+        try {
+            app(GenericMcpClient::class)->request(
+                $connection, static fn () => null, 'tools/call', ['name' => 'fixture.read', 'arguments' => (object) []],
+            );
+            self::fail('A remote RPC error cannot be treated as success.');
+        } catch (OutboundMcpFailure $failure) {
+            self::assertSame('downstream_rpc_error', $failure->reason);
+            self::assertSame('unknown', $failure->outcome);
+            self::assertFalse($failure->details['request_not_sent']);
+            self::assertSame(['numeric_values_as_strings' => true], $failure->details['rpc_error_json_projection']);
+            self::assertSame(['quantity' => '9223372036854775809', 'ordinary' => 42, 'echo' => '[redacted]'],
+                $failure->details['source_error_details']);
+        }
+        self::assertSame(1, $writes);
     }
 
     public function test_no_auth_is_explicit_and_disconnected_does_not_dispatch(): void

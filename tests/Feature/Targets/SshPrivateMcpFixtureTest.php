@@ -394,6 +394,35 @@ final class SshPrivateMcpFixtureTest extends TestCase
     }
 
     #[DataProvider('errorTransports')]
+    public function test_real_private_rpc_error_preserves_numeric_diagnostics(string $transport): void
+    {
+        $parent = $transport === 'stdio'
+            ? $this->parentTarget('password')
+            : $this->parentTarget('password', http: 'unix');
+        $target = $transport === 'stdio'
+            ? app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner)
+            : $this->httpScenario($parent, true);
+        app(GenericMcpTargetAdapter::class)->test($target);
+
+        $effects = $this->eventCount('effect');
+        $secret = $transport === 'http' ? 'private-fixture-token' : $this->env('SSH_FIXTURE_PASSWORD');
+        $result = $this->executeObserved($this->owner, $target, 'fixture.rpc_error',
+            json_encode(['echo' => $secret], JSON_THROW_ON_ERROR), expectForward: $transport === 'http');
+        self::assertFalse($result['ok']);
+        self::assertSame('downstream_rpc_error', $result['error']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+        $diagnostic = $this->retainedDiagnostic($result);
+        self::assertSame(-32000, $diagnostic['source_error_code']);
+        self::assertSame(['numeric_values_as_strings' => true], $diagnostic['rpc_error_json_projection']);
+        self::assertSame(['quantity' => '9223372036854775809', 'ordinary' => 42, 'echo' => '[redacted]'],
+            $diagnostic['source_error_details']);
+        self::assertSame($diagnostic['source_error_details'], $result['diagnostics']['source_error_details']);
+        self::assertStringNotContainsString($secret, json_encode($result, JSON_THROW_ON_ERROR));
+    }
+
+    #[DataProvider('errorTransports')]
     public function test_private_error_redacts_known_secrets_before_truncation_and_activity(string $transport): void
     {
         config()->set('activity.diagnostic_details_max_bytes', 1024);

@@ -246,20 +246,27 @@ final readonly class GenericMcpClient
         array $params = [], ?array $schema = null, ?Closure $observeMessage = null, ?ExactMcpArguments $exactArguments = null): array
     {
         $id = bin2hex(random_bytes(8));
+        $errorJson = null;
+        $observe = static function (string $json, stdClass $wire) use (&$errorJson, $observeMessage): void {
+            if (property_exists($wire, 'error')) {
+                $errorJson = $json;
+            }
+            $observeMessage?->__invoke($json, $wire);
+        };
         if ($connection->line !== null) {
-            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard, $observeMessage, $exactArguments)
+            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard, $observe, $exactArguments)
                 ?? throw new OutboundMcpFailure('stdio_response_incomplete', 'unknown', 'response', 'Missing downstream MCP response.');
             if (property_exists($wire, 'error')) {
-                throw $this->transport->rpcFailure(null, $connection, $wire->error);
+                throw $this->transport->rpcFailure(null, $connection, $wire->error, messageJson: $errorJson);
             }
 
             return get_object_vars($wire->result);
         }
         $response = $this->transport->post($connection, $method, $params, $id, $guard, toolSchema: $schema, exactArguments: $exactArguments);
         $this->transport->requireHttpSuccess($response, $connection, $id);
-        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse, observeMessage: $observeMessage);
+        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse, observeMessage: $observe);
         if (property_exists($wire, 'error')) {
-            throw $this->transport->rpcFailure($response, $connection, $wire->error);
+            throw $this->transport->rpcFailure($response, $connection, $wire->error, messageJson: $errorJson);
         }
 
         return get_object_vars($wire->result);

@@ -527,9 +527,30 @@ final class OperationDiagnostics
             $safe['driver_error_code'] = $details['driver_error_code'];
         }
 
+        // Projection flags describe the observed error JSON, not its
+        // protocol control semantics. Retain them through Activity reads.
+        if (is_array($details['rpc_error_json_projection'] ?? null)) {
+            $projection = [];
+            foreach (['numeric_values_as_strings', 'duplicate_members_omitted', 'json_inspection_incomplete'] as $field) {
+                if (($details['rpc_error_json_projection'][$field] ?? null) === true) {
+                    $projection[$field] = true;
+                }
+            }
+            if ($projection !== []) {
+                $safe['rpc_error_json_projection'] = $projection;
+            }
+        }
+
+        $unavailable = 0;
         if (array_key_exists('source_error_details', $details)) {
             $redacted = DiagnosticRedactor::value($details['source_error_details']);
             $json = json_encode($redacted, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            if ($json === false && json_last_error() === JSON_ERROR_INF_OR_NAN) {
+                // Without the original numeric token, keep the safe siblings
+                // and identify null placeholders instead of losing the detail.
+                $redacted = JsonFidelity::replaceNonFinite($redacted, $unavailable);
+                $json = json_encode($redacted, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            }
             if (is_string($json)) {
                 $limit = max(1024, (int) config('activity.diagnostic_details_max_bytes', 131072));
                 if (strlen($json) > $limit) {
@@ -544,6 +565,15 @@ final class OperationDiagnostics
             $value = DiagnosticRedactor::text($details['source_error_details_excerpt']);
             $safe['source_error_details_excerpt'] = mb_strcut($value, 0, $limit, 'UTF-8');
             $safe['source_error_details_truncated'] = true;
+        }
+        // Reapplying the existing diagnostic redaction to retained evidence
+        // must not discard a previously reported representation loss.
+        if (array_key_exists('source_error_details', $safe) || isset($safe['source_error_details_excerpt'])) {
+            $previous = $details['source_error_details_unavailable_number_values'] ?? null;
+            $unavailable = max($unavailable, is_int($previous) ? $previous : 0);
+            if ($unavailable > 0) {
+                $safe['source_error_details_unavailable_number_values'] = $unavailable;
+            }
         }
 
         return $safe;
