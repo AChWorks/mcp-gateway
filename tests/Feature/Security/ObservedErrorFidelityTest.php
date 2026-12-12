@@ -78,6 +78,40 @@ final class ObservedErrorFidelityTest extends TestCase
         self::assertStringNotContainsString('FIXTURE_PASSWORD_SENTINEL', json_encode($safe, JSON_THROW_ON_ERROR));
     }
 
+    public function test_representation_and_input_evidence_retains_only_scoped_safe_diagnostic_fields(): void
+    {
+        $safe = OperationDiagnostics::safeContext([
+            'failure_origin' => 'downstream_http',
+            'http_status' => 400,
+            'representation_failure' => [
+                'reason' => 'invalid_response_json',
+                'failure_origin' => 'gateway_response',
+                'failure_stage' => 'response_body',
+                'source_error_code' => JSON_ERROR_DEPTH,
+                'json_decode_max_depth' => 64,
+                'request_not_sent' => false,
+                'source_error_details' => ['secret' => 'FIXTURE_SENTINEL'],
+                'rpc_code' => -32000,
+                'representation_failure' => ['reason' => 'invalid_document_json'],
+            ],
+            'input_projection' => [
+                'complete' => false, 'mode' => 'native_fallback',
+                'duplicate_members_omitted' => true, 'numeric_fidelity_loss_detected' => true,
+                'input_json' => 'FIXTURE_SENTINEL',
+            ],
+        ]);
+        self::assertSame('downstream_http', $safe['failure_origin']);
+        self::assertSame(400, $safe['remote_http_status']);
+        self::assertSame(['reason' => 'invalid_response_json', 'failure_origin' => 'gateway_response',
+            'failure_stage' => 'response_body', 'request_not_sent' => false,
+            'json_decode_max_depth' => 64, 'source_error_code' => JSON_ERROR_DEPTH],
+            $safe['representation_failure']);
+        self::assertSame(['complete' => false, 'mode' => 'native_fallback',
+            'duplicate_members_omitted' => true, 'numeric_fidelity_loss_detected' => true], $safe['input_projection']);
+        self::assertSame($safe, OperationDiagnostics::safeContext($safe));
+        self::assertStringNotContainsString('FIXTURE_SENTINEL', json_encode($safe, JSON_THROW_ON_ERROR));
+    }
+
     public function test_numeric_loss_evidence_survives_the_existing_diagnostic_byte_budget(): void
     {
         config()->set('activity.diagnostic_details_max_bytes', 1024);

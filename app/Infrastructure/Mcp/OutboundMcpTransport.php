@@ -439,9 +439,13 @@ final readonly class OutboundMcpTransport
                 if (property_exists($wire, 'error')) {
                     $evidence = $this->rpcEvidence($wire->error, $connection, $messageJson);
                 }
-            } catch (OutboundMcpFailure) {
-                // A non-JSON or malformed HTTP rejection remains an HTTP
-                // failure, not an inferred profile or provider receipt.
+            } catch (OutboundMcpFailure $exception) {
+                // The HTTP rejection remains authoritative. Retain only
+                // safe decoder/profile provenance, never infer a correlated
+                // RPC error or expose an unvalidated response body.
+                $evidence['representation_failure'] = OperationDiagnostics::representationFailureContext([
+                    'reason' => $exception->reason, ...$exception->details,
+                ]);
             }
         }
 

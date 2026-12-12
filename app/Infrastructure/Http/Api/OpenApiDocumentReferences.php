@@ -29,10 +29,8 @@ final class OpenApiDocumentReferences
     /** @var array<string,UriInterface> Resolved source-relative identities by projection key. */
     private array $referenceUris = [];
 
-    private int $referenceCapacityFailures = 0;
-
-    /** @var array<string,mixed>|null Bounded numeric evidence, never reference URLs or bodies. */
-    private ?array $firstReferenceCapacityFailure = null;
+    /** @var array<string,array{unavailable_documents:int,first_failure:array<string,mixed>}> Safe evidence, never reference URLs or bodies. */
+    private array $referenceFailures = [];
 
     private readonly string $rootUri;
 
@@ -109,16 +107,20 @@ final class OpenApiDocumentReferences
             try {
                 $document = ($this->load)($documentUri);
             } catch (OutboundRequestException $exception) {
-                if (! in_array($exception->reason, ['response_too_large', 'document_graph_budget_exhausted'], true)) {
+                if (in_array($exception->reason, ['response_too_large', 'document_graph_budget_exhausted'], true)) {
+                    $this->recordReferenceFailure('reference_capacity', [
+                        'reason' => $exception->reason,
+                        ...OperationDiagnostics::resourceLimitContext([
+                            ...$exception->details, 'request_not_sent' => $exception->preDispatch,
+                        ]),
+                    ]);
+                } elseif ($exception->reason === 'document_json_decode_failed') {
+                    $this->recordReferenceFailure('reference_decode', OperationDiagnostics::representationFailureContext(
+                        (array) ($exception->details['representation_failure'] ?? []),
+                    ));
+                } else {
                     throw $exception;
                 }
-                $this->referenceCapacityFailures++;
-                $this->firstReferenceCapacityFailure ??= [
-                    'reason' => $exception->reason,
-                    ...OperationDiagnostics::resourceLimitContext([
-                        ...$exception->details, 'request_not_sent' => $exception->preDispatch,
-                    ]),
-                ];
                 $document = null;
             }
             if (! is_array($document) && ! is_bool($document)) {
@@ -155,13 +157,17 @@ final class OpenApiDocumentReferences
         return $this->resolved;
     }
 
-    /** @return array<string,mixed> Only observed capacity failures for distinct unavailable references. */
-    public function referenceCapacity(): array
+    /** @return array<string,array{unavailable_documents:int,first_failure:array<string,mixed>}> */
+    public function referenceEvidence(): array
     {
-        return $this->firstReferenceCapacityFailure === null ? [] : [
-            'unavailable_documents' => $this->referenceCapacityFailures,
-            'first_failure' => $this->firstReferenceCapacityFailure,
-        ];
+        return $this->referenceFailures;
+    }
+
+    /** @param array<string,mixed> $evidence */
+    private function recordReferenceFailure(string $kind, array $evidence): void
+    {
+        $this->referenceFailures[$kind] ??= ['unavailable_documents' => 0, 'first_failure' => $evidence];
+        $this->referenceFailures[$kind]['unavailable_documents']++;
     }
 
     /** Rebase references at known schema-bearing and OpenAPI locations. */

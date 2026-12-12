@@ -17,6 +17,7 @@ use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\ApiResponseProjection;
+use App\Infrastructure\Http\Api\OpenApiJsonParseFailure;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -98,6 +99,11 @@ final readonly class ArvanApiOperations
                 'request_not_sent' => $exception->preDispatch,
                 'exception_class' => $exception::class,
                 'source_error_message' => $exception->getMessage(),
+            ]);
+        } catch (OpenApiJsonParseFailure $exception) {
+            return $this->failed($operation, $target, 'catalog_unavailable', [
+                'representation_failure' => $exception->evidence(remote: true),
+                'request_not_sent' => false,
             ]);
         } catch (InvalidArgumentException $exception) {
             return $this->failed($operation, $target, 'catalog_unavailable', [
@@ -320,11 +326,11 @@ final readonly class ArvanApiOperations
         $reference = CorrelationId::current();
         $this->activity->record($reference, $operation, $unknown ? 'unknown' : 'failure', $target, $code, $details);
 
-        $capacity = OperationDiagnostics::resourceLimitContext($details);
+        $evidence = OperationDiagnostics::publicFailureEvidence($details);
 
         return ['ok' => false, 'error' => [
             'code' => $code,
-            ...($capacity === [] ? [] : ['diagnostics' => $capacity]),
+            ...($evidence === [] ? [] : ['diagnostics' => $evidence]),
             'message' => $unknown
                 ? 'ArvanCloud may have applied the change; inspect the remote state before retrying.'
                 : 'ArvanCloud API operation could not complete.',

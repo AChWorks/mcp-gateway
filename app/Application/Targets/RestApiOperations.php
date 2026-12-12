@@ -201,7 +201,7 @@ final readonly class RestApiOperations
                     $failure['error']['api_request_not_sent'] = true;
                     $evidence = [];
                     if (($result['ok'] ?? false) === true) {
-                        $evidence = array_intersect_key($result, ['catalog_projection' => true, 'reference_capacity' => true]);
+                        $evidence = array_intersect_key($result, ['catalog_projection' => true, 'reference_capacity' => true, 'reference_decode' => true]);
                         if (($result['total'] ?? 0) === 1 && isset($result['definition_projections'][0])) {
                             $evidence['definition_projection'] = $result['definition_projections'][0];
                         }
@@ -209,9 +209,10 @@ final readonly class RestApiOperations
                     } else {
                         $catalogError = $result['error'];
                         $capacityReason = $catalogError['code'] ?? null;
-                        $capacity = OperationDiagnostics::resourceLimitContext((array) ($catalogError['diagnostics'] ?? []));
-                        if ($capacity !== [] && in_array($capacityReason, ['response_too_large', 'document_graph_budget_exhausted'], true)) {
-                            $evidence = ['catalog_error_code' => $capacityReason, 'diagnostics' => $capacity];
+                        $diagnostics = OperationDiagnostics::publicFailureEvidence((array) ($catalogError['diagnostics'] ?? []));
+                        if ($diagnostics !== [] && (isset($diagnostics['representation_failure'])
+                            || in_array($capacityReason, ['response_too_large', 'document_graph_budget_exhausted'], true))) {
+                            $evidence = ['catalog_error_code' => $capacityReason, 'diagnostics' => $diagnostics];
                         }
                     }
                     if ($evidence !== []) {
@@ -362,10 +363,10 @@ final readonly class RestApiOperations
         $reference = CorrelationId::current();
         $this->activity->record($reference, $operation, $unknown ? 'unknown' : 'failure', $target, $code, $details);
 
-        $capacity = OperationDiagnostics::resourceLimitContext($details);
+        $evidence = OperationDiagnostics::publicFailureEvidence($details);
 
         return ['ok' => false, 'error' => ['code' => $code,
-            ...($capacity === [] ? [] : ['diagnostics' => $capacity]),
+            ...($evidence === [] ? [] : ['diagnostics' => $evidence]),
             'message' => $unknown ? 'The provider may have applied the change; reconcile remote state before retrying.' : 'REST API operation could not complete.',
             'next_step' => in_array($code, ['catalog_unavailable', 'operation_definition_unavailable'], true)
                 ? 'Configure or inspect the optional OpenAPI source, or use an independently authorized explicit method and relative path.'

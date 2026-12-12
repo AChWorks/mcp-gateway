@@ -7,6 +7,7 @@ use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
+use App\Infrastructure\Http\Api\OpenApiJsonParseFailure;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -114,7 +115,14 @@ final readonly class RestCatalogSource
         if ($raw === null) {
             OpenApiDocumentReferences::unavailable();
         }
-        $spec = $this->catalog->parse($raw);
+        try {
+            $spec = $this->catalog->parse($raw);
+        } catch (OpenApiJsonParseFailure $exception) {
+            $remote = $config->spec_url !== null;
+            throw new OutboundRequestException('catalog_unavailable', $exception->getMessage(), [
+                'representation_failure' => $exception->evidence($remote),
+            ], ! $remote);
+        }
         if (! ApiCredentialEcho::project(json_encode($spec, JSON_THROW_ON_ERROR), $secrets)['complete']) {
             OpenApiDocumentReferences::unavailable();
         }
@@ -128,6 +136,11 @@ final readonly class RestCatalogSource
                 $parsed = $this->catalog->parseDocument($bytes);
 
                 return ApiCredentialEcho::project(json_encode($parsed, JSON_THROW_ON_ERROR), $secrets)['complete'] ? $parsed : null;
+            } catch (OpenApiJsonParseFailure $exception) {
+                $remote = OpenApiDocumentReferences::origin($uri) !== RestDocumentBundle::ORIGIN;
+                throw new OutboundRequestException('document_json_decode_failed', $exception->getMessage(), [
+                    'representation_failure' => $exception->evidence($remote),
+                ], ! $remote);
             } catch (InvalidArgumentException) {
                 return null;
             }
