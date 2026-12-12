@@ -527,6 +527,30 @@ final class OperationDiagnostics
             $safe['driver_error_code'] = $details['driver_error_code'];
         }
 
+        // A failed secondary representation (for example decoding an HTTP
+        // rejection) is evidence, not a replacement for the primary outcome.
+        if (is_array($details['representation_failure'] ?? null)) {
+            $representation = self::representationFailureContext($details['representation_failure']);
+            if ($representation !== []) {
+                $safe['representation_failure'] = $representation;
+            }
+        }
+
+        // Prepared argument loss contains only server-generated flags,
+        // never caller argument values, member names or a dispatch claim.
+        $input = $details['input_projection'] ?? null;
+        if (is_array($input) && ($input['complete'] ?? null) === false && ($input['mode'] ?? null) === 'native_fallback') {
+            $loss = [];
+            foreach (['json_inspection_incomplete', 'duplicate_members_omitted', 'numeric_fidelity_loss_detected'] as $field) {
+                if (($input[$field] ?? null) === true) {
+                    $loss[$field] = true;
+                }
+            }
+            if ($loss !== []) {
+                $safe['input_projection'] = ['complete' => false, 'mode' => 'native_fallback', ...$loss];
+            }
+        }
+
         // Projection flags describe the observed error JSON, not its
         // protocol control semantics. Retain them through Activity reads.
         if (is_array($details['rpc_error_json_projection'] ?? null)) {
@@ -665,6 +689,45 @@ final class OperationDiagnostics
             'limit_bytes', 'observed_bytes', 'response_phase', 'failure_origin', 'failure_stage',
             'request_not_sent', 'retry_safe', 'effect_unconfirmed',
         ]));
+    }
+
+    /**
+     * Keep the existing bounded decoder provenance, scoped independently of
+     * HTTP status, RPC outcome or requested API dispatch. No body or control
+     * values from a rejected representation enter this evidence.
+     *
+     * @param  array<string,mixed>  $details
+     * @return array<string,mixed>
+     */
+    public static function representationFailureContext(array $details): array
+    {
+        $reason = $details['reason'] ?? null;
+        if (! in_array($reason, ['invalid_document_json', 'invalid_response_json',
+            'unsupported_response_profile', 'invalid_rpc_envelope', 'invalid_rpc_result',
+            'incomplete_sse_response'], true)) {
+            return [];
+        }
+
+        return ['reason' => $reason, ...self::safeContext(array_intersect_key($details, array_flip([
+            'failure_origin', 'failure_stage', 'source_error_code', 'source_error_message',
+            'json_decode_max_depth', 'request_not_sent',
+        ])))];
+    }
+
+    /**
+     * The nested HTTP connector error envelope exposes only established safe
+     * resource or representation evidence, not arbitrary retained diagnostics.
+     *
+     * @param  array<string,mixed>  $details
+     * @return array<string,mixed>
+     */
+    public static function publicFailureEvidence(array $details): array
+    {
+        $representation = is_array($details['representation_failure'] ?? null)
+            ? self::representationFailureContext($details['representation_failure']) : [];
+
+        return [...self::resourceLimitContext($details),
+            ...($representation === [] ? [] : ['representation_failure' => $representation])];
     }
 
     /** @param array<string, mixed> $details */

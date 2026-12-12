@@ -88,6 +88,7 @@ final class OutboundMcpLineChannelTest extends TestCase
         $arguments = "{\r\n".'"quantity":9223372036854775809,"decimal":0.123456789012345678901,"escaped":"line\\ntext","list":[]'."\r\n}";
         $parsed = ExactMcpArguments::parse($arguments, 64);
         self::assertNotNull($parsed['exact']);
+        self::assertSame([], $parsed['input_projection']);
         $frames = [];
         $channel = new OutboundMcpLineChannel(
             static function (string $frame) use (&$frames): void {

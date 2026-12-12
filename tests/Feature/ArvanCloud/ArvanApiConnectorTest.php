@@ -166,6 +166,26 @@ final class ArvanApiConnectorTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_catalog_json_decoder_failure_preserves_native_reason_and_discovery_coverage(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $root = '{"openapi":"3.1.0","paths":{},"x-example":'.str_repeat('[', 140).'0'.str_repeat(']', 140).'}';
+        Http::fake(fn () => Http::response($root, 200, ['Content-Type' => 'application/json']));
+        $result = app(ArvanApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertFalse($result['ok']);
+        self::assertSame('catalog_unavailable', $result['error']['code']);
+        $evidence = $result['error']['diagnostics'] ?? [];
+        $representation = $evidence['representation_failure'] ?? [];
+        self::assertSame('invalid_document_json', $representation['reason'] ?? null);
+        self::assertSame(JSON_ERROR_DEPTH, $representation['source_error_code']);
+        self::assertSame(128, $representation['json_decode_max_depth']);
+        self::assertFalse($representation['request_not_sent']);
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame($evidence, $page['coverage'][0]['evidence']['diagnostics']);
+        Http::assertSentCount(2);
+    }
+
     public function test_catalog_document_capacity_preserves_reason_and_safe_evidence_in_discovery(): void
     {
         [$target, $owner] = $this->fixture();

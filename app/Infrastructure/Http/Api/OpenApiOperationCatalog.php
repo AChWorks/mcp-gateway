@@ -15,6 +15,8 @@ use Symfony\Component\Yaml\Yaml;
  */
 final class OpenApiOperationCatalog
 {
+    private const JSON_DECODE_DEPTH = 128;
+
     /** @return array<string, mixed> */
     public function parse(string $document): array
     {
@@ -32,9 +34,11 @@ final class OpenApiOperationCatalog
     {
         try {
             $result = str_starts_with(ltrim($document), '{')
-                ? json_decode($document, true, 128, JSON_THROW_ON_ERROR)
+                ? json_decode($document, true, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR)
                 : Yaml::parse($document);
-        } catch (ParseException|JsonException $exception) {
+        } catch (JsonException $exception) {
+            throw new OpenApiJsonParseFailure($exception, self::JSON_DECODE_DEPTH);
+        } catch (ParseException $exception) {
             throw new InvalidArgumentException('API description cannot be parsed.', previous: $exception);
         }
 
@@ -44,7 +48,7 @@ final class OpenApiOperationCatalog
     /**
      * @param  array<string, mixed>  $spec
      * @param  (Closure(array<string,mixed>):bool)|null  $summaryFilter
-     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>,reference_capacity?:array<string,mixed>}
+     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>,reference_capacity?:array<string,mixed>,reference_decode?:array<string,mixed>}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
         bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false, bool $includeWireMetadata = false, ?OpenApiDocumentReferences $references = null): array
@@ -155,8 +159,6 @@ final class OpenApiOperationCatalog
             }
         }
 
-        $referenceCapacity = $references?->referenceCapacity() ?? [];
-
         return [
             'operations' => $items,
             'next_offset' => $total > $offset + $limit ? $offset + $limit : null,
@@ -164,7 +166,7 @@ final class OpenApiOperationCatalog
             ...($withProjection ? ['catalog_projection' => ['complete' => $catalogIssues === [], 'issues' => $catalogIssues],
                 'definition_projections' => $definitionsEvidence] : []),
             ...($references !== null && ! $summaryOnly ? ['resolved_references' => $references->resolved()] : []),
-            ...($referenceCapacity === [] ? [] : ['reference_capacity' => $referenceCapacity]),
+            ...($references?->referenceEvidence() ?? []),
         ];
     }
 

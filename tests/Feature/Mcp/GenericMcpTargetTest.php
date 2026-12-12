@@ -854,6 +854,109 @@ final class GenericMcpTargetTest extends TestCase
         }
     }
 
+    public function test_native_argument_fallback_reports_loss_without_changing_dispatch_or_effect_evidence(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $arguments = '{"label":"first","label":"second","amount":9223372036854775809,"note":"fixture-private-input"}';
+        $seen = [];
+        $reject = false;
+        Http::fake(function (Request $request) use (&$seen, &$reject) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            if ($wire->method === 'tools/call') {
+                $seen[] = $wire->params->arguments;
+                if ($reject) {
+                    return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                        'error' => ['code' => -32000, 'message' => 'Fixture rejection']], 200,
+                        ['Content-Type' => 'application/json']);
+                }
+            }
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => ['type' => 'object']]]],
+                'tools/call' => ['content' => [], 'structuredContent' => ['observed' => true]],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result]],
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $ops = app(GenericMcpOperations::class);
+        $ordinary = $ops->execute($owner, 'mcp-demo', 'fixture.read', '{"amount":42}');
+        self::assertTrue($ordinary['ok']);
+        self::assertArrayNotHasKey('input_projection', $ordinary);
+
+        $expected = ['complete' => false, 'mode' => 'native_fallback',
+            'duplicate_members_omitted' => true, 'numeric_fidelity_loss_detected' => true];
+        foreach ([false, true] as $reject) {
+            $result = $ops->execute($owner, 'mcp-demo', 'fixture.read', $arguments);
+            self::assertSame(! $reject, $result['ok']);
+            self::assertSame($reject ? 'unknown' : 'completed', $result['outcome']);
+            self::assertSame($expected, $result['input_projection'] ?? null);
+            if ($reject) {
+                self::assertFalse($result['retry_safe']);
+            }
+            $stored = DB::table('activity_events')->where('correlation_id', $result['diagnostic_reference'])->value('diagnostic_context');
+            self::assertSame($expected, json_decode((string) $stored, true, 512, JSON_THROW_ON_ERROR)['input_projection']);
+            self::assertStringNotContainsString('fixture-private-input', (string) $stored);
+        }
+        $missing = $ops->execute($owner, 'mcp-demo', 'missing.read', $arguments);
+        self::assertSame('not_executed', $missing['outcome']);
+        self::assertSame($expected, $missing['input_projection']);
+        self::assertCount(3, $seen);
+        self::assertEquals(json_decode($arguments), $seen[1]);
+        self::assertEquals($seen[1], $seen[2]);
+    }
+
+    public function test_http_rejection_keeps_decode_evidence_separate_from_actual_outcome(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $calls = 0;
+        $deep = true;
+        Http::fake(function (Request $request) use (&$calls, &$deep) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            if ($wire->method === 'tools/call') {
+                $calls++;
+                $body = $deep
+                    ? '{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"error":{"code":-32000,"message":"Provider rejection","data":{"value":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}}}'
+                    : '{"error":';
+
+                return Http::response($body, 400, ['Content-Type' => 'application/json']);
+            }
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => ['type' => 'object']]]],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                'result' => ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result]],
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        foreach ([true, false] as $deep) {
+            $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.read');
+            self::assertFalse($result['ok']);
+            self::assertSame('downstream_protocol_rejected', $result['error']);
+            self::assertSame('unknown', $result['outcome']);
+            self::assertFalse($result['retry_safe']);
+            $diagnostics = $result['diagnostics'];
+            self::assertSame('downstream_http', $diagnostics['failure_origin']);
+            self::assertSame(400, $diagnostics['remote_http_status']);
+            self::assertArrayNotHasKey('rpc_code', $diagnostics);
+            $representation = $diagnostics['representation_failure'] ?? [];
+            self::assertSame('invalid_response_json', $representation['reason'] ?? null);
+            self::assertSame($deep ? 'gateway_response' : 'downstream_mcp', $representation['failure_origin']);
+            self::assertSame($deep ? JSON_ERROR_DEPTH : JSON_ERROR_SYNTAX, $representation['source_error_code']);
+            self::assertSame($deep ? 64 : null, $representation['json_decode_max_depth'] ?? null);
+            self::assertFalse($representation['request_not_sent']);
+            $stored = DB::table('activity_events')->where('correlation_id', $result['diagnostic_reference'])->value('diagnostic_context');
+            self::assertSame($representation, json_decode((string) $stored, true, 512, JSON_THROW_ON_ERROR)['representation_failure']);
+        }
+        self::assertSame(2, $calls);
+    }
+
     public static function rpcErrorFidelityProfiles(): array
     {
         return [

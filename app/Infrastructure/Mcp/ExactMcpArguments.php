@@ -19,7 +19,7 @@ final readonly class ExactMcpArguments
      * Apply the established native object/depth validation before retaining
      * original numeric tokens. Ambiguous members are not forwarded anew.
      *
-     * @return array{native:stdClass,exact:?self}
+     * @return array{native:stdClass,exact:?self,input_projection:array<string,bool|string>}
      */
     public static function parse(string $json, int $depth): array
     {
@@ -30,11 +30,24 @@ final readonly class ExactMcpArguments
         $fidelity = JsonFidelity::inspect($json, $native);
         if (! $fidelity['inspection_complete'] || ! $fidelity['numeric_values_as_strings']
             || $fidelity['duplicate_members_omitted'] || ! $fidelity['value'] instanceof stdClass) {
-            return ['native' => $native, 'exact' => null];
+            $loss = [];
+            if (! $fidelity['inspection_complete'] || ! $fidelity['value'] instanceof stdClass) {
+                $loss['json_inspection_incomplete'] = true;
+            }
+            if ($fidelity['duplicate_members_omitted']) {
+                $loss['duplicate_members_omitted'] = true;
+            }
+            if ($fidelity['numeric_values_as_strings']) {
+                $loss['numeric_fidelity_loss_detected'] = true;
+            }
+
+            return ['native' => $native, 'exact' => null,
+                'input_projection' => $loss === [] ? [] : ['complete' => false, 'mode' => 'native_fallback', ...$loss]];
         }
 
         // Native JSON validation excludes literal CR/LF inside strings.
         // Remove only framing whitespace for the shared stdio line profile.
-        return ['native' => $native, 'exact' => new self($native, str_replace(["\r", "\n"], '', trim($json)), $fidelity['value'])];
+        return ['native' => $native, 'exact' => new self($native, str_replace(["\r", "\n"], '', trim($json)), $fidelity['value']),
+            'input_projection' => []];
     }
 }

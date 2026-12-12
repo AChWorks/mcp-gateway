@@ -389,6 +389,87 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_openapi_json_decoder_failure_survives_root_discovery_and_spec_assisted_request(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = '{"openapi":"3.1.0","paths":{},"x-example":'.str_repeat('[', 140).'0'.str_repeat(']', 140).'}';
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls, &$root) {
+            $calls[] = $request->url();
+
+            return Http::response($root, 200, ['Content-Type' => 'application/json']);
+        });
+        $ops = app(RestApiOperations::class);
+        foreach ([JSON_ERROR_DEPTH, JSON_ERROR_SYNTAX] as $code) {
+            if ($code === JSON_ERROR_SYNTAX) {
+                $root = '{"openapi":';
+            }
+            $result = $ops->catalog($owner, $target->target_id);
+            self::assertFalse($result['ok']);
+            self::assertSame('catalog_unavailable', $result['error']['code']);
+            $evidence = $result['error']['diagnostics'] ?? [];
+            $representation = $evidence['representation_failure'] ?? [];
+            self::assertSame('invalid_document_json', $representation['reason'] ?? null);
+            self::assertSame($code, $representation['source_error_code']);
+            self::assertSame($code === JSON_ERROR_DEPTH ? 128 : null, $representation['json_decode_max_depth'] ?? null);
+            self::assertFalse($representation['request_not_sent']);
+            $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+            self::assertFalse($page['coverage_complete']);
+            self::assertSame($evidence, $page['coverage'][0]['evidence']['diagnostics']);
+            $failure = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []]);
+            self::assertFalse($failure['ok']);
+            self::assertSame('operation_definition_unavailable', $failure['error']['code']);
+            self::assertTrue($failure['error']['api_request_not_sent']);
+            self::assertSame('catalog_unavailable', $failure['error']['definition_evidence']['catalog_error_code']);
+            self::assertSame($evidence, $failure['error']['definition_evidence']['diagnostics']);
+        }
+        self::assertSame(array_fill(0, 6, 'https://spec.example.test/api.json'), $calls);
+    }
+
+    public function test_reference_json_decoder_failure_keeps_other_operations_and_distinct_document_evidence(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = json_encode(['openapi' => '3.1.0', 'paths' => [
+            '/available' => ['get' => ['operationId' => 'available']],
+            '/referenced' => ['$ref' => 'child.json'],
+            '/alias' => ['$ref' => 'child.json'],
+        ]], JSON_THROW_ON_ERROR);
+        $child = '{"get":{"operationId":"referenced","x-example":'.str_repeat('[', 140).'0'.str_repeat(']', 140).'}}';
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls, $root, $child) {
+            $calls[] = $request->url();
+
+            return Http::response(str_ends_with($request->url(), 'api.json') ? $root : $child, 200, ['Content-Type' => 'application/json']);
+        });
+        $ops = app(RestApiOperations::class);
+        $result = $ops->catalog($owner, $target->target_id);
+        self::assertTrue($result['ok']);
+        self::assertSame(['available'], array_column($result['operations'], 'operation_id'));
+        self::assertFalse($result['catalog_projection']['complete']);
+        self::assertArrayNotHasKey('reference_capacity', $result);
+        $decode = $result['reference_decode'] ?? [];
+        self::assertSame(1, $decode['unavailable_documents'] ?? null);
+        self::assertSame('invalid_document_json', $decode['first_failure']['reason']);
+        self::assertSame(JSON_ERROR_DEPTH, $decode['first_failure']['source_error_code']);
+        self::assertSame(128, $decode['first_failure']['json_decode_max_depth']);
+        self::assertFalse($decode['first_failure']['request_not_sent']);
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame($decode, $page['coverage'][0]['evidence']['reference_decode']);
+        $detail = app(CapabilityDiscovery::class)->detail($owner, $target->target_id,
+            ['kind' => 'http', 'method' => 'GET', 'path' => '/referenced']);
+        self::assertFalse($detail['ok']);
+        self::assertSame('operation_unconfirmed', $detail['error']);
+        self::assertSame($decode, $detail['reference_decode']);
+        $failure = $ops->execute($owner, $target->target_id, 'GET', '/referenced', ['parameters' => []]);
+        self::assertFalse($failure['ok']);
+        self::assertTrue($failure['error']['api_request_not_sent']);
+        self::assertSame($decode, $failure['error']['definition_evidence']['reference_decode']);
+        self::assertSame(array_merge(...array_fill(0, 4, ['https://spec.example.test/api.json', 'https://spec.example.test/child.json'])), $calls);
+    }
+
     public function test_root_document_capacity_failure_retains_numeric_evidence_and_incomplete_coverage(): void
     {
         [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',

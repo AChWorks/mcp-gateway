@@ -88,7 +88,8 @@ final class ActivityRecorder
                     ...($outcome === 'unknown' ? ['retry_safe' => false] : []),
                 ])
                 : ($outcome === 'success' && (isset($diagnostics['timing']) || isset($diagnostics['api_operation']) || isset($diagnostics['mcp_boundary'])
-                    || ($operation === 'ssh-script-run' && isset($diagnostics['script_stage'])) || $attribution !== null)
+                    || ($operation === 'ssh-script-run' && isset($diagnostics['script_stage']))
+                    || ($operation === 'mcp-tool-call' && isset($diagnostics['input_projection'])) || $attribution !== null)
                     ? OperationDiagnostics::safeContext($diagnostics)
                     : []);
             $this->persist($correlationId, $operation, $outcome, $target, $errorCode, $safeDetails, $attribution);

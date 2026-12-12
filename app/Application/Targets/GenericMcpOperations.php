@@ -213,8 +213,10 @@ final readonly class GenericMcpOperations
     /** @return array<string,mixed> */
     public function execute(User $user, string $targetId, string $name, string $argumentsJson = '{}'): array
     {
+        $preparedInput = [];
+
         return $this->run($user, $targetId, GatewayPermission::GenericMcpExecute, 'mcp-tool-call',
-            function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name, $argumentsJson): array {
+            function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name, $argumentsJson, &$preparedInput): array {
                 try {
                     $parsed = ExactMcpArguments::parse($argumentsJson, self::ARGUMENT_JSON_DEPTH);
                 } catch (JsonException $exception) {
@@ -229,6 +231,11 @@ final readonly class GenericMcpOperations
                 }
                 $arguments = $parsed['native'];
                 $exactArguments = $parsed['exact'];
+                if ($parsed['input_projection'] !== []) {
+                    // This describes the prepared representation only; the
+                    // existing dispatch/outcome evidence still owns effect.
+                    $preparedInput = ['input_projection' => $parsed['input_projection']];
+                }
                 $tool = $this->client->find($connection, $guard, $name);
                 $messageJson = null;
                 $message = null;
@@ -247,6 +254,8 @@ final readonly class GenericMcpOperations
                         '_diagnostics' => $this->transport->toolErrorEvidence($result, $connection)] : []),
                     ...$projection,
                     'protocol' => $connection->protocol->value];
+            }, preparedInput: static function () use (&$preparedInput): array {
+                return $preparedInput;
             });
     }
 
@@ -323,9 +332,10 @@ final readonly class GenericMcpOperations
 
     /**
      * @param  callable(OutboundMcpConnection,Closure():void,Closure():void):array<string,mixed>  $operation
+     * @param  (Closure():array<string,mixed>)|null  $preparedInput  Safe request-local representation evidence, including on failures.
      * @return array<string,mixed>
      */
-    private function run(User $user, string $id, GatewayPermission $permission, string $label, callable $operation, ?Closure $discoveryGuard = null): array
+    private function run(User $user, string $id, GatewayPermission $permission, string $label, callable $operation, ?Closure $discoveryGuard = null, ?Closure $preparedInput = null): array
     {
         $context = $this->admission->capture($user);
         $target = $this->access->scopeTargets(Target::query(), $user, $permission)
@@ -355,12 +365,13 @@ final readonly class GenericMcpOperations
                 static fn (OutboundMcpConnection $connection, Closure $guard) => $operation($connection, $guard, $mark), actor: $user);
             $ok = $result['ok'] === true;
             $details = $result['_diagnostics'] ?? [];
+            $inputEvidence = $preparedInput?->__invoke() ?? [];
             unset($result['_diagnostics']);
             $this->activity->record($reference, $label, $ok ? 'success' : 'unknown', $target,
-                $ok ? null : 'downstream_tool_error', $ok ? [] : [...$details, 'request_not_sent' => false,
+                $ok ? null : 'downstream_tool_error', $ok ? $inputEvidence : [...$details, ...$inputEvidence, 'request_not_sent' => false,
                     'effect_unconfirmed' => true, 'retry_safe' => false, 'failure_origin' => 'downstream_mcp', 'failure_stage' => 'operation']);
 
-            return ['target_id' => $target->target_id, ...$result, 'diagnostic_reference' => $reference];
+            return ['target_id' => $target->target_id, ...$result, ...$inputEvidence, 'diagnostic_reference' => $reference];
         } catch (OutboundMcpFailure $exception) {
             $reason = $exception->reason;
             $outcome = $attempted && $exception->outcome !== 'not_executed' ? 'unknown' : 'not_executed';
@@ -370,8 +381,9 @@ final readonly class GenericMcpOperations
             $outcome = $attempted ? 'unknown' : 'not_executed';
             $details = OperationDiagnostics::unexpectedExceptionContext($exception);
         }
+        $inputEvidence = $preparedInput?->__invoke() ?? [];
         $this->activity->record($reference, $label, $outcome === 'unknown' ? 'unknown' : 'failure', $target, $reason,
-            [...$details, 'effect_unconfirmed' => $outcome === 'unknown', 'retry_safe' => $outcome !== 'unknown']);
+            [...$details, ...$inputEvidence, 'effect_unconfirmed' => $outcome === 'unknown', 'retry_safe' => $outcome !== 'unknown']);
 
         $needsAccount = $config?->auth_mode === 'user_oauth' && in_array($reason, [
             'oauth_link_required', 'oauth_reconnect_required', 'oauth_refresh_pending', 'oauth_token_rejected',
@@ -382,6 +394,6 @@ final readonly class GenericMcpOperations
         return ['ok' => false, 'target_id' => $target->target_id, 'error' => $reason,
             'outcome' => $outcome, 'retry_safe' => $outcome !== 'unknown',
             ...($needsAccount ? ['account_connection_url' => route('admin.targets.oauth-account', ['target' => $target->target_id])] : []),
-            'diagnostic_reference' => $reference, 'diagnostics' => OperationDiagnostics::safeContext($details)];
+            ...$inputEvidence, 'diagnostic_reference' => $reference, 'diagnostics' => OperationDiagnostics::safeContext($details)];
     }
 }
