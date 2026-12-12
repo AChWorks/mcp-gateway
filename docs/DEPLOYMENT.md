@@ -2,7 +2,7 @@
 
 ## Gateway v3 installation and upgrades
 
-Gateway v3.0.0 is the initial supported installation. Its first-install Web Installer requires a dedicated **empty database**; a clean installation must not reuse a previous Gateway database. Starting with later v3 releases, use the separately published **Update ZIP** through the enabled Owner's `/update/` browser flow to preserve the installed application data. Installing or merging source does not deploy production; verify the exact official Release, checksum, backup and installed version before an approved update. [Current acceptance](https://github.com/AChWorks/mcp-gateway/issues/330) distinguishes source tests from installed-host results.
+Gateway v3.0.0 is the initial supported installation. Its first-install Web Installer requires a dedicated **empty database**; a clean installation must not reuse a previous Gateway database. Later v3 releases publish a separate **Update ZIP** through the enabled Owner's `/update/` browser flow. Starting with v3.6.0 the permanent page can also download a compatible official update directly; first adoption and emergency fallback use the manual ZIP. Installing or merging source does not deploy production; verify the exact official Release, checksum, backup and installed version before an approved update. [Current acceptance](https://github.com/AChWorks/mcp-gateway/issues/330) distinguishes source tests from installed-host results.
 
 The source implements a scheduled CLI Batch worker (`php artisan gateway:batch-work`) with durable per-Target state. A single default scheduler process is **sequential**, not a measured multi-host throughput guarantee. A remote effect whose dispatch outcome is uncertain is recorded as `outcome_unknown`, never blindly replayed. **Installed v3 acceptance, provider connectivity, backup/rollback and public Release approval remain tracked in [Issue #330](https://github.com/AChWorks/mcp-gateway/issues/330)**; CI or a successful isolated installation does not establish a production deployment.
 
@@ -150,7 +150,7 @@ For OpenLiteSpeed:
 - enable rewrite processing;
 - enable loading rewrite rules from `.htaccess` for this document root.
 
-The repository owns `public/.htaccess`. It preserves the `Authorization` header, preserves the XSRF header, maps `/install` to the standalone fresh-install entry point, serves existing files/directories directly, and sends other requests to `index.php`. The browser update package temporarily creates `public/update/`, so `/update/` is served as a real temporary directory only while an update package is staged; successful update cleanup removes that directory again.
+The repository owns `public/.htaccess`. It preserves the `Authorization` header, preserves the XSRF header, maps `/install` to the standalone fresh-install entry point, serves existing files/directories directly, and sends other requests to `index.php`. From v3.6.0, the permanent entry is `public/update.php` via the shipped rewrite/front controller. When an Update ZIP is staged, its real temporary `public/update/` directory takes precedence. Successful update cleanup removes only that temporary directory; the permanent authenticated page remains. Keep the document root at `public/` and route unstaged `/update/` to the front controller.
 
 Do not copy nginx configuration into OpenLiteSpeed. LSAPI/SSE buffering and long-response behavior are not prescribed unless a future release produces evidence that a custom adjustment is needed.
 
@@ -744,7 +744,7 @@ Do not include access tokens, refresh tokens, authorization codes, client assert
 
 ### Structured diagnostics and safe support references
 
-In public v2.1.2 and later, operational failures across the Admin panel,
+In the supported v3 product line, operational failures across the Admin panel,
 WordPress and Direct SSH Target lifecycle, MCP tool results, optional SSH file
 exchange, OAuth callbacks, and HTTP request handling use bounded machine error
 codes and an actionable explanation rather than only a generic red alert.
@@ -871,7 +871,22 @@ For optional, separately approved client-initiated SSH RemoteForward on inbound-
 
 Each release publishes a separate browser-update artifact named `mcp-gateway-update-vX.Y.Z.zip`. Git, Composer, and SSH are not required for the normal update path.
 
-For an authorized upgrade:
+**Permanent online update (v3.6.0 and later):** Open `/update/` over HTTPS and sign in using the existing enabled Owner account. Review the installed and compatible release versions and release notes. Select **Update MCP Gateway** once. The server selects the official published Stable by immutable GitHub repository ID, pins its release/asset identities and declared rolling baseline window, downloads the official ZIP and checksum privately, and uses the existing backup, maintenance, Stage and Finish engine. Closing the browser does not control the independent worker. Reopen the page to inspect actual state; do not start a second update or manually extract a ZIP during an active or uncertain operation.
+
+The online mode uses the website's matching unprivileged PHP CLI with cURL and ZIP support, native process execution, writable existing deployment paths and private storage, and verified HTTPS access to the configured `APP_URL` (the same site origin) and GitHub's official release API/assets. It does not introduce a daemon, Cron, Composer, second account or separate database. Do not weaken TLS, `open_basedir`, permissions or hosting controls globally. If a native capability, official release or the site HTTPS preflight cannot be verified, use the existing manual ZIP workflow once no operation remains active or uncertain. Keep the actual worker execution and site HTTP evidence separate from CLI health.
+
+The private online journal `storage/app/private/online-update.json` records only the admitted release/asset IDs, hashed worker/browser proof and actual phase; the original session material is carried in memory through a private process pipe, not persisted. An idle or attention state is not proof of failure or success. Before Stage, reconcile the stopped worker and confirm the installed version, no engine journal/maintenance and no temporary staging. After possible Stage, use the existing engine recovery and HTTP verification below. Preserve both journals and backups until the actual outcome has been reconciled; do not remove a lock file or replay an uncertain operation.
+
+For an interrupted online admission **before Stage**, or a known successful update with only cleanup outstanding, use the private local command as the actual unprivileged site PHP worker (never root):
+
+```bash
+php app/Support/Updater/online-worker.php --check
+php app/Support/Updater/online-worker.php --reconcile
+```
+
+The read-only check must report `reconcilable: true`; the explicit reconciliation takes the exclusive online execution lock, rechecks the installed version and absence of staging, maintenance and engine state, and clears only the stopped pre-staging attempt or the previously verified cleanup-only receipt. For cleanup-only, reconcile the existing engine's retained files/state and verify the site first. An uncertain Stage or migration is **not** eligible for this command; use the existing Owner-local engine recovery procedure and an explicit evidence-based cleanup decision.
+
+**Manual ZIP adoption and fallback (including existing v3.5.x):** For an authorized upgrade:
 
 1. Capture the recovery set above when the release contains or may contain migrations.
 2. Download the exact named update ZIP for the intended release and, when practical, compare it with its published `.sha256` file.
@@ -894,7 +909,7 @@ Before a schema or queued-authority migration, stop independently managed long-l
 
 The updater records named phase durations in the PHP error log as phase and elapsed_ms, without authorization material. If an update is slow, correlate those timings with the hosting request timeouts and PHP worker logs (redacted) rather than estimating progress from browser time.
 
-If the browser connection is interrupted, open the /update/ path **in the original browser session** to inspect browser-bound recovery state. An idle files-replaced step can be continued once using its valid time-bounded token; another running step must not be submitted in parallel. If the previous step stopped in migrate (or another uncertain state), **do not click Start/Continue again, run migration rollback, delete state, or re-extract**: preserve code and database recovery evidence for manual reconciliation. A missing temporary endpoint after cleanup does not itself prove success; verify the /admin and /up endpoints and installed version. After cleanup, the shipped public rewrite rules return a stable HTTP 410 for a missing temporary updater directory; OpenLiteSpeed may retain one cached 301 from the slashless URL before reaching 410. Do not modify production proxy/host rewrites without separate origin-vs-edge evidence. This behavior was reproduced with OpenLiteSpeed 1.8.4 and PHP 8.4 on an isolated disposable server using the shipped .htaccess: without the explicit guard, both URLs redirected to one another after staging cleanup; with the guard, /update/ returned 410, /update led once to 410, and the staged /update/ remained HTTP 200. These observations do not establish the root cause of the historical two-minute delay on the production host.
+If the browser connection is interrupted, open the /update/ path **in the original browser session** to inspect browser-bound recovery state. An idle files-replaced step can be continued once using its valid time-bounded token; another running step must not be submitted in parallel. If the previous step stopped in migrate (or another uncertain state), **do not click Start/Continue again, run migration rollback, delete state, or re-extract**: preserve code and database recovery evidence for manual reconciliation. A missing temporary endpoint after cleanup does not itself prove success; verify the /admin and /up endpoints and installed version. On v3.6.0 and later, successful cleanup leaves the permanent authenticated `/update/` page. Older releases used HTTP 410 for the missing temporary directory to avoid an OpenLiteSpeed slash-redirect loop. Do not modify production proxy/host rewrites without separate origin-vs-edge evidence.
 
 Before mutation, the browser updater verifies its private manifest and temporary public-entry hash, rejects symbolic links/unsafe targets, validates semantic version direction, confirms the target is an installed deployment-ZIP layout, and runs the current Gateway environment check. It then:
 
@@ -911,7 +926,7 @@ Before mutation, the browser updater verifies its private manifest and temporary
 - runs `gateway:check`;
 - resumes the application only after successful postflight validation;
 - retains only the three newest updater-created code backups;
-- removes private update state, root `update/` staging, and `public/update/` after success so the temporary update URL cannot be reused;
+- removes private engine update state, root `update/` staging, and `public/update/` after success; the permanent authenticated page is not temporary staging;
 - removes only the exact canonical uploaded `mcp-gateway-update-vX.Y.Z.zip` and matching checksum when those files are present in the application root; arbitrarily renamed files are not deleted.
 
 #### Browser updater recovery state machine
@@ -953,7 +968,7 @@ Never invoke root Artisan with restrictive `umask 077`, broadly change permissio
 - Every public file shipped by the release payload must be declared in that list.
 - Once a public file path becomes Gateway-owned, keep the path declared even if a later release removes the file from the payload; the retained entry is the tombstone for deterministic stale-file cleanup.
 - A listed path identifies a file only. Listing a directory must never imply ownership of unknown descendants.
-- `public/update/` is separate temporary updater staging and is removed after a successful update.
+- `public/update.php` is a declared permanent managed entry; `public/update/` is separate temporary updater staging and is removed after a successful update.
 - Any unlisted path is host/operator-managed and must survive both update and pre-migration restore unchanged. This includes aaPanel `public/.user.ini` and unknown files inside otherwise shared directories.
 - An update must not require weakening ownership or filesystem protections on host-managed public state.
 

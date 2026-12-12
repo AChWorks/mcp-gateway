@@ -39,6 +39,8 @@ cp -a \
   "$repo_root/routes" \
   "$destination/"
 
+chmod 0644 "$destination/public/update.php"
+
 # Ship only the two reviewed managed-Reverse host installers. General
 # development tooling under bin/ is never part of runtime releases.
 mkdir -p "$destination/bin"

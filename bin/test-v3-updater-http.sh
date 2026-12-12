@@ -239,3 +239,14 @@ if ! tail -n 12 "$tmp/http.log" | grep -F "Synthetic loaded runtime health $targ
 fi
 echo "PASS: Finish and health loaded the candidate framework and autoload classmap: $target_identity."
 echo "PASS: v3 authenticated HTTP update, guest/role/stale denial, CSRF, cookies, Stage 303, browser continuation, replay, recovery, Finish, health."
+
+# The v3.6+ permanent entry survives manual first adoption. Verify fresh
+# auth and denial without depending on the live GitHub release catalog.
+if [[ -f "$site/public/update.php" ]]; then
+  [[ "$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/update/")" == 302 ]]
+  [[ "$(curl -sS --max-time 20 -H "$proto" -o /dev/null -w '%{http_code}' "$base/update")" == 303 ]]
+  [[ "$(curl -sS --max-time 20 -H "$proto" -b "$tmp/operator.cookies" -o /dev/null -w '%{http_code}' "$base/update/")" == 403 ]]
+  [[ "$(curl -sS --max-time 20 -H "$proto" -H "Cookie: $cookies" --data-urlencode 'action=online-start' --data-urlencode '_token=invalid' -o /dev/null -w '%{http_code}' "$base/update/")" == 419 ]]
+  [[ ! -e "$site/storage/app/private/online-update.json" && ! -e "$site/update" && ! -e "$site/public/update" ]]
+  echo "PASS: permanent authenticated updater survives temporary first-adoption cleanup."
+fi
