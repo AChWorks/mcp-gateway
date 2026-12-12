@@ -331,6 +331,7 @@ final class SshOperatorProbes
         $nextCursor = null;
         $omitted = 0;
         $cursorless = 0;
+        $sourceOmittedFieldCount = 0;
         $gap = false;
         $unsupported = $raw['exit_code'] === 127 && str_contains($data, '__GW_UNSUPPORTED__');
         // Walk the captured bytes once rather than allocate an array of
@@ -350,6 +351,23 @@ final class SshOperatorProbes
                 $gap = true;
 
                 continue;
+            }
+            // journald's native JSON representation emits null for fields
+            // above its per-field size guard, including values inside a
+            // repeated field. Missing optional fields are not omissions.
+            $sourceOmittedFields = [];
+            foreach (['__REALTIME_TIMESTAMP', '_SYSTEMD_UNIT', 'PRIORITY', 'MESSAGE'] as $field) {
+                if (! property_exists($item, $field)) {
+                    continue;
+                }
+                $value = $item->{$field};
+                if ($value === null || (is_array($value) && in_array(null, $value, true))) {
+                    $sourceOmittedFields[] = $field;
+                }
+            }
+            if ($sourceOmittedFields !== []) {
+                $sourceOmittedFieldCount += count($sourceOmittedFields);
+                $gap = true;
             }
             $cursor = $item->__CURSOR ?? null;
             if (! is_string($cursor) || $cursor === '') {
@@ -373,6 +391,7 @@ final class SshOperatorProbes
                 'source_unit' => $item->_SYSTEMD_UNIT ?? null,
                 'priority' => $item->PRIORITY ?? null,
                 'message' => $item->MESSAGE ?? null,
+                ...($sourceOmittedFields !== [] ? ['source_omitted_fields' => $sourceOmittedFields] : []),
             ];
         }
         $captureComplete = $raw['status'] === 'completed'
@@ -391,7 +410,9 @@ final class SshOperatorProbes
             'capture_complete' => $captureComplete,
             'projection' => ['complete' => $projectionComplete,
                 'omitted_records' => $textAvailable ? $omitted : null,
-                'cursorless_records' => $textAvailable ? $cursorless : null],
+                'cursorless_records' => $textAvailable ? $cursorless : null,
+                'source_omitted_field_count' => $textAvailable ? $sourceOmittedFieldCount : null],
+            'cursor_continuity' => 'native_best_effort',
             'completeness_scope' => 'captured_page',
             'complete' => $complete,
             'truncated' => $raw['stdout_truncated'] || $raw['stderr_truncated'],

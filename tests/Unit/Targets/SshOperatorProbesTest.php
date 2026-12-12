@@ -90,7 +90,7 @@ final class SshOperatorProbesTest extends TestCase
         self::assertSame('unknown', $journal['status']);
         self::assertTrue($journal['capture_complete']);
         self::assertFalse($journal['complete']);
-        self::assertSame(['complete' => false, 'omitted_records' => 0, 'cursorless_records' => 1], $journal['projection']);
+        self::assertSame(['complete' => false, 'omitted_records' => 0, 'cursorless_records' => 1, 'source_omitted_field_count' => 0], $journal['projection']);
         self::assertCount(3, $journal['entries']);
         self::assertNull($journal['entries'][1]['cursor']);
         self::assertSame('cursorless record', $journal['entries'][1]['message']);
@@ -110,7 +110,38 @@ final class SshOperatorProbesTest extends TestCase
         self::assertFalse($nonUtf8['complete']);
         self::assertFalse($nonUtf8['projection']['complete']);
         self::assertNull($nonUtf8['projection']['omitted_records']);
+        self::assertNull($nonUtf8['projection']['source_omitted_field_count']);
         self::assertNull($nonUtf8['next_cursor']);
+    }
+
+    public function test_journal_reports_native_field_omissions_without_discarding_available_values(): void
+    {
+        $raw = self::raw('completed', 0,
+            '{"__CURSOR":"s=one","MESSAGE":"first"}'."\n"
+            .'{"__CURSOR":"s=two","MESSAGE":null,"PRIORITY":"6"}'."\n"
+            .'{"__CURSOR":"s=three","MESSAGE":["available",null,[255,1]],"_SYSTEMD_UNIT":null}'."\n"
+            .'{"__CURSOR":"s=four","MESSAGE":[255,2]}'."\n"
+            .'{"__CURSOR":"s=five"}'."\n");
+
+        $journal = SshOperatorProbes::parseJournal($raw);
+
+        self::assertSame('unknown', $journal['status']);
+        self::assertTrue($journal['capture_complete']);
+        self::assertFalse($journal['complete']);
+        self::assertFalse($journal['projection']['complete']);
+        self::assertSame(0, $journal['projection']['omitted_records']);
+        self::assertSame(3, $journal['projection']['source_omitted_field_count']);
+        self::assertCount(5, $journal['entries']);
+        self::assertSame(['MESSAGE'], $journal['entries'][1]['source_omitted_fields']);
+        self::assertSame('6', $journal['entries'][1]['priority']);
+        self::assertSame(['_SYSTEMD_UNIT', 'MESSAGE'], $journal['entries'][2]['source_omitted_fields']);
+        self::assertSame(['available', null, [255, 1]], $journal['entries'][2]['message']);
+        self::assertSame([255, 2], $journal['entries'][3]['message']);
+        self::assertArrayNotHasKey('source_omitted_fields', $journal['entries'][3]);
+        self::assertArrayNotHasKey('source_omitted_fields', $journal['entries'][4]);
+        self::assertSame('s=one', $journal['next_cursor']);
+        self::assertTrue($journal['continuation_may_repeat_entries']);
+        self::assertSame('native_best_effort', $journal['cursor_continuity']);
     }
 
     public function test_journal_capture_and_projection_are_distinct_from_history_coverage(): void
@@ -121,6 +152,8 @@ final class SshOperatorProbesTest extends TestCase
         self::assertTrue($complete['capture_complete']);
         self::assertTrue($complete['projection']['complete']);
         self::assertSame('captured_page', $complete['completeness_scope']);
+        self::assertSame('native_best_effort', $complete['cursor_continuity']);
+        self::assertSame(0, $complete['projection']['source_omitted_field_count']);
         self::assertFalse($complete['continuation_may_repeat_entries']);
 
         $partial = SshOperatorProbes::parseJournal([...$raw, 'stdout_truncated' => true]);
