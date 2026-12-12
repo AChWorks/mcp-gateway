@@ -20,6 +20,7 @@ use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\Http\OAuthEndpoint;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use App\Models\User;
@@ -3213,8 +3214,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
     private function assertJwtRejectsWeakButMatchingKey(): void
     {
         try {
-            app(GatewayBridgeClientIdentity::class)
-                ->assertion('https://alpha.example.test/wp-json/wp-ai-bridge/v1/oauth/token');
+            $identity = app(GatewayBridgeClientIdentity::class);
+            $identity->downstreamAssertion($identity->clientId(),
+                OAuthEndpoint::fromUrl('https://alpha.example.test/wp-json/wp-ai-bridge/v1/oauth/token'));
             self::fail('The locked JWT library must reject an RSA key smaller than 2048 bits.');
         } catch (\DomainException $exception) {
             self::assertNotSame('', $exception->getMessage());

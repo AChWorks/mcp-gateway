@@ -109,7 +109,8 @@ final class GenericMcpUserOAuthTest extends TestCase
         $calls = [];
         $auth = [];
         $scopeRequired = false;
-        Http::fake(function (Request $request) use ($key, &$calls, &$auth, &$scopeRequired) {
+        $refreshCalls = 0;
+        Http::fake(function (Request $request) use ($key, &$calls, &$auth, &$scopeRequired, &$refreshCalls) {
             $metadata = $this->providerResponse($request);
             if ($metadata !== null) {
                 self::assertFalse($request->hasHeader('Authorization'));
@@ -119,14 +120,24 @@ final class GenericMcpUserOAuthTest extends TestCase
             if ($request->url() === 'https://token.example.test/token?tenant=test') {
                 self::assertSame(DownstreamOAuthClientDocument::clientId($key), $request['client_id']);
                 self::assertSame($this->endpoint, $request['resource']);
+                if ($request['grant_type'] === 'refresh_token') {
+                    $refreshCalls++;
+                    self::assertSame('refresh-alpha', $request['refresh_token']);
+
+                    return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-alpha',
+                        'refresh_token' => 'refresh-alpha-rotated', 'expires_in' => 3600]);
+                }
+                self::assertSame('authorization_code', $request['grant_type']);
                 self::assertSame(DownstreamOAuthClientDocument::redirectUri($key), $request['redirect_uri']);
                 $code = $request['code'];
                 self::assertSame($auth[$code]['code_challenge'], rtrim(strtr(base64_encode(hash('sha256', $request['code_verifier'], true)), '+/', '-_'), '='));
 
-                return Http::response(['token_type' => 'Bearer', 'access_token' => 'personal-'.$code, 'refresh_token' => 'refresh-'.$code, 'expires_in' => 3600]);
+                return Http::response(['token_type' => 'Bearer',
+                    'access_token' => $code === 'alpha' ? 'expired-alpha' : 'personal-'.$code,
+                    'refresh_token' => 'refresh-'.$code, 'expires_in' => $code === 'alpha' ? 0 : 3600]);
             }
             if ($request->url() === 'https://token.example.test/revoke?tenant=test') {
-                self::assertContains($request['token'], ['refresh-alpha', 'personal-alpha']);
+                self::assertContains($request['token'], ['refresh-alpha-rotated', 'personal-alpha']);
 
                 return Http::response('', 200);
             }
@@ -187,8 +198,11 @@ final class GenericMcpUserOAuthTest extends TestCase
             $this->get($callback.'&iss[]=invalid')->assertRedirect();
             $this->get($callback.'&state=ambiguous')->assertRedirect();
             $this->get($callback)->assertRedirect()->assertHeader('Referrer-Policy', 'no-referrer');
+            $this->get($base.'/oauth-account')->assertOk()
+                ->assertSee($code === 'alpha' ? 'Refresh available' : 'Connected')
+                ->assertDontSee('personal-'.$code)->assertDontSee('expired-alpha');
+            $this->post($base.'/oauth-account/test')->assertRedirect()->assertSessionHas('status');
             $this->get($base.'/oauth-account')->assertOk()->assertSee('Connected')->assertDontSee('personal-'.$code);
-            $this->post($base.'/oauth-account/test')->assertRedirect();
             // Use local operation context here; HTTP/MCP client authority
             // remains separately verified in existing endpoint tests.
             request()->attributes->remove(VerifiedExecutionContext::REQUEST_ATTRIBUTE);
@@ -197,6 +211,7 @@ final class GenericMcpUserOAuthTest extends TestCase
             self::assertSame($code, $result['result']->structuredContent->owner);
             self::assertSame('[redacted]', $result['result']->structuredContent->secret);
         }
+        self::assertSame(1, $refreshCalls);
         self::assertSame(2, $target->credentials()->count());
         self::assertNull(GenericMcpTargetConfig::credential($target));
         $discovery = app(CapabilityDiscovery::class);

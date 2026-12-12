@@ -1360,9 +1360,10 @@ final class RestApiConnectorTest extends TestCase
         }
     }
 
-    public function test_service_client_credentials_are_target_owned_cached_and_reacquired_without_api_replay(): void
+    #[DataProvider('verificationUris')]
+    public function test_service_client_credentials_are_target_owned_cached_and_reacquired_without_api_replay(string $probe): void
     {
-        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials', 'rest_probe_path' => '/health']);
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials', 'rest_probe_path' => $probe]);
         $oauth = app(GenericRestOAuth::class);
         $metadata = ['issuer' => 'https://auth.example.test', 'token_endpoint' => 'https://auth.example.test/token',
             'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic']];
@@ -1371,7 +1372,7 @@ final class RestApiConnectorTest extends TestCase
         $tokenRequests = 0;
         $domainRequests = 0;
         $invalid = false;
-        Http::fake(function (Request $request) use (&$tokenRequests, &$domainRequests, &$invalid) {
+        Http::fake(function (Request $request) use (&$tokenRequests, &$domainRequests, &$invalid, $probe) {
             if ($request->url() === 'https://auth.example.test/token') {
                 $tokenRequests++;
                 self::assertSame('client_credentials', $request['grant_type']);
@@ -1381,8 +1382,8 @@ final class RestApiConnectorTest extends TestCase
 
                 return Http::response(['token_type' => 'Bearer', 'access_token' => 'service-token-'.$tokenRequests, 'expires_in' => 3600]);
             }
-            self::assertContains($request->url(), ['https://api.example.test/v1/items', 'https://api.example.test/v1/health']);
-            if ($request->url() === 'https://api.example.test/v1/health') {
+            self::assertContains($request->url(), ['https://api.example.test/v1/items', 'https://api.example.test/v1'.$probe]);
+            if ($request->url() === 'https://api.example.test/v1'.$probe) {
                 self::assertSame('GET', $request->method());
             }
             $domainRequests++;
