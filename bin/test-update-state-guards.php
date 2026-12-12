@@ -225,7 +225,7 @@ namespace {
         mkdir($base.'/bootstrap', 0700, true);
         file_put_contents($base.'/bootstrap/app.php', "<?php return new stdClass();\n");
         file_put_contents($base.'/vendor/autoload.php', "<?php\n");
-        copy(__DIR__.'/mcp-gateway-web-update-index.php', $public.'/index.php');
+        copy(dirname(__DIR__).'/public/update.php', $public.'/index.php');
         copy(__DIR__.'/mcp-gateway-web-updater.php', $base.'/update/WebUpdater.php');
         $render = static function () use ($public, $cookie): string {
             $script = <<<'PHP_GET'

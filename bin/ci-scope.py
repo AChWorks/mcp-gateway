@@ -32,7 +32,7 @@ LANES = (
 )
 UPDATER_CASES = (
     "bin/test-update-state-guards.php", "bin/test-updater-recovery.php",
-    "bin/test-updater-postflight.php",
+    "bin/test-updater-postflight.php", "bin/test-online-updater.php",
 )
 BROWSER_CASES = (
     "handoff-race", "external-authorization", "admin-experience",
@@ -1063,9 +1063,11 @@ class Plan:
             self.flags.update(("publication", "release_metadata", "package"))
         elif path in UPDATER_CASES:
             self.updater(path)
-        elif matches(path, "bin/mcp-gateway-web-*"):
+        elif matches(path, "bin/mcp-gateway-web-*", "public/update.php", "app/Support/Updater/*"):
             self.flags.add("package")
             self.updater()
+            if path.startswith("app/Support/Updater/"):
+                self.flags.add("analyse")
             if path == "bin/mcp-gateway-web-recovery.php":
                 self.flags.add("configuration")
             if path == "bin/mcp-gateway-web-updater.php":
@@ -1073,7 +1075,7 @@ class Plan:
         elif matches(path, ".github/workflows/update-package.yml", "bin/build-*-package.sh",
                      "bin/verify-*-package.sh", "bin/prune-production-vendor.php",
                      "bin/update-managed-public-paths.txt", "bin/test-update-*",
-                     "bin/test-v3-*", "tests/Support/populated-migration-fixture.php"):
+                     "bin/test-v3-*", "tests/Support/populated-migration-fixture.php", "tests/Support/online-updater-tls-proxy.py", "tests/Support/online-updater-browser.cjs"):
             self.flags.add("package")
             if path == ".github/workflows/update-package.yml":
                 self.flags.add("release_metadata")

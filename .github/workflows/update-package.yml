@@ -43,7 +43,7 @@ jobs:
         uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
         with:
           php-version: '8.5'
-          extensions: curl, mbstring, openssl, pdo_mysql, sodium
+          extensions: curl, mbstring, openssl, pdo_mysql, sodium, zip
           coverage: none
           tools: composer:v2
 
@@ -160,6 +160,16 @@ jobs:
               dist/mcp-gateway-update-ci.zip \
               "dist/baseline/mcp-gateway-v$version.zip"
           done
+
+      - name: Verify independent permanent Owner online updater
+        env:
+          RUNTIME_PACKAGE: ${{ steps.version_policy.outputs.runtime_package }}
+          UPDATE_TEST_DB_HOST: 127.0.0.1
+          UPDATE_TEST_DB_PORT: 3306
+          UPDATE_TEST_DB_DATABASE: mcp_gateway_test
+          UPDATE_TEST_DB_USERNAME: mcp_gateway
+          UPDATE_TEST_DB_PASSWORD: test-password
+        run: bash bin/test-v3-online-updater.sh "dist/$RUNTIME_PACKAGE.zip" dist/mcp-gateway-update-ci.zip
 
       - name: Prepare owner-test candidate artifacts
         if: github.event_name == 'pull_request' && steps.version_policy.outputs.is_candidate == 'true'

@@ -49,7 +49,7 @@ done
 cp -a "$repo_root/bin/mcp-gateway-web-updater.php" "$stage/update/WebUpdater.php"
 cp -a "$repo_root/bin/mcp-gateway-web-recovery.php" "$stage/update/Recover.php"
 cp -a "$repo_root/bin/update-managed-public-paths.txt" "$stage/update/MANAGED_PUBLIC_PATHS"
-cp -a "$repo_root/bin/mcp-gateway-web-update-index.php" "$stage/public/update/index.php"
+cp -a "$repo_root/public/update.php" "$stage/public/update/index.php"
 # The OLS front-end worker may be different from the LSAPI PHP worker.
 # Do not let the source checkout umask (e.g. 027/077) make the temporary
 # PUBLIC updater unreachable before its browser cookie can be established.

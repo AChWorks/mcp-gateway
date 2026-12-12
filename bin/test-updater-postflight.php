@@ -131,7 +131,7 @@ try {
     foreach (['vendor', 'bootstrap'] as $dir) {
         verify(mkdir($base.'/'.$dir, 0700), 'entrypoint fixture '.$dir);
     }
-    verify(copy(__DIR__.'/mcp-gateway-web-update-index.php', $base.'/public/update/index.php'),
+    verify(copy(dirname(__DIR__).'/public/update.php', $base.'/public/update/index.php'),
         'real web updater entrypoint');
     verify(copy(__DIR__.'/mcp-gateway-web-updater.php', $base.'/update/WebUpdater.php'),
         'real updater implementation');
