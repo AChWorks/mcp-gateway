@@ -42,6 +42,24 @@ final class ApiParameterSerializerTest extends TestCase
         self::assertSame('tag=a&tag=b&flag=false', (new ApiParameterSerializer)->directQuery(['tag' => ['a', 'b'], 'flag' => false])->wire());
     }
 
+    public function test_large_encoded_values_preserve_exact_bytes_without_regex_stack_ceiling(): void
+    {
+        $value = str_repeat("a&\xC3\xA9", 20000);
+        $wire = ApiWireParameters::fromPairs([['name' => 'filter', 'value' => $value]])->wire();
+        self::assertSame('filter='.rawurlencode($value), $wire);
+        self::assertSame('x='.str_repeat('a', 200000),
+            ApiWireParameters::fromEncodedPairs([['name' => 'x', 'encoded_value' => str_repeat('a', 200000)]])->wire());
+
+        foreach (['&x=y', '#fragment', '%', '%2', '%XZ', "\n", "\0", ' ', "\x80"] as $invalid) {
+            try {
+                ApiWireParameters::fromEncodedPairs([['name' => 'x', 'encoded_value' => str_repeat('a', 200000).$invalid]]);
+                self::fail('Invalid suffix accepted.');
+            } catch (OutboundRequestException $exception) {
+                self::assertSame('invalid_input', $exception->reason);
+            }
+        }
+    }
+
     public function test_encoded_pairs_cannot_inject_a_second_field_or_fragment(): void
     {
         $this->expectException(OutboundRequestException::class);

@@ -336,7 +336,10 @@ final readonly class RestApiOperations
         $reference = CorrelationId::current();
         $this->activity->record($reference, $operation, $unknown ? 'unknown' : 'failure', $target, $code, $details);
 
+        $capacity = OperationDiagnostics::resourceLimitContext($details);
+
         return ['ok' => false, 'error' => ['code' => $code,
+            ...($capacity === [] ? [] : ['diagnostics' => $capacity]),
             'message' => $unknown ? 'The provider may have applied the change; reconcile remote state before retrying.' : 'REST API operation could not complete.',
             'next_step' => in_array($code, ['catalog_unavailable', 'operation_definition_unavailable'], true)
                 ? 'Configure or inspect the optional OpenAPI source, or use an independently authorized explicit method and relative path.'

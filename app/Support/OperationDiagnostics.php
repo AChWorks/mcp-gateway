@@ -279,7 +279,7 @@ final class OperationDiagnostics
         }
         $phase = $details['phase'] ?? $details['response_phase'] ?? null;
         if (is_string($phase) && in_array($phase, [
-            'content_length', 'collected_body', 'decoded_body',
+            'content_length', 'collected_body', 'decoded_body', 'wire_progress',
         ], true)) {
             $safe['response_phase'] = $phase;
         }
@@ -578,6 +578,7 @@ final class OperationDiagnostics
             'ssh_output_collector_unavailable' => __('The installed SSH library is incompatible with safe bounded command output capture. No command was dispatched.'),
             'connection_unavailable', 'ssh_handshake_failed' => __('The SSH connection could not be established securely.'),
             'outcome_unknown' => __('A remote command or file write may have occurred; do not retry automatically.'),
+            'request_query_too_large' => __('The encoded query exceeds the configured API request budget.'),
             'response_too_large', 'file_too_large' => __('The data exceeds the configured safe resource limit.'),
             'script_cleanup_unconfirmed' => __('The staged script returned a known result, but its temporary staging cleanup was not confirmed.'),
             'script_preparation_failed' => __('The private staged-script directory or interpreter prerequisites could not be confirmed. The user script was not launched.'),
@@ -599,6 +600,25 @@ final class OperationDiagnostics
             'server_error', 'file_unavailable' => __('An internal or downstream operation failed. Consult the server diagnostic log.'),
             default => __('The operation did not complete safely. Consult the error code and server diagnostic log.'),
         };
+    }
+
+    /**
+     * Return the nonsecret capacity evidence for the caller's own operation,
+     * without exposing unrelated retained provider diagnostics.
+     *
+     * @param  array<string,mixed>  $details
+     * @return array<string,mixed>
+     */
+    public static function resourceLimitContext(array $details): array
+    {
+        if (! is_int($details['limit_bytes'] ?? null)) {
+            return [];
+        }
+
+        return array_intersect_key(self::safeContext($details), array_flip([
+            'limit_bytes', 'observed_bytes', 'response_phase', 'failure_origin', 'failure_stage',
+            'request_not_sent', 'retry_safe', 'effect_unconfirmed',
+        ]));
     }
 
     /** @param array<string, mixed> $details */
@@ -646,6 +666,7 @@ final class OperationDiagnostics
             'job_state_unconfirmed' => __('Poll this same Job after restoring the authorized route. Do not infer completion or re-launch.'),
             'outcome_unknown' => __('Inspect the remote state and any transfer receipt before deciding whether another command or write is safe.'),
             'downstream_rejected' => __('A downstream MCP Tool reported an error but its provider cause may be unavailable. Use the diagnostic reference in authorized Admin Activity or the operation-diagnostics-read MCP Tool to inspect the original observed error. If the upstream Adapter stripped the provider cause, inspect Bridge/WordPress. Reconcile uncertain remote effects before any retry.'),
+            'request_query_too_large' => __('Use provider-supported filters, pagination or a documented body-based operation, or ask the Owner to qualify the configured API query budget. Do not change the HTTP method or replay an uncertain operation automatically.'),
             'response_too_large', 'file_too_large' => __('Reduce the payload or use a supported bounded transfer mode. Do not disable resource limits.'),
             'script_cleanup_unconfirmed' => __('Inspect the original private staging locator and recorded cleanup evidence. Do not replay the completed script merely to clean up.'),
             'script_preparation_failed' => __('Check the explicit interpreter, POSIX shell and writable private /var/tmp staging on the exact Target. Inspect any unconfirmed staging residue.'),

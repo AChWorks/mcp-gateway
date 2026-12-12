@@ -198,6 +198,47 @@ final class TargetTransferCapabilitiesTest extends TestCase
         self::assertSame('wordpress-ability-execute', $executeOnly['native_interfaces'][0]['execution_tool']);
     }
 
+    public function test_authorized_api_operation_capacity_reports_effective_single_request_budget_without_claiming_file_transfer(): void
+    {
+        $owner = $this->user('owner');
+        $operator = $this->user('operator');
+        config()->set([
+            'api_http.api.query_max_bytes' => 65536,
+            'api_http.api.connect_seconds' => 2,
+            'api_http.api.request_seconds' => 9,
+            'bridge.http.api_response_max_bytes' => 2000000,
+            'bridge.http.buffered_max_response_bytes' => 1500000,
+        ]);
+        $handlers = app(TargetMcpToolHandlers::class);
+        foreach (['generic_rest', 'arvancloud'] as $type) {
+            $target = $this->target('api-'.str_replace('_', '-', $type), $type);
+            $context = $handlers->targetContext($owner, $target->target_id)['target'];
+            $capacity = $context['operation_capacity'];
+            self::assertSame('single_ordinary_gateway_api_request', $capacity['scope']);
+            self::assertSame(65536, $capacity['encoded_query_max_bytes']);
+            self::assertSame(1500000, $capacity['buffered_response_max_bytes']);
+            self::assertSame(9, $capacity['request_timeout_seconds']);
+            self::assertSame('provider_defined_only', $capacity['continuation']);
+            self::assertFalse($capacity['raw_whole_file_http']);
+            self::assertSame([], $context['file_transfer']['whole_file_modes']);
+            self::assertFalse($context['file_transfer']['model_file_consumption_verified']);
+
+            DB::table('user_target_access')->insert([
+                'user_id' => $operator->getKey(), 'target_record_id' => $target->getKey(), 'allowed' => true,
+            ]);
+            $prefix = $type === 'generic_rest' ? 'rest' : 'arvan';
+            foreach (['read', 'write', 'destructive', 'unclassified'] as $effect) {
+                DB::table('user_target_permission_denials')->insert([
+                    'user_id' => $operator->getKey(), 'target_record_id' => $target->getKey(),
+                    'permission' => $prefix.'.api.'.$effect,
+                ]);
+            }
+            self::assertArrayNotHasKey('operation_capacity', $handlers->targetContext($operator, $target->target_id)['target']);
+            $target->forceFill(['operations_paused' => true])->save();
+            self::assertArrayNotHasKey('operation_capacity', $handlers->targetContext($owner, $target->target_id)['target']);
+        }
+    }
+
     private function user(string $role): User
     {
         return app(UserAccessManager::class)->create([

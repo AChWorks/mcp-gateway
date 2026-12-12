@@ -110,6 +110,25 @@ final class ApiHttpBudgetsTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_optional_query_capacity_never_has_an_implicit_maximum_or_silent_invalid_override(): void
+    {
+        $profiles = app(ApiHttpBudgets::class);
+        config()->set('api_http.api.query_max_bytes', null);
+        self::assertNull($profiles->apiQueryMaxBytes());
+        config()->set('api_http.api.query_max_bytes', '262144');
+        self::assertSame(262144, $profiles->apiQueryMaxBytes());
+        config()->set('api_http.api.query_max_bytes', '0');
+        Http::fake();
+        try {
+            app(ApiHttpTransport::class)->request('https://api.example.test/v1', 'GET', '/items');
+            self::fail('Explicit invalid query budget cannot dispatch.');
+        } catch (OutboundRequestException $exception) {
+            self::assertSame('invalid_configuration', $exception->reason);
+            self::assertTrue($exception->preDispatch);
+        }
+        Http::assertNothingSent();
+    }
+
     public function test_explicit_inconsistent_request_and_unrepresentable_aggregate_fail_at_budget_construction(): void
     {
         $profiles = app(ApiHttpBudgets::class);

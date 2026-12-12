@@ -846,6 +846,23 @@ YAML, 200);
         self::assertSame('PATCH', $calls[2]->method());
     }
 
+    public function test_shared_api_query_budget_accepts_large_requests_and_preserves_explicit_rejection_evidence(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $query = ['filter' => str_repeat('x', 40000)];
+        config()->set('api_http.api.query_max_bytes', null);
+        Http::fake(fn () => Http::response(['ok' => true]));
+        $api = app(ArvanApiOperations::class);
+        self::assertTrue($api->execute($owner, $target->target_id, 'GET', '/domains', $query)['ok']);
+        $size = strlen(http_build_query($query, '', '&', PHP_QUERY_RFC3986));
+        config()->set('api_http.api.query_max_bytes', $size - 1);
+        $failure = $api->execute($owner, $target->target_id, 'GET', '/domains', $query);
+        self::assertSame('request_query_too_large', $failure['error']['code']);
+        self::assertSame($size, $failure['error']['diagnostics']['observed_bytes']);
+        self::assertTrue($failure['error']['diagnostics']['request_not_sent']);
+        Http::assertSentCount(1);
+    }
+
     public function test_progressive_openapi_search_filters_before_pagination_at_catalog_scale(): void
     {
         [$target, $owner] = $this->fixture();

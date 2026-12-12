@@ -176,8 +176,8 @@ final readonly class ArvanApiOperations
             $unknown = $permission !== GatewayPermission::ArvanApiRead && ! $exception->preDispatch;
 
             return $this->failed($operation, $target, $unknown ? 'outcome_unknown' : $exception->reason, [
-                ...$exception->details,
                 'failure_origin' => $exception->preDispatch ? 'gateway_admission' : 'gateway_transport',
+                ...$exception->details,
                 'request_not_sent' => $exception->preDispatch,
                 'effect_unconfirmed' => $unknown,
                 'retry_safe' => $exception->preDispatch,
@@ -303,8 +303,11 @@ final readonly class ArvanApiOperations
         $reference = CorrelationId::current();
         $this->activity->record($reference, $operation, $unknown ? 'unknown' : 'failure', $target, $code, $details);
 
+        $capacity = OperationDiagnostics::resourceLimitContext($details);
+
         return ['ok' => false, 'error' => [
             'code' => $code,
+            ...($capacity === [] ? [] : ['diagnostics' => $capacity]),
             'message' => $unknown
                 ? 'ArvanCloud may have applied the change; inspect the remote state before retrying.'
                 : 'ArvanCloud API operation could not complete.',

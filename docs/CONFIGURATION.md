@@ -192,6 +192,7 @@ These settings are reused by registered REST API connectors, starting with Arvan
 | --- | --- | --- |
 | `GATEWAY_API_DOCUMENT_MAX_BYTES` | `2097152` bytes (2 MiB) | Maximum retrieved YAML/JSON OpenAPI description for on-demand, uncredentialed catalog discovery, subject to transport ceiling; adjust for actual provider descriptions |
 | `GATEWAY_API_RESPONSE_MAX_BYTES` | `1048576` bytes (1 MiB) | Maximum single in-memory REST response for registered API Targets, subject to transport ceiling; large binary transfers require a separate streaming/transfer contract |
+| `GATEWAY_API_QUERY_MAX_BYTES` | absent (no additional query ceiling) | Optional positive integer in encoded query bytes for ordinary API operations, including connector-supplied query authentication. Set only for an evidenced deployment/provider requirement. The MCP ingress and actual HTTP/client/provider limits still apply; no universal URL capacity is promised. |
 
 ### Gateway-to-WP AI Bridge identity, OAuth and I/O
 

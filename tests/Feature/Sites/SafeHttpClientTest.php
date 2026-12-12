@@ -77,6 +77,24 @@ final class SafeHttpClientTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_head_representation_size_is_not_a_transferred_body_limit(): void
+    {
+        $url = 'https://api.example.test/v1/large-object';
+        Http::fake(fn (Request $request) => Http::response('', 200, ['Content-Length' => '5000000']));
+        $http = app(SafeHttpClient::class);
+        $budget = new OutboundHttpBudget(10, 30, 1024);
+        $response = $http->requestApi('HEAD', $url, $budget);
+        self::assertSame(200, $response->status);
+        self::assertSame('', $response->body);
+        try {
+            $http->requestApi('GET', $url, $budget);
+            self::fail('GET must still enforce its declared response-body budget.');
+        } catch (OutboundRequestException $error) {
+            self::assertSame('response_too_large', $error->reason);
+        }
+        Http::assertSentCount(2);
+    }
+
     public function test_document_routing_query_and_credential_query_are_preserved_on_the_wire(): void
     {
         $url = 'https://api.example.test/api.php?command=openapi&tag=a%2fb&tag=c+d';

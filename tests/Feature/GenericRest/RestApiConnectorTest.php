@@ -298,6 +298,65 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSentCount(5);
     }
 
+    public function test_api_query_capacity_is_configurable_and_reports_actual_encoded_boundaries(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'api_key', 'rest_key_location' => 'query',
+            'rest_key_name' => 'auth', 'rest_auth_secret' => 'fixture-query-secret',
+        ]);
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls) {
+            $calls[] = $request->url();
+
+            return Http::response(['ok' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        config()->set('api_http.api.query_max_bytes', null);
+        $large = $ops->execute($owner, $target->target_id, 'GET', '/fixture', [
+            'query' => ['filter' => str_repeat('x', 40000)],
+        ]);
+        self::assertTrue($large['ok'], json_encode($large));
+        self::assertCount(1, $calls);
+        $size = strlen((string) parse_url($calls[0], PHP_URL_QUERY));
+        self::assertGreaterThan(32768, $size);
+        config()->set('api_http.api.query_max_bytes', $size);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/fixture', [
+            'query' => ['filter' => str_repeat('x', 40000)],
+        ])['ok']);
+        config()->set('api_http.api.query_max_bytes', $size - 1);
+        $failure = $ops->execute($owner, $target->target_id, 'GET', '/fixture', [
+            'query' => ['filter' => str_repeat('x', 40000)],
+        ]);
+        self::assertFalse($failure['ok']);
+        self::assertSame('request_query_too_large', $failure['error']['code']);
+        self::assertSame($size - 1, $failure['error']['diagnostics']['limit_bytes']);
+        self::assertSame($size, $failure['error']['diagnostics']['observed_bytes']);
+        self::assertTrue($failure['error']['diagnostics']['request_not_sent']);
+        self::assertTrue($failure['retry_safe']);
+        self::assertStringNotContainsString('fixture-query-secret', json_encode($failure, JSON_THROW_ON_ERROR));
+        Http::assertSentCount(2);
+    }
+
+    public function test_api_response_capacity_failure_preserves_read_and_uncertain_write_outcomes(): void
+    {
+        [$target, $owner] = $this->fixture();
+        config()->set(['bridge.http.api_response_max_bytes' => 1024, 'bridge.http.buffered_max_response_bytes' => 2048]);
+        Http::fake(fn () => Http::response(str_repeat('x', 1025), 200, ['Content-Length' => '1025']));
+        $ops = app(RestApiOperations::class);
+        foreach (['GET' => 'response_too_large', 'POST' => 'outcome_unknown'] as $method => $code) {
+            $result = $ops->execute($owner, $target->target_id, $method, '/fixture');
+            self::assertFalse($result['ok']);
+            self::assertSame($code, $result['error']['code']);
+            self::assertSame(1024, $result['error']['diagnostics']['limit_bytes']);
+            self::assertSame(1025, $result['error']['diagnostics']['observed_bytes']);
+            self::assertSame('gateway_response', $result['error']['diagnostics']['failure_origin']);
+            self::assertFalse($result['error']['diagnostics']['request_not_sent']);
+            self::assertFalse($result['retry_safe']);
+            self::assertArrayNotHasKey('data', $result);
+        }
+        Http::assertSentCount(2);
+    }
+
     public function test_registered_catalog_is_optional_and_discovery_uses_shared_http_projection(): void
     {
         [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',

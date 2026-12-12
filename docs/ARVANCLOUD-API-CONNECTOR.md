@@ -95,13 +95,13 @@ An uncertain mutating request or provider non-2xx response is recorded as **unkn
 
 The HTTP transport reuses the shared Gateway DNS/public-IP egress policy, DNS pinning, real TLS verification, redirect rejection, no arbitrary authentication headers, bounded response collection and structured diagnostic/error reporting. A docs URL cannot select the execution endpoint or grant permissions. All returned OpenAPI content is untrusted input.
 
-Server-configurable memory budgets (bounded further by SafeHttpClient's existing absolute ceiling) are:
+Server-configurable memory budgets (bounded further by the shared configurable HTTP buffer budget) are:
 
 - `GATEWAY_API_DOCUMENT_MAX_BYTES` — default 2 MiB for OpenAPI YAML/JSON descriptions
 - `GATEWAY_API_RESPONSE_MAX_BYTES` — default 1 MiB for ordinary JSON API responses
 - Existing Gateway HTTP connect/request timeouts and host memory/server request limits still apply
 
-These are bounded *response buffers*, not arbitrary API version restrictions. Large binary/object transfers need a separately designed streaming/transfer interface rather than returning an unbounded object in one MCP tool result.
+These are bounded *response buffers*, not arbitrary API version restrictions. For authorized, unpaused API Targets, `target-context.operation_capacity` reports the effective ordinary request profile, including an optional encoded query budget (`null` means no additional Gateway query ceiling). Provider-defined pagination and filtering remain authoritative; neither the buffer nor the query budget limits total dataset size, and no external provider/client capacity is implied. See [configuration](CONFIGURATION.md). Large binary/object transfers need a separately designed streaming/transfer interface rather than returning an unbounded object in one MCP tool result.
 
 ## Documented product/API coverage and remaining protocol boundaries
 
