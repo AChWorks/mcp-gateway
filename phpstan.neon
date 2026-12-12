@@ -6,6 +6,8 @@ parameters:
     paths:
         - app
         - routes
+    scanFiles:
+        - bin/mcp-gateway-web-updater.php
     bootstrapFiles:
         - vendor/larastan/larastan/bootstrap.php
     tmpDir: storage/framework/cache/phpstan

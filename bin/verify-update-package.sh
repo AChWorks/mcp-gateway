@@ -72,6 +72,12 @@ php -l "$root/update/Recover.php" >/dev/null
   exit 1
 }
 php -l "$root/public/update/index.php" >/dev/null
+[[ -f "$root/update/payload/public/update.php" ]] || { echo "Permanent updater runtime entry is missing." >&2; exit 1; }
+cmp -s "$root/public/update/index.php" "$root/update/payload/public/update.php" || { echo "Temporary and permanent updater entrypoint sources differ." >&2; exit 1; }
+for name in OfficialReleases.php OnlineUpdate.php UpdateFailure.php online-worker.php; do
+  php -l "$root/update/payload/app/Support/Updater/$name" >/dev/null
+done
+
 
 if find "$root/update" "$root/public/update" -type l -print | grep . >/dev/null; then
   echo "Update ZIP must not contain symbolic links." >&2

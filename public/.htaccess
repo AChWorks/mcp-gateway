@@ -16,12 +16,10 @@
     # Keep the installer outside Laravel so it can run before .env exists.
     RewriteRule ^install/?$ install.php [L]
 
-    # The browser updater is temporary. After successful cleanup, OpenLiteSpeed
-    # can retain a directory-slash redirect for /update while the generic
-    # trailing-slash rewrite redirects /update/ back to /update. End that loop
-    # safely without changing normal staged-directory handling.
+    # Prefer staged manual/online update directory when present. Otherwise
+    # the permanent Owner page handles both URL spellings without a slash loop.
     RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteRule ^update/?$ - [G,L]
+    RewriteRule ^update/?$ update.php [L]
 
     # Redirect Trailing Slashes If Not A Folder...
     RewriteCond %{REQUEST_FILENAME} !-d

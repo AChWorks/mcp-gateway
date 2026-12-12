@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Support\ServiceProvider;
 use RuntimeException;
 
@@ -11,6 +12,11 @@ use RuntimeException;
  */
 final class FixtureClientProfiles extends ServiceProvider
 {
+    public function boot(): void
+    {
+        $this->app['events']->listen(RequestHandled::class, FixtureMcpRateEvidence::observe(...));
+    }
+
     public function register(): void
     {
         $path = env('MIXED_ACCEPTANCE_JWKS');

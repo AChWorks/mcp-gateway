@@ -84,6 +84,11 @@ required_entries=(
   "$package/public/favicon.ico"
   "$package/public/index.php"
   "$package/public/install.php"
+  "$package/public/update.php"
+  "$package/app/Support/Updater/OfficialReleases.php"
+  "$package/app/Support/Updater/OnlineUpdate.php"
+  "$package/app/Support/Updater/UpdateFailure.php"
+  "$package/app/Support/Updater/online-worker.php"
   "$package/resources/"
   "$package/routes/"
   "$package/storage/framework/mcp-sessions/"
@@ -249,6 +254,8 @@ if [[ "$license_count" -lt 1 ]]; then
 fi
 
 php -l "$root/public/install.php" >/dev/null
+php -l "$root/public/update.php" >/dev/null
+[[ "$(stat -c '%a' "$root/public/update.php")" == 644 ]] || { echo "Permanent updater public entry must have portable 0644 permissions." >&2; exit 1; }
 
 export APP_KEY='base64:a2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2s='
 export APP_ENV=production

@@ -1,6 +1,6 @@
 # Connection Relays — two complete host commands
 
-**Version scope:** These steps are implemented in **v2.6.1 and later**, not **v2.6.0**. Use the generated installer only after a verified official v2.6.1-or-later Release is installed on the Gateway. v2.6.2 improves Admin layout and accessible command presentation without changing the two commands, Relay routing or native systemd behavior. The older v2.6.0 release cannot execute the new host commands. See [Issue #284](https://github.com/AChWorks/mcp-gateway/issues/284) for installed-host acceptance.
+**Version scope:** Use the generated installer only on a verified, officially published v3 installation. The two complete host commands use native OpenSSH and systemd. For remaining real-host acceptance, see [#328](https://github.com/AChWorks/mcp-gateway/issues/328).
 
 ## How Relay routing works
 
@@ -57,6 +57,5 @@ A pinned **Relay SSHD host key** authenticates the intermediary. The real SSH Ta
 
 **Installed-host acceptance still required:** physical separate-host two-command installation, terminal closure and real reboot recovery; authenticated registered SSH/SFTP/retained Jobs; WordPress OAuth consent/token/MCP; real no-Direct-fallback interruption/recovery and offline Owner UI deletion. Disposable GitHub CI already exercised native systemd and OpenSSH, but its fixtures do not prove the real installed NL/IR environment. A source test or Release alone never proves Production deployment.
 
-[Issue #284: Connection Relay acceptance](https://github.com/AChWorks/mcp-gateway/issues/284) · [Issue #303: Admin UI issues](https://github.com/AChWorks/mcp-gateway/issues/303)
 
 Target-bound HTTP and SSH resolve the current route and binding revision from one database snapshot. A retained WordPress MCP session rechecks that binding before each new request, including session cleanup; a retired route receives no further requests from that session. A request already dispatched remotely cannot be recalled.

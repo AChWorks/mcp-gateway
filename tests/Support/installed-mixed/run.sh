@@ -229,6 +229,12 @@ cleanup() {
       tail -n 4 "$ROOT/logs/mariadb.log" >&2 || true
     fi
   fi
+  if [[ -f "$ROOT/logs/mcp-admission.jsonl" ]]; then
+    python3 "$ROOT/gateway/tests/Support/installed-mixed/report-mcp-rate.py" "$ROOT/logs/mcp-admission.jsonl" >"$EVIDENCE/mcp-admission.json" || {
+      echo 'MCP admission evidence could not be summarized.' >&2
+      status=1
+    }
+  fi
   if [[ -S "$ROOT/db.sock" ]]; then
     mysqladmin --no-defaults -uroot --socket="$ROOT/db.sock" shutdown >/dev/null 2>&1 || true
   fi
@@ -315,7 +321,7 @@ cp "$ROOT/gateway/tests/Support/installed-mixed/ssh-capacity.php" "$ROOT/client/
 cp "$ROOT/gateway/tests/Support/installed-mixed/file-client.php" "$ROOT/client/"
 cp "$ROOT/gateway/tests/Support/installed-mixed/file-client.py" "$ROOT/client/"
 cp "$ROOT/gateway/tests/Support/installed-mixed/dynamic-ability.php" "$ROOT/client/"
-cp "$ROOT/gateway/tests/Support/installed-mixed/FixtureClientProfiles.php" "$ROOT/gateway/app/Providers/"
+cp "$ROOT/gateway/tests/Support/installed-mixed/FixtureClientProfiles.php" "$ROOT/gateway/tests/Support/installed-mixed/FixtureMcpRateEvidence.php" "$ROOT/gateway/app/Providers/"
 cat > "$ROOT/gateway/bootstrap/providers.php" <<'EOF_PROVIDERS'
 <?php
 return [

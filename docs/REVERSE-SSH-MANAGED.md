@@ -1,8 +1,8 @@
-# Managed Reverse SSH — Issue #270
+# Managed Reverse SSH
 
-**Availability and approvals:** Managed Reverse SSH has been available
-since v2.5.6 and remains **OFF by default**. v2.5.8 unifies its Add Target
-entry with Direct and Manual SSH while retaining separate Gateway host setup.
+**Availability and approvals:** Managed Reverse SSH is **OFF by default**.
+The v3 Add Target flow unifies Direct, Manual and Managed SSH while retaining
+separate Gateway host setup.
 Use only an actually published, independently verified immutable GitHub
 Release package for installation;
 source branches or temporary CI candidate artifacts are not public releases.
@@ -236,7 +236,7 @@ simulation; it does not prove cross-border network reachability, a real
 whole-machine reboot, all claimed RHEL-family distributions or the
 correct firewall on a deployed Gateway. The test asserts `systemctl
 is-enabled` plus process/service restart, not a simulated reboot.
-Those operator acceptance steps remain separately gated and unverified. Verify false host pins,
+The remaining operator acceptance steps are tracked in [#328](https://github.com/AChWorks/mcp-gateway/issues/328) and remain separately gated and unverified. Verify false host pins,
 wrong listeners, no shell, replay, concurrency, restart/recovery, revocation
 and partial outcomes. Green CI is not a production host proof; production
 SSHD changes, Merge, release and deployment need exact Owner authorization.

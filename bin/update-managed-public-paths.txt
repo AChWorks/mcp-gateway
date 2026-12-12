@@ -10,3 +10,4 @@ js/vendor/README.md
 js/vendor/turbo-8.0.23.js
 js/vendor/turbo-MIT-LICENSE.txt
 robots.txt
+update.php

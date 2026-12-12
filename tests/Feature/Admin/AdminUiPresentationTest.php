@@ -27,6 +27,16 @@ final class AdminUiPresentationTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_permanent_updater_reuses_admin_styles_and_explicit_owner_action(): void
+    {
+        $source = (string) file_get_contents(public_path('update.php'));
+        self::assertStringContainsString('href="/css/admin.css"', $source);
+        self::assertStringContainsString('<details><summary>Release notes</summary>', $source);
+        self::assertStringContainsString('name="action" value="online-start"', $source);
+        self::assertStringContainsString('method="post" action="/update/"', $source);
+        self::assertStringContainsString('name="_token"', $source);
+    }
+
     public function test_activity_error_disclosure_uses_the_recorded_oauth_reason_for_actionable_guidance(): void
     {
         $reference = 'f21c6524-6ac7-4de5-b3b6-a3d135f2b6e5';

@@ -26,7 +26,7 @@ ChatGPT connection still has to prove real file-parameter injection. The selecte
 SSH Target must also remain Connected with locally valid SSH configuration
 and decryptable, endpoint-bound credentials **before** any signed file GET.
 Every inbound FileParams request pre-reserves a bounded active slot and
-pessimistic local temporary spool bytes in the shared v2.3.5 DB admission
+pessimistic local temporary spool bytes in the shared DB admission
 ledger, before fetching its signed source. WordPress reserves 1x and SSH
 reserves 2x its per-mode object maximum (source plus private verification
 spool). For the signed HTTP receive, the bounded response filter writes

@@ -14,8 +14,9 @@ use Throwable;
 
 /**
  * Laravel's FileStore::increment() is a get/put pair, so concurrent workers
- * can discard each other's hits. Keep the normal Laravel limiter semantics
- * while serializing only updates to the same counter on the default file cache.
+ * can discard each other's hits. Its remaining-TTL calculation can also
+ * cross expiry and persist an old count indefinitely. Keep the framework's
+ * fixed-window semantics using the existing logical timer and per-key lock.
  *
  * Other cache drivers retain Laravel's native counter implementation.
  */
@@ -34,8 +35,69 @@ final class AtomicFileRateLimiter extends RateLimiter
         $lockName = $this->counterLockName($key);
 
         return $store->lock($lockName, 5)->block(3, function () use ($key, $decaySeconds, $amount): int {
-            return parent::increment($key, $decaySeconds, $amount);
+            $key = $this->cleanRateLimiterKey($key);
+            $timerKey = $key.':timer';
+            $expiresAt = $this->reservationInteger($this->cache->get($timerKey));
+            $hits = (int) parent::attempts($key);
+
+            // Read both entries before choosing the window: a short timer can
+            // expire during the counter read. A retained physical count must
+            // not become the first count of a new logical window.
+            $renew = $expiresAt === null || $expiresAt <= $this->currentTime();
+            if ($renew) {
+                $expiresAt = $this->availableAt($decaySeconds);
+                $hits = 0;
+            }
+            $hits += $amount;
+
+            // An already expired window needs no persisted hit. Repository
+            // put with an absolute expiry cannot pass TTL zero to FileStore
+            // (where zero means forever). Do not prolong a live window.
+            if ($expiresAt <= $this->currentTime()) {
+                return $hits;
+            }
+            $expiry = Carbon::createFromTimestamp($expiresAt);
+            if (! $this->cache->put($key, $hits, $expiry) && $expiresAt > $this->currentTime()) {
+                throw new RuntimeException('The rate cache could not persist the counter.');
+            }
+            // Publish a renewed timer only after replacing the expired count,
+            // so a reader cannot see a new window with the previous count.
+            if ($renew && $expiresAt > $this->currentTime()
+                && ! $this->cache->put($timerKey, $expiresAt, $expiry) && $expiresAt > $this->currentTime()) {
+                throw new RuntimeException('The rate cache could not persist the timer.');
+            }
+
+            return $hits;
         });
+    }
+
+    public function attempts($key)
+    {
+        if (! $this->cache->getStore() instanceof FileStore) {
+            return parent::attempts($key);
+        }
+
+        $key = $this->cleanRateLimiterKey($key);
+        $expiresAt = $this->reservationInteger($this->cache->get($key.':timer'));
+        if ($expiresAt === null || $expiresAt <= $this->currentTime()) {
+            return 0;
+        }
+        $hits = parent::attempts($key);
+
+        // Physical expiry can lag the logical timer by a clock tick. Never
+        // report old hits as active, even if the cache files still exist.
+        return $expiresAt > $this->currentTime() ? $hits : 0;
+    }
+
+    public function tooManyAttempts($key, $maxAttempts)
+    {
+        if (! $this->cache->getStore() instanceof FileStore) {
+            return parent::tooManyAttempts($key, $maxAttempts);
+        }
+
+        // The next locked increment renews an expired window. Do not delete
+        // a counter outside that lock based on a separate stale timer read.
+        return $this->attempts($key) >= $maxAttempts;
     }
 
     /**

@@ -74,6 +74,20 @@ if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
 $test = fixture();
 try {
     $base = $test['base'];
+    $warning = (new ReflectionMethod(WebUpdater::class, 'finishSuccessfulUpdate'))
+        ->invoke($test['updater'], $test['state'], '2.0.2', true);
+    $state = json_decode((string) file_get_contents($base.'/storage/app/private/update-state.json'), true, 512, JSON_THROW_ON_ERROR);
+    verify($warning === null && $state['phase'] === 'completed' && is_int($state['postflight_completed_at']),
+        'Online Finish durably records terminal evidence.');
+    verify(is_dir($base.'/update') && is_dir($base.'/public/update'), 'Online Finish must retain engine staging until acknowledged.');
+    echo "Online Finish retains durable terminal proof before coordinator acknowledgement.\n";
+} finally {
+    removeFixture($test['base']);
+}
+
+$test = fixture();
+try {
+    $base = $test['base'];
     $backups = $base.'/storage/app/private/update-backups';
     foreach (['0000-old', '2099-a', '2099-b', '2099-c'] as $name) {
         verify(mkdir($backups.'/'.$name, 0700, true), 'fixture backup '.$name);
@@ -131,7 +145,7 @@ try {
     foreach (['vendor', 'bootstrap'] as $dir) {
         verify(mkdir($base.'/'.$dir, 0700), 'entrypoint fixture '.$dir);
     }
-    verify(copy(__DIR__.'/mcp-gateway-web-update-index.php', $base.'/public/update/index.php'),
+    verify(copy(dirname(__DIR__).'/public/update.php', $base.'/public/update/index.php'),
         'real web updater entrypoint');
     verify(copy(__DIR__.'/mcp-gateway-web-updater.php', $base.'/update/WebUpdater.php'),
         'real updater implementation');

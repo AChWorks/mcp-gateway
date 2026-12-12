@@ -150,12 +150,15 @@ final class IntegratedSafeguardsTest extends TestCase
             'connector_type' => 'wp_ai_bridge',
         ]);
         $events = [];
+        // Use one timestamp anchor; wall-clock rollover while seeding would
+        // create equal created_at values and change the documented ID tie-break.
+        $anchor = now()->toImmutable();
         for ($index = 0; $index < 511; $index++) {
             $events[] = [
                 'id' => (string) Str::ulid(), 'correlation_id' => (string) Str::uuid(),
                 'actor_type' => 'system', 'target_id' => $target->target_id,
                 'target_record_id' => $target->id, 'operation' => 'fixture-operation',
-                'outcome' => 'failure', 'created_at' => now()->subSeconds($index),
+                'outcome' => 'failure', 'created_at' => $anchor->subSeconds($index),
             ];
         }
         foreach (array_chunk($events, 50) as $chunk) {
