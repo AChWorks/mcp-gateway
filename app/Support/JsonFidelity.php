@@ -150,18 +150,22 @@ final class JsonFidelity
 
     /**
      * Original slices of a validated root list, aligned with native indices.
-     * Only needed for display evidence on a lossy catalog page. A single
-     * scan preserves nested objects, primitive entries and quoted delimiters.
+     * Only needed for display evidence on a lossy catalog page. Scan the
+     * complete list to establish alignment, but copy only requested entries.
+     * Null indices retain the complete list; an empty selection retains none.
      *
-     * @return list<string>|null
+     * @param  list<int>|null  $indices
+     * @return array<int,string>|null
      */
-    public static function arrayElementsJson(string $json): ?array
+    public static function arrayElementsJson(string $json, ?array $indices = null, ?int $expectedCount = null): ?array
     {
         if (($json[strspn($json, " \t\r\n")] ?? '') !== '[') {
             return null;
         }
         $depth = 0;
         $start = null;
+        $index = 0;
+        $wanted = $indices === null ? null : array_fill_keys($indices, true);
         $elements = [];
         $tokens = ValidatedJsonTokens::scan($json, '{}[],', strings: false);
         foreach ($tokens as $position => $offset) {
@@ -175,20 +179,26 @@ final class JsonFidelity
                 }
                 $depth++;
             } elseif ($text === ']' || $text === '}') {
-                if ($depth === 1 && $text === ']' && $start !== null) {
-                    $last = trim(substr($json, $start, $position - $start));
-                    if ($last !== '') {
-                        $elements[] = $last;
+                if ($depth === 1 && $text === ']' && $start !== null
+                    && $start + strspn($json, " \t\r\n", $start, $position - $start) < $position) {
+                    if ($wanted === null || isset($wanted[$index])) {
+                        $elements[$index] = trim(substr($json, $start, $position - $start));
                     }
+                    $index++;
                 }
                 $depth--;
             } elseif ($text === ',' && $depth === 1 && $start !== null) {
-                $elements[] = trim(substr($json, $start, $position - $start));
+                if ($wanted === null || isset($wanted[$index])) {
+                    $elements[$index] = trim(substr($json, $start, $position - $start));
+                }
+                $index++;
                 $start = $offset;
             }
         }
 
-        return $tokens->getReturn() && $start !== null && $depth === 0 ? $elements : null;
+        return $tokens->getReturn() && $start !== null && $depth === 0
+            && ($expectedCount === null || $index === $expectedCount)
+            && ($wanted === null || count($elements) === count($wanted)) ? $elements : null;
     }
 
     /**

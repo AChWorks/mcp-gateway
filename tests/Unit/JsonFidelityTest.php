@@ -109,6 +109,23 @@ final class JsonFidelityTest extends TestCase
         self::assertNull(JsonFidelity::objectMemberJson('[{"result":{}}]', 'result'));
     }
 
+    public function test_selected_list_entries_keep_original_indices_and_validate_complete_page_alignment(): void
+    {
+        $elements = ['{"name":"first","nested":[{},[]]}', 'null', '"quoted , ]"', '{"name":"last","number":0.123456789012345678901}'];
+        $list = '[ '.implode(", \n ", $elements).' ]';
+        self::assertSame([0 => $elements[0], 3 => $elements[3]], JsonFidelity::arrayElementsJson($list, [3, 0], 4));
+        self::assertSame([1 => $elements[1], 2 => $elements[2]], JsonFidelity::arrayElementsJson($list, [1, 2], 4));
+        self::assertSame([], JsonFidelity::arrayElementsJson($list, [], 4));
+        self::assertSame($elements, JsonFidelity::arrayElementsJson($list, expectedCount: 4));
+        self::assertNull(JsonFidelity::arrayElementsJson($list, [0], 3));
+        self::assertNull(JsonFidelity::arrayElementsJson($list, [0], 5));
+        self::assertNull(JsonFidelity::arrayElementsJson($list, [4], 4));
+        self::assertNull(JsonFidelity::arrayElementsJson($list, [], 3));
+        self::assertSame([], JsonFidelity::arrayElementsJson("[ \n ]", [], 0));
+        self::assertNull(JsonFidelity::arrayElementsJson('[]', [0], 0));
+        self::assertSame([0 => '{}'], JsonFidelity::arrayElementsJson('[ {} ]', [0], 1));
+    }
+
     public function test_unavailable_native_numbers_do_not_erase_serializable_siblings(): void
     {
         $native = json_decode('{"valid":42,"nested":{"unavailable":1e400,"kept":"data"},"list":[1,-1e400,2],"empty":{}}');

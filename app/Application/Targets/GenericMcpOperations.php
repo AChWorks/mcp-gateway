@@ -52,27 +52,34 @@ final readonly class GenericMcpOperations
                         $messageJson = $json;
                         $message = $wire;
                     });
-                $source = $this->catalogSources($messageJson, $message, count($page['tools']));
+                // Retain whole-page schema diagnostics, including safely
+                // projected names outside the search result. Valid unselected
+                // entries contribute no projected data or raw slices.
+                $selection = [];
+                $schemaProblems = [];
+                foreach ($page['tools'] as $index => $tool) {
+                    $problem = $this->client->schemaProblem($tool, $connection->protocol->isModern());
+                    $matches = self::matchesSearch($tool, $search);
+                    if ($matches || $problem !== null) {
+                        $selection[$index] = $matches;
+                    }
+                    if ($problem !== null) {
+                        $schemaProblems[$index] = $problem;
+                    }
+                }
+                $count = count($page['tools']);
+                $source = $this->catalogSources($messageJson, $message, $count, count($selection) === $count ? null : array_keys($selection));
                 $tools = [];
                 $issues = [];
                 $loss = ['redacted_values' => 0, 'omitted_members' => 0, 'omitted_tools' => 0];
                 $fidelityLoss = $source['incomplete'] ? ['json_inspection_incomplete' => true] : [];
-                foreach ($page['tools'] as $index => $tool) {
-                    $problem = $this->client->schemaProblem($tool, $connection->protocol->isModern());
-                    $projected = $this->projectTool($connection, $tool, $source['entries'][$index] ?? null, $source['incomplete']);
-                    if ($problem !== null) {
-                        $issues[] = ['index' => $index, 'name' => $projected['name'], 'reason' => $problem];
+                foreach ($selection as $index => $matches) {
+                    $projected = $this->projectTool($connection, $page['tools'][$index], $source['entries'][$index] ?? null, $source['incomplete']);
+                    if (isset($schemaProblems[$index])) {
+                        $issues[] = ['index' => $index, 'name' => $projected['name'], 'reason' => $schemaProblems[$index]];
                     }
-                    if ($search !== null && $search !== '') {
-                        $matches = false;
-                        foreach (['name', 'title', 'description'] as $field) {
-                            if ($tool instanceof stdClass && is_string($tool->{$field} ?? null) && mb_stripos($tool->{$field}, $search) !== false) {
-                                $matches = true;
-                            }
-                        }
-                        if (! $matches) {
-                            continue;
-                        }
+                    if (! $matches) {
+                        continue;
                     }
                     $projection = $projected['projection'];
                     $loss['redacted_values'] += $projection['redacted_values'];
@@ -115,24 +122,38 @@ final readonly class GenericMcpOperations
             }, $discoveryGuard);
     }
 
+    private static function matchesSearch(mixed $tool, ?string $search): bool
+    {
+        if ($search === null || $search === '') {
+            return true;
+        }
+        foreach (['name', 'title', 'description'] as $field) {
+            if ($tool instanceof stdClass && is_string($tool->{$field} ?? null) && mb_stripos($tool->{$field}, $search) !== false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Recover only the tool entries of an already validated page, in their
      * original index order, when native decoding lost information. Never
      * return the entire unfiltered page as a fallback for a single tool.
      *
-     * @return array{entries:?list<string>,incomplete:bool}
+     * @param  list<int>|null  $indices
+     * @return array{entries:?array<int,string>,incomplete:bool}
      */
-    private function catalogSources(?string $messageJson, ?stdClass $message, int $count): array
+    private function catalogSources(?string $messageJson, ?stdClass $message, int $count, ?array $indices): array
     {
         if (! $this->messageNeedsInspection($messageJson, $message)) {
             return ['entries' => null, 'incomplete' => false];
         }
         $result = $messageJson === null ? null : JsonFidelity::objectMemberJson($messageJson, 'result');
         $tools = $result === null ? null : JsonFidelity::arrayMemberJson($result, 'tools');
-        $entries = $tools === null ? null : JsonFidelity::arrayElementsJson($tools);
-        $complete = $entries !== null && count($entries) === $count;
+        $entries = $tools === null ? null : JsonFidelity::arrayElementsJson($tools, $indices, $count);
 
-        return ['entries' => $complete ? $entries : null, 'incomplete' => ! $complete];
+        return ['entries' => $entries, 'incomplete' => $entries === null];
     }
 
     private function messageNeedsInspection(?string $messageJson, ?stdClass $message): bool
@@ -195,7 +216,7 @@ final readonly class GenericMcpOperations
                 $incomplete = true;
                 $tool = $this->client->find($connection, $guard, $name,
                     function (?string $json, ?stdClass $wire, int $index, int $count) use (&$original, &$incomplete): void {
-                        $source = $this->catalogSources($json, $wire, $count);
+                        $source = $this->catalogSources($json, $wire, $count, [$index]);
                         $original = $source['entries'][$index] ?? null;
                         $incomplete = $source['incomplete'];
                     });

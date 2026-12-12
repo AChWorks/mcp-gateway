@@ -47,11 +47,14 @@ $builder = Server::builder()->setServerInfo('independent-installed-generic-fixtu
     ->setSession(new FileSessionStore($state.'/sessions'))
     ->setHeaderValidator(true)
     ->addTool(
-        handler: static fn (string $subject): array => ['subject' => $subject, 'profile' => $personal ?? ($modern ? 'modern' : 'legacy')],
+        handler: static fn (string $subject, mixed $document = null): array => [
+            'subject' => $subject, 'profile' => $personal ?? ($modern ? 'modern' : 'legacy'),
+            ...($document !== null ? ['document' => $document] : []),
+        ],
         name: 'fixture.echo',
         description: 'Independent SDK echo fixture',
-        inputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string', 'x-mcp-header' => 'Subject']], 'required' => ['subject']],
-        outputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string'], 'profile' => ['type' => 'string']]],
+        inputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string', 'x-mcp-header' => 'Subject'], 'document' => ['type' => 'object']], 'required' => ['subject']],
+        outputSchema: ['type' => 'object', 'properties' => ['subject' => ['type' => 'string'], 'profile' => ['type' => 'string'], 'document' => ['type' => 'object']]],
     );
 if (! $modern) {
     $builder->withoutModernEra();
