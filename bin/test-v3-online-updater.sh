@@ -195,6 +195,11 @@ EOF
     "$fpm" -F -y "$tmp/fpm.conf" >"$tmp/fpm-launch.log" 2>&1 &
     php_pid=$!
     mkdir "$tmp/nginx"
+    # Debian's FastCGI include normalizes HTTP_HOST to $host (no port).
+    # This isolated HTTPS listener uses an ephemeral non-default port;
+    # preserve its normalized effective authority without changing host config.
+    sed -E '/^[[:space:]]*fastcgi_param[[:space:]]+HTTP_HOST[[:space:]]/d' /etc/nginx/fastcgi_params > "$tmp/fastcgi-params"
+    printf '%s\n' 'fastcgi_param HTTP_HOST $host:$server_port;' >> "$tmp/fastcgi-params"
     cat > "$tmp/nginx.conf" <<EOF
 daemon off;
 master_process off;
@@ -219,7 +224,7 @@ http {
         location / { try_files \$uri \$uri/ /index.php?\$query_string; }
         location ~ \.php$ {
             try_files \$uri =404;
-            include /etc/nginx/fastcgi_params;
+            include $tmp/fastcgi-params;
             fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
             fastcgi_param HTTPS on;
             fastcgi_pass unix:$tmp/fpm.sock;
@@ -261,7 +266,7 @@ grep -F 'Synthetic official release service unavailable.' "$tmp/unavailable.html
 ! grep -F 'name="action" value="online-start"' "$tmp/unavailable.html" >/dev/null
 rm "$tmp/unavailable"
 code="$(request -c "$tmp/owner.cookies" -b "$tmp/owner.cookies" -o "$tmp/owner.html" -w '%{http_code}' "$origin/update/")"
-[[ "$code" == 200 ]] || { echo "Owner online preflight HTTP $code"; tail -15 "$tmp/php.log"; exit 1; }
+[[ "$code" == 200 ]] || { echo "Owner online preflight HTTP $code"; python3 -c 'import re,sys; print(re.findall("role="+chr(34)+"alert"+chr(34)+">(.*?)</div>",open(sys.argv[1]).read()))' "$tmp/owner.html"; tail -15 "$tmp/php.log"; exit 1; }
 grep -F "Available compatible update" "$tmp/owner.html" >/dev/null
 grep -F "$to" "$tmp/owner.html" >/dev/null
 if [[ "${GATEWAY_ONLINE_QA_BROWSER:-0}" == 1 ]]; then
