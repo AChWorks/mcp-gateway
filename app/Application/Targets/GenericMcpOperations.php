@@ -23,6 +23,8 @@ use Throwable;
 /** Common application operations for one registered Target, never a URL proxy. */
 final readonly class GenericMcpOperations
 {
+    private const ARGUMENT_JSON_DEPTH = 64;
+
     public function __construct(
         private AccessControl $access,
         private OperationAdmission $admission,
@@ -142,9 +144,14 @@ final readonly class GenericMcpOperations
         return $this->run($user, $targetId, GatewayPermission::GenericMcpExecute, 'mcp-tool-call',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name, $argumentsJson): array {
                 try {
-                    $arguments = json_decode($argumentsJson, false, 64, JSON_THROW_ON_ERROR);
-                } catch (JsonException) {
-                    $arguments = null;
+                    $arguments = json_decode($argumentsJson, false, self::ARGUMENT_JSON_DEPTH, JSON_THROW_ON_ERROR);
+                } catch (JsonException $exception) {
+                    throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input',
+                        'arguments_json could not be decoded within the current JSON decoder profile.', [
+                            'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                            'request_not_sent' => true,
+                            ...OperationDiagnostics::jsonDecodeContext($exception, self::ARGUMENT_JSON_DEPTH),
+                        ], previous: $exception);
                 }
                 if (! $arguments instanceof stdClass) {
                     throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'arguments_json must contain one JSON object.');

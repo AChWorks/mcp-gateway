@@ -325,34 +325,60 @@ final class SshOperatorProbes
      */
     public static function parseJournal(array $raw): array
     {
-        $data = $raw['stdout_encoding'] === 'utf-8' ? $raw['stdout'] : '';
+        $textAvailable = $raw['stdout_encoding'] === 'utf-8';
+        $data = $textAvailable ? $raw['stdout'] : '';
         $entries = [];
-        $lastCursor = null;
-        foreach (explode("\n", $data) as $line) {
-            if ($line === '' || ! str_starts_with($line, '{')) {
+        $nextCursor = null;
+        $omitted = 0;
+        $cursorless = 0;
+        $gap = false;
+        $unsupported = $raw['exit_code'] === 127 && str_contains($data, '__GW_UNSUPPORTED__');
+        // Walk the captured bytes once rather than allocate an array of
+        // every line. Native metadata is not an additional journal record.
+        for ($start = 0, $bytes = strlen($data); $start < $bytes; $start = $end + 1) {
+            $end = strpos($data, "\n", $start);
+            $end = $end === false ? $bytes : $end;
+            $line = substr($data, $start, $end - $start);
+            if ($line === '' || $line === '-- No entries --'
+                || str_starts_with($line, '-- cursor: ')
+                || ($unsupported && $line === '__GW_UNSUPPORTED__')) {
                 continue;
             }
-            $item = json_decode($line, true);
-            if (! is_array($item) || ! is_string($item['__CURSOR'] ?? null)) {
+            $item = json_decode($line, false, 512, JSON_BIGINT_AS_STRING);
+            if (! $item instanceof \stdClass) {
+                $omitted++;
+                $gap = true;
+
                 continue;
             }
-            $us = $item['__REALTIME_TIMESTAMP'] ?? null;
+            $cursor = $item->__CURSOR ?? null;
+            if (! is_string($cursor) || $cursor === '') {
+                $cursor = null;
+                $cursorless++;
+                $gap = true;
+            } elseif (! $gap) {
+                // A later valid record cannot establish what happened at
+                // an earlier omitted/cursorless record. Preserve it as
+                // evidence, but do not advance the continuation across it.
+                $nextCursor = $cursor;
+            }
+            $us = $item->__REALTIME_TIMESTAMP ?? null;
             $timestamp = is_numeric($us)
                 ? gmdate('Y-m-d\TH:i:s', intdiv((int) $us, 1000000))
                     .sprintf('.%06dZ', (int) $us % 1000000)
                 : null;
-            $lastCursor = $item['__CURSOR'];
             $entries[] = [
-                'cursor' => $lastCursor,
+                'cursor' => $cursor,
                 'timestamp_utc' => $timestamp,
-                'source_unit' => $item['_SYSTEMD_UNIT'] ?? null,
-                'priority' => $item['PRIORITY'] ?? null,
-                'message' => $item['MESSAGE'] ?? null,
+                'source_unit' => $item->_SYSTEMD_UNIT ?? null,
+                'priority' => $item->PRIORITY ?? null,
+                'message' => $item->MESSAGE ?? null,
             ];
         }
-        $complete = $raw['status'] === 'completed'
+        $captureComplete = $raw['status'] === 'completed'
             && ! $raw['stdout_truncated'] && ! $raw['stderr_truncated'];
-        $unsupported = $raw['exit_code'] === 127 && str_contains($data, '__GW_UNSUPPORTED__');
+        $projectionComplete = $textAvailable && ! $gap;
+        $complete = $captureComplete && $projectionComplete;
 
         return [
             'status' => ! $complete ? 'unknown' : ($unsupported ? 'unsupported' : (
@@ -360,7 +386,13 @@ final class SshOperatorProbes
             )),
             'source' => 'journald',
             'entries' => $entries,
-            'next_cursor' => $lastCursor,
+            'next_cursor' => $nextCursor,
+            'continuation_may_repeat_entries' => $gap && $entries !== [],
+            'capture_complete' => $captureComplete,
+            'projection' => ['complete' => $projectionComplete,
+                'omitted_records' => $textAvailable ? $omitted : null,
+                'cursorless_records' => $textAvailable ? $cursorless : null],
+            'completeness_scope' => 'captured_page',
             'complete' => $complete,
             'truncated' => $raw['stdout_truncated'] || $raw['stderr_truncated'],
             'exit_code' => $raw['exit_code'],

@@ -93,7 +93,7 @@ final readonly class SshOperatorMcpToolRegistrar
                     $expected_size, $expected_mtime, $timeout_seconds,
                 ),
                 name: 'ssh-logs-query',
-                description: 'Query bounded journald JSON entries with UTC timestamps, service/time/level filters and native cursor, or bounded SFTP file byte windows with offset, size/mtime and base64. Journal requires ssh.command.run, file mode ssh.file.read. No log warehouse, continuous tail or assumed per-line file timestamps.',
+                description: 'Query bounded journald JSON entries with UTC timestamps, service/time/level filters and native cursor, or bounded SFTP file byte windows with offset, size/mtime and base64. Journal requires ssh.command.run, file mode ssh.file.read. Journal complete refers only to the captured page, not history coverage. Check capture_complete and projection; next_cursor never advances past a projection gap. Continuation may repeat entries. No log warehouse, continuous tail or assumed per-line file timestamps.',
                 annotations: $commandRead,
                 inputSchema: [
                     'type' => 'object',

@@ -850,6 +850,49 @@ final class ArvanApiConnectorTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    public function test_response_projection_preserves_wire_data_and_explicit_formats(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $ordinary = '{"empty":{},"list":[],"nested":[{"count":42}]}';
+        $precise = '{"number":900719925474099312345,"amount":1.0000000000000001,"empty":{}}';
+        $binary = "\x00\xffpayload";
+        $cases = [
+            [$ordinary, 'application/json', 'json', 200],
+            [$precise, 'application/json', 'text', 200],
+            [$binary, 'application/octet-stream', 'base64', 200],
+            ['', 'application/json', 'empty', 204],
+            ['ready', 'text/plain', 'text', 200],
+        ];
+        $index = 0;
+        Http::fake(function (Request $request) use (&$index, $cases) {
+            [$body, $media, , $status] = $cases[$index++];
+
+            return Http::response($body, $status, ['Content-Type' => $media, 'X-Request-ID' => 'fixture-response']);
+        });
+        $api = app(ArvanApiOperations::class);
+        foreach ($cases as [$body, , $format, $status]) {
+            $result = $api->execute($owner, $target->target_id, 'GET', '/fixture');
+            self::assertTrue($result['ok'], json_encode($result));
+            self::assertSame($status, $result['http_status']);
+            self::assertSame($format, $result['data_format']);
+            self::assertTrue($result['projection']['complete']);
+            self::assertFalse($result['projection']['body_redacted']);
+            self::assertSame('fixture-response', $result['upstream_request_id']);
+            self::assertArrayNotHasKey('headers', $result);
+            $restored = match ($format) {
+                'json' => json_encode($result['data'], JSON_THROW_ON_ERROR),
+                'base64' => base64_decode($result['data'], true),
+                'empty' => '',
+                default => $result['data'],
+            };
+            self::assertSame($body, $restored);
+            if ($format === 'empty') {
+                self::assertNull($result['data']);
+            }
+        }
+        Http::assertSentCount(count($cases));
+    }
+
     public function test_catalog_discovers_new_schema_and_api_uses_registered_origin_query_and_json_body(): void
     {
         [$target, $owner] = $this->fixture();
@@ -886,7 +929,7 @@ YAML, 200);
 
         $list = $api->execute($owner, $target->target_id, 'GET', '/domains', ['page' => 2]);
         self::assertTrue($list['ok'], json_encode($list));
-        self::assertSame(['one', 'two'], $list['data']['items']);
+        self::assertSame(['one', 'two'], $list['data']->items);
         self::assertSame('https://api.example.test/cdn/4.0/domains?page=2', $calls[1]->url());
         self::assertTrue($calls[1]->hasHeader('Authorization', 'Apikey '.self::KEY));
 
@@ -989,6 +1032,12 @@ YAML, 200);
         });
         $discovery = app(CapabilityDiscovery::class);
         $api = app(ArvanApiOperations::class);
+        $native = $api->catalog($owner, $target->target_id);
+        self::assertTrue($native['ok']);
+        self::assertSame(['complete' => false, 'issues' => ['unresolved_path_item' => 1]], $native['catalog_projection']);
+        self::assertSame([true, false, false], array_column($native['definition_projections'], 'complete'));
+        self::assertSame(1, $requests);
+
         $page = $discovery->discover($owner, 'operations', targetId: $target->target_id);
         self::assertTrue($page['ok']);
         self::assertSame(['aliased', 'partial', 'schema'], array_column($page['items'], 'title'));
@@ -999,7 +1048,7 @@ YAML, 200);
         self::assertNull($page['items'][0]['definition_projection']['complete']);
         self::assertFalse($page['items'][1]['definition_projection']['complete']);
         self::assertNull($page['items'][2]['definition_projection']['complete']);
-        self::assertSame(1, $requests);
+        self::assertSame(2, $requests);
 
         $empty = $discovery->discover($owner, 'operations', 'nonexistent', $target->target_id);
         self::assertSame([], $empty['items']);
@@ -1021,7 +1070,7 @@ YAML, 200);
         self::assertFalse($detail['catalog_projection']['complete']);
         self::assertSame('arvan-api-request', $detail['invocation']['tool']);
         self::assertSame($api->catalog($owner, $target->target_id, exactMethod: 'GET', exactPath: '/aliased')['operations'][0], $detail['operation']);
-        self::assertSame(7, $requests);
+        self::assertSame(8, $requests);
     }
 
     public function test_discovery_projects_openapi_and_resolves_exact_method_and_path(): void
@@ -1581,6 +1630,9 @@ YAML, 200);
             self::assertSame($outcome === 'success', $result['ok']);
             if ($index === 4) {
                 self::assertSame('[REDACTED]', $result['data']);
+                self::assertSame('redacted', $result['data_format']);
+                self::assertFalse($result['projection']['complete']);
+                self::assertTrue($result['projection']['body_redacted']);
             }
             $event = DB::table('activity_events')->where('operation', 'arvan-api-request')
                 ->orderByDesc('created_at')->orderByDesc('id')->first();
@@ -1717,8 +1769,11 @@ YAML, 200);
             if ($status === 200) {
                 if ($unsafeBody) {
                     self::assertSame('[REDACTED]', $result['data']);
+                    self::assertSame('redacted', $result['data_format']);
+                    self::assertFalse($result['projection']['complete']);
+                    self::assertTrue($result['projection']['body_redacted']);
                 } else {
-                    self::assertSame(['message' => 'ordinary response', 'detail' => 'safe'], $result['data']);
+                    self::assertSame(['message' => 'ordinary response', 'detail' => 'safe'], get_object_vars($result['data']));
                 }
             } else {
                 self::assertSame('outcome_unknown', $result['error']['code']);
@@ -1790,6 +1845,9 @@ YAML, 200);
         );
         self::assertTrue($result['ok']);
         self::assertSame('[REDACTED]', $result['data']);
+        self::assertSame('redacted', $result['data_format']);
+        self::assertFalse($result['projection']['complete']);
+        self::assertTrue($result['projection']['body_redacted']);
         $event = DB::table('activity_events')->where('operation', 'arvan-api-request')->sole();
         $context = json_decode((string) $event->diagnostic_context, true, flags: JSON_THROW_ON_ERROR);
         self::assertSame('GET', $context['api_operation']['method']);

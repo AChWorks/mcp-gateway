@@ -5,6 +5,7 @@ namespace Tests\Unit\Infrastructure\Mcp;
 use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
+use App\Support\OperationDiagnostics;
 use Mcp\Schema\Enum\ProtocolVersion;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -53,6 +54,33 @@ final class OutboundMcpCompletedSseTest extends TestCase
         } catch (OutboundMcpFailure $exception) {
             self::assertSame($reason, $exception->reason);
             self::assertSame('unknown', $exception->outcome);
+        }
+    }
+
+    public function test_decode_reports_native_parser_depth_separately_from_invalid_syntax(): void
+    {
+        $deep = '{"jsonrpc":"2.0","id":7,"result":{"value":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}}';
+        foreach ([$deep, '{"invalid":'] as $index => $body) {
+            foreach ([false, true] as $sse) {
+                $response = new SafeHttpResponse(200, ['Content-Type' => [$sse ? 'text/event-stream' : 'application/json']],
+                    $sse ? 'data: '.$body."\n\n" : $body);
+                try {
+                    app(OutboundMcpTransport::class)->decode($response, 7,
+                        ProtocolVersion::V2026_07_28, allowCompletedSse: $sse);
+                    self::fail('Invalid representation accepted.');
+                } catch (OutboundMcpFailure $exception) {
+                    self::assertSame('invalid_response_json', $exception->reason);
+                    self::assertSame('unknown', $exception->outcome);
+                    self::assertSame($index === 0 ? JSON_ERROR_DEPTH : JSON_ERROR_SYNTAX,
+                        $exception->details['source_error_code']);
+                    self::assertSame($index === 0 ? 64 : null, $exception->details['json_decode_max_depth'] ?? null);
+                    self::assertSame($index === 0 ? 'gateway_response' : 'downstream_mcp',
+                        $exception->details['failure_origin']);
+                    self::assertFalse($exception->details['request_not_sent']);
+                    self::assertSame($exception->details['source_error_code'],
+                        OperationDiagnostics::safeContext($exception->details)['source_error_code']);
+                }
+            }
         }
     }
 

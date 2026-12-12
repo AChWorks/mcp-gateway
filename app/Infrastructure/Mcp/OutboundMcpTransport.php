@@ -34,6 +34,8 @@ final readonly class OutboundMcpTransport
 
     private const LEGACY = ProtocolVersion::V2025_11_25;
 
+    private const JSON_DECODE_DEPTH = 64;
+
     public function __construct(private SafeHttpClient $http) {}
 
     /**
@@ -127,9 +129,14 @@ final readonly class OutboundMcpTransport
         try {
             $wire = $completedSse
                 ? $this->completedSseResponse($response->body, $id, $details)
-                : json_decode($response->body, false, 64, JSON_THROW_ON_ERROR);
+                : json_decode($response->body, false, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
-            throw new OutboundMcpFailure('invalid_response_json', 'unknown', 'response', 'Downstream MCP returned an invalid JSON response.', $details, previous: $exception);
+            $details = [...$details, ...OperationDiagnostics::jsonDecodeContext($exception, self::JSON_DECODE_DEPTH)];
+            if ($exception->getCode() === JSON_ERROR_DEPTH) {
+                $details['failure_origin'] = 'gateway_response';
+            }
+            throw new OutboundMcpFailure('invalid_response_json', 'unknown', 'response',
+                'Downstream MCP response could not be decoded as JSON within the current decoder profile.', $details, previous: $exception);
         }
 
         return OutboundMcpWire::response($wire, $id, $details);
@@ -154,7 +161,7 @@ final readonly class OutboundMcpTransport
             if ($event['data'] === '') {
                 continue;
             }
-            $message = json_decode($event['data'], false, 64, JSON_THROW_ON_ERROR);
+            $message = json_decode($event['data'], false, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR);
             if (! $message instanceof stdClass || ($message->jsonrpc ?? null) !== '2.0') {
                 throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
             }

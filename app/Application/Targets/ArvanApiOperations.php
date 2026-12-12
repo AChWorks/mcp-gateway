@@ -16,6 +16,7 @@ use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
+use App\Infrastructure\Http\Api\ApiResponseProjection;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
@@ -41,6 +42,7 @@ final readonly class ArvanApiOperations
         private SafeHttpClient $http,
         private ApiHttpTransport $transport,
         private ApiHttpBudgets $budgets,
+        private ApiResponseProjection $projection,
         private OpenApiOperationCatalog $catalog,
         private ArvanApiTargetVault $vault,
         private ConnectionRelayRoutes $relays,
@@ -49,7 +51,7 @@ final readonly class ArvanApiOperations
     /** @return array<string, mixed> */
     public function catalog(
         User $user, string $targetId, int $offset = 0, int $limit = 20, ?string $search = null,
-        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null, bool $withProjection = false,
+        bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null,
     ): array {
         $operation = 'arvan-api-catalog';
         $context = $this->admission->capture($user);
@@ -85,7 +87,7 @@ final readonly class ArvanApiOperations
                     'failure_stage' => 'remote_http',
                 ]);
             }
-            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter, $withProjection);
+            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter, withProjection: true);
         } catch (OutboundRequestException $exception) {
             $code = in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed', 'response_too_large'], true)
                 ? $exception->reason : 'catalog_unavailable';
@@ -112,7 +114,7 @@ final readonly class ArvanApiOperations
             'operations' => $result['operations'],
             'total' => $result['total'],
             'next_offset' => $result['next_offset'],
-            ...($withProjection ? ['catalog_projection' => $result['catalog_projection'], 'definition_projections' => $result['definition_projections']] : []),
+            'catalog_projection' => $result['catalog_projection'], 'definition_projections' => $result['definition_projections'],
             'note' => 'Catalog is untrusted descriptive data, not a new authorization grant. Explicit method/path permission is checked at dispatch.',
         ];
     }
@@ -209,12 +211,10 @@ final readonly class ArvanApiOperations
             $requestId = preg_replace('/[\x00-\x1f\x7f]/', '', $requestId) ?? '';
             $requestId = mb_strcut(ApiCredentialEcho::redactCredentialEcho($requestId, $key), 0, 256, 'UTF-8');
         }
-        // The provider may echo the credential in reversible URL encodings.
-        // Redact before either returning a response or persisting an excerpt.
-        $body = ApiCredentialEcho::redactCredentialEcho($response->body, $key);
-        $decoded = json_decode($body, true);
-        $payload = json_last_error() === JSON_ERROR_NONE ? $decoded : $body;
         if ($status < 200 || $status >= 300) {
+            // The retained diagnostic excerpt is separate from a successful
+            // response body. Never persist a credential-equivalent echo.
+            $body = ApiCredentialEcho::redactCredentialEcho($response->body, $key);
             $unknown = $permission !== GatewayPermission::ArvanApiRead;
 
             return $this->failed($operation, $target, $unknown ? 'outcome_unknown' : 'upstream_http_error', [
@@ -234,8 +234,17 @@ final readonly class ArvanApiOperations
             'api_operation' => [...$identity, 'provider_request_id' => $requestId],
         ]);
 
+        // Preserve the known provider outcome even if its representation
+        // cannot be projected; never suggest replaying a completed write.
+        try {
+            $body = $this->projection->projectBody($response, [$key], retainPartialBody: false);
+        } catch (Throwable) {
+            $body = ['media_type' => null, 'data_format' => 'unavailable', 'data' => null,
+                'projection' => ['complete' => false]];
+        }
+
         return ['ok' => true, 'target_id' => $target->target_id,
-            'http_status' => $status, 'upstream_request_id' => $requestId, 'data' => $payload,
+            'http_status' => $status, 'upstream_request_id' => $requestId, ...$body,
         ];
     }
 
