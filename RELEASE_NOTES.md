@@ -1,3 +1,16 @@
+# MCP Gateway v3.5.2
+
+**Stable v3.5.2 — Preserve registered endpoint and OpenAPI routing compatibility.**
+
+- **WordPress:** support advertised REST and OAuth endpoints with fixed routing queries, including WordPress Plain Permalinks (`?rest_route=`). Preserve exact issuer/resource identity, same-origin validation and token assertions through pairing, refresh and revocation. The tested WordPress 6.9 / WP AI Bridge 0.7.4 / MCP Adapter 0.7.2 lifecycle supports both Pretty and Plain Permalinks without changing the site's permalink settings.
+- **Generic MCP:** preserve the registered routing query on public HTTPS and private SSH HTTP endpoints, including TCP and Unix sockets. Personal OAuth retains the exact resource identity during authorization, refresh and revocation.
+- **Generic REST and ArvanCloud:** allow fixed routing queries on registered OpenAPI document URLs and configured read-only GET verification URIs, including service/personal OAuth where supported. Preserve independent operation-query and credential handling; reject conflicting authentication parameters before dispatch. Existing origin, route, TLS, authorization and destination checks remain in force.
+- **Qualification:** independently approved [#420](https://github.com/AChWorks/mcp-gateway/pull/420) and [#421](https://github.com/AChWorks/mcp-gateway/pull/421); real installed mixed lifecycle, private OpenSSH HTTP, browser and database acceptance passed in source CI. No new dependency, database migration, required configuration or connector re-enrollment relative to v3.5.1. No change to ordinary API base/path and caller-query contracts.
+
+### Installation and update
+
+Use the official checksummed deployment ZIP or separate browser Update ZIP. The rolling direct-update window is v3.4.4, v3.5.0 and v3.5.1, subject to exact release-package qualification. Retain independently restorable database, code, configuration and signing-key backups. Publication and upload do not install the update. [Installed acceptance #330](https://github.com/AChWorks/mcp-gateway/issues/330) remains separate.
+
 # MCP Gateway v3.5.1
 
 **Stable v3.5.1 — Retire obsolete AChrix integration code and correct browser-updater runtime cache continuity.**
