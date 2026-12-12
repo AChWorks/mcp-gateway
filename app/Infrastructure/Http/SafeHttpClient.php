@@ -402,7 +402,9 @@ final class SafeHttpClient
 
             $psrResponse = $response->toPsrResponse();
             $lengthHeader = $psrResponse->getHeaderLine('Content-Length');
-            if ($lengthHeader !== '' && ctype_digit($lengthHeader) && (int) $lengthHeader > $maxBytes) {
+            // HEAD declares the size of the corresponding GET representation,
+            // not a response body. The actual wire/decoded byte guard remains active.
+            if ($method !== 'HEAD' && $lengthHeader !== '' && ctype_digit($lengthHeader) && (int) $lengthHeader > $maxBytes) {
                 throw $this->oversize($maxBytes, 'content_length', (int) $lengthHeader);
             }
 
@@ -473,7 +475,8 @@ final class SafeHttpClient
 
     private function oversize(int $limitBytes, string $phase, ?int $observedBytes): OutboundRequestException
     {
-        $details = ['limit_bytes' => $limitBytes, 'phase' => $phase];
+        $details = ['limit_bytes' => $limitBytes, 'phase' => $phase,
+            'failure_origin' => 'gateway_response', 'failure_stage' => 'response_body'];
         if ($observedBytes !== null) {
             $details['observed_bytes'] = $observedBytes;
         }

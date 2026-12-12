@@ -388,6 +388,40 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame(1, $calls);
     }
 
+    public function test_invalid_argument_json_preserves_parser_evidence_without_dispatching_tool_call(): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $calls = 0;
+        Http::fake(function (Request $request) use (&$calls) {
+            $wire = json_decode($request->body());
+            if ($wire->method === 'tools/call') {
+                $calls++;
+            }
+
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => []]],
+                'tools/list' => ['tools' => [['name' => 'fixture', 'inputSchema' => ['type' => 'object']]]],
+                default => throw new \LogicException('Unexpected method '.$wire->method),
+            };
+
+            return Http::response(json_encode(['jsonrpc' => '2.0', 'id' => $wire->id, 'result' => [
+                'resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result,
+            ]], JSON_THROW_ON_ERROR), 200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $result = app(GenericMcpOperations::class)->execute($owner, $target->target_id, 'fixture',
+            '{"value":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}');
+        self::assertFalse($result['ok']);
+        self::assertSame('invalid_arguments', $result['error']);
+        self::assertSame('not_executed', $result['outcome']);
+        self::assertTrue($result['retry_safe']);
+        self::assertSame(JSON_ERROR_DEPTH, $result['diagnostics']['source_error_code']);
+        self::assertSame(64, $result['diagnostics']['json_decode_max_depth']);
+        self::assertTrue($result['diagnostics']['request_not_sent']);
+        self::assertSame(0, $calls);
+    }
+
     public function test_new_permissions_are_not_implicitly_granted_to_other_roles(): void
     {
         $target = $this->register('none');

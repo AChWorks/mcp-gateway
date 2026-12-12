@@ -36,7 +36,7 @@ final readonly class ArvanCapabilityProvider implements CapabilityProvider
     public function page(User $user, Target $target, ?string $cursor, int $limit, Closure $guard, ?Closure $matches): CapabilityPage
     {
         $result = $this->operations->catalog($user, $target->target_id, (int) ($cursor ?? 0), $limit,
-            summaryOnly: true, discoveryGuard: $guard, summaryFilter: $matches === null ? null : fn (array $operation): bool => $matches(HttpCapabilityProjection::entry($operation)), withProjection: true);
+            summaryOnly: true, discoveryGuard: $guard, summaryFilter: $matches === null ? null : fn (array $operation): bool => $matches(HttpCapabilityProjection::entry($operation)));
 
         return HttpCapabilityProjection::page($result);
     }
@@ -47,7 +47,7 @@ final readonly class ArvanCapabilityProvider implements CapabilityProvider
             return ['ok' => false, 'error' => 'invalid_identity'];
         }
         $result = $this->operations->catalog($user, $target->target_id, 0, 1,
-            exactMethod: $identity['method'], exactPath: $identity['path'], discoveryGuard: $guard, withProjection: true);
+            exactMethod: $identity['method'], exactPath: $identity['path'], discoveryGuard: $guard);
 
         return HttpCapabilityProjection::detail($result, $identity, $target->target_id, 'arvan-api-request',
             'Resolve path template parameters using the operation schema; the request path is relative to the registered API root.');

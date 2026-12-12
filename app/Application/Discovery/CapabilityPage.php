@@ -35,6 +35,14 @@ final readonly class CapabilityPage
                 $evidence[$key] = $nested[$key];
             }
         }
+        // HTTP connectors expose only safe resource evidence in the nested
+        // failure envelope. Preserve it for progressive discovery as well.
+        if (! isset($evidence['diagnostics']) && is_array($nested['diagnostics'] ?? null)) {
+            $capacity = OperationDiagnostics::resourceLimitContext($nested['diagnostics']);
+            if ($capacity !== []) {
+                $evidence['diagnostics'] = $capacity;
+            }
+        }
         $evidence['next_step'] ??= OperationDiagnostics::nextStep($code, (array) ($evidence['diagnostics'] ?? []));
 
         return new self([], null, false, $code, $evidence);

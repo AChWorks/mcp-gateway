@@ -298,6 +298,207 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSentCount(5);
     }
 
+    public function test_api_query_capacity_is_configurable_and_reports_actual_encoded_boundaries(): void
+    {
+        [$target, $owner] = $this->fixture([
+            'rest_auth_mode' => 'api_key', 'rest_key_location' => 'query',
+            'rest_key_name' => 'auth', 'rest_auth_secret' => 'fixture-query-secret',
+        ]);
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls) {
+            $calls[] = $request->url();
+
+            return Http::response(['ok' => true]);
+        });
+        $ops = app(RestApiOperations::class);
+        config()->set('api_http.api.query_max_bytes', null);
+        $large = $ops->execute($owner, $target->target_id, 'GET', '/fixture', [
+            'query' => ['filter' => str_repeat('x', 40000)],
+        ]);
+        self::assertTrue($large['ok'], json_encode($large));
+        self::assertCount(1, $calls);
+        $size = strlen((string) parse_url($calls[0], PHP_URL_QUERY));
+        self::assertGreaterThan(32768, $size);
+        config()->set('api_http.api.query_max_bytes', $size);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/fixture', [
+            'query' => ['filter' => str_repeat('x', 40000)],
+        ])['ok']);
+        config()->set('api_http.api.query_max_bytes', $size - 1);
+        $failure = $ops->execute($owner, $target->target_id, 'GET', '/fixture', [
+            'query' => ['filter' => str_repeat('x', 40000)],
+        ]);
+        self::assertFalse($failure['ok']);
+        self::assertSame('request_query_too_large', $failure['error']['code']);
+        self::assertSame($size - 1, $failure['error']['diagnostics']['limit_bytes']);
+        self::assertSame($size, $failure['error']['diagnostics']['observed_bytes']);
+        self::assertTrue($failure['error']['diagnostics']['request_not_sent']);
+        self::assertTrue($failure['retry_safe']);
+        self::assertStringNotContainsString('fixture-query-secret', json_encode($failure, JSON_THROW_ON_ERROR));
+        Http::assertSentCount(2);
+    }
+
+    public function test_api_response_capacity_failure_preserves_read_and_uncertain_write_outcomes(): void
+    {
+        [$target, $owner] = $this->fixture();
+        config()->set(['bridge.http.api_response_max_bytes' => 1024, 'bridge.http.buffered_max_response_bytes' => 2048]);
+        Http::fake(fn () => Http::response(str_repeat('x', 1025), 200, ['Content-Length' => '1025']));
+        $ops = app(RestApiOperations::class);
+        foreach (['GET' => 'response_too_large', 'POST' => 'outcome_unknown'] as $method => $code) {
+            $result = $ops->execute($owner, $target->target_id, $method, '/fixture');
+            self::assertFalse($result['ok']);
+            self::assertSame($code, $result['error']['code']);
+            self::assertSame(1024, $result['error']['diagnostics']['limit_bytes']);
+            self::assertSame(1025, $result['error']['diagnostics']['observed_bytes']);
+            self::assertSame('gateway_response', $result['error']['diagnostics']['failure_origin']);
+            self::assertFalse($result['error']['diagnostics']['request_not_sent']);
+            self::assertFalse($result['retry_safe']);
+            self::assertArrayNotHasKey('data', $result);
+        }
+        Http::assertSentCount(2);
+    }
+
+    public function test_root_document_capacity_failure_retains_numeric_evidence_and_incomplete_coverage(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        config()->set(['bridge.http.api_document_max_bytes' => 1024, 'bridge.http.buffered_max_response_bytes' => 2048]);
+        Http::fake(fn () => Http::response(str_repeat('x', 1025), 200, ['Content-Length' => '1025']));
+        $result = app(RestApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertFalse($result['ok']);
+        self::assertSame('response_too_large', $result['error']['code']);
+        $evidence = $result['error']['diagnostics'];
+        self::assertSame(1024, $evidence['limit_bytes']);
+        self::assertSame(1025, $evidence['observed_bytes']);
+        self::assertSame('gateway_response', $evidence['failure_origin']);
+        self::assertFalse($evidence['request_not_sent']);
+        self::assertStringContainsString('document', $result['error']['next_step']);
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($page['ok']);
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame('response_too_large', $page['coverage'][0]['status']);
+        self::assertSame($evidence, $page['coverage'][0]['evidence']['diagnostics']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_spec_assisted_request_preserves_document_capacity_evidence_without_api_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        config()->set(['bridge.http.api_document_max_bytes' => 1024, 'bridge.http.buffered_max_response_bytes' => 2048]);
+        $requests = [];
+        $root = str_repeat('x', 1025);
+        Http::fake(function (Request $request) use (&$requests, &$root) {
+            $requests[] = $request->url();
+
+            return Http::response($root, 200, ['Content-Length' => (string) strlen($root)]);
+        });
+        $ops = app(RestApiOperations::class);
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []]);
+        self::assertFalse($result['ok']);
+        self::assertSame('operation_definition_unavailable', $result['error']['code']);
+        self::assertTrue($result['error']['api_request_not_sent']);
+        self::assertSame('response_too_large', $result['error']['definition_evidence']['catalog_error_code']);
+        self::assertSame(1024, $result['error']['definition_evidence']['diagnostics']['limit_bytes']);
+        self::assertSame(1025, $result['error']['definition_evidence']['diagnostics']['observed_bytes']);
+        self::assertFalse($result['error']['definition_evidence']['diagnostics']['request_not_sent']);
+        self::assertStringContainsString('document', $result['error']['next_step']);
+        self::assertSame(['https://spec.example.test/api.json'], $requests);
+
+        $requests = [];
+        $root = str_pad(json_encode(['openapi' => '3.1.0', 'paths' => [
+            '/items' => ['$ref' => 'child.json'],
+        ]], JSON_THROW_ON_ERROR), 1024, ' ');
+        $partial = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []]);
+        self::assertFalse($partial['ok']);
+        self::assertSame('operation_definition_unavailable', $partial['error']['code']);
+        self::assertTrue($partial['error']['api_request_not_sent']);
+        self::assertFalse($partial['error']['definition_evidence']['catalog_projection']['complete']);
+        self::assertSame('document_graph_budget_exhausted', $partial['error']['definition_evidence']['reference_capacity']['first_failure']['reason']);
+        self::assertSame(0, $partial['error']['definition_evidence']['reference_capacity']['first_failure']['limit_bytes']);
+        self::assertSame(['https://spec.example.test/api.json'], $requests);
+    }
+
+    public function test_exhausted_document_graph_avoids_unusable_fetches_and_keeps_available_catalog_data(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = json_encode(['openapi' => '3.1.0', 'paths' => [
+            '/available' => ['get' => ['operationId' => 'available']],
+            '/referenced' => ['$ref' => 'child.json'],
+            '/alias' => ['$ref' => 'child.json'],
+        ]], JSON_THROW_ON_ERROR);
+        $root = str_pad($root, 1024, ' ');
+        $child = json_encode(['get' => ['operationId' => 'referenced']], JSON_THROW_ON_ERROR);
+        config()->set(['bridge.http.api_document_max_bytes' => strlen($root), 'bridge.http.buffered_max_response_bytes' => 4096]);
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls, $root, &$child) {
+            $calls[] = $request->url();
+
+            return Http::response(str_ends_with($request->url(), 'api.json') ? $root : $child);
+        });
+        $api = app(RestApiOperations::class);
+        $result = $api->catalog($owner, $target->target_id);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame(['available'], array_column($result['operations'], 'operation_id'));
+        self::assertFalse($result['catalog_projection']['complete']);
+        self::assertSame(['https://spec.example.test/api.json'], $calls);
+        self::assertSame(1, $result['reference_capacity']['unavailable_documents']);
+        self::assertSame('document_graph_budget_exhausted', $result['reference_capacity']['first_failure']['reason']);
+        self::assertSame(0, $result['reference_capacity']['first_failure']['limit_bytes']);
+        self::assertTrue($result['reference_capacity']['first_failure']['request_not_sent']);
+
+        $calls = [];
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($page['ok']);
+        self::assertSame(['available'], array_column($page['items'], 'title'));
+        self::assertFalse($page['coverage_complete']);
+        self::assertSame($result['reference_capacity'], $page['coverage'][0]['evidence']['reference_capacity']);
+        self::assertSame(['https://spec.example.test/api.json'], $calls);
+
+        $calls = [];
+        $detail = app(CapabilityDiscovery::class)->detail($owner, $target->target_id,
+            ['kind' => 'http', 'method' => 'GET', 'path' => '/referenced']);
+        self::assertFalse($detail['ok']);
+        self::assertSame('operation_unconfirmed', $detail['error']);
+        self::assertArrayNotHasKey('invocation', $detail);
+        self::assertSame($result['reference_capacity'], $detail['reference_capacity']);
+        self::assertSame(['https://spec.example.test/api.json'], $calls);
+
+        // An available but too-small remaining decoded-document budget
+        // cannot justify reporting absence or dropping the available items.
+        $calls = [];
+        config()->set('bridge.http.api_document_max_bytes', strlen($root) + 10);
+        $partial = $api->catalog($owner, $target->target_id);
+        self::assertTrue($partial['ok']);
+        self::assertSame(['available'], array_column($partial['operations'], 'operation_id'));
+        self::assertFalse($partial['catalog_projection']['complete']);
+        self::assertSame(10, $partial['reference_capacity']['first_failure']['limit_bytes']);
+        self::assertSame(strlen($child), $partial['reference_capacity']['first_failure']['observed_bytes']);
+        self::assertFalse($partial['reference_capacity']['first_failure']['request_not_sent']);
+        self::assertSame(['https://spec.example.test/api.json', 'https://spec.example.test/child.json'], $calls);
+
+        $calls = [];
+        config()->set('bridge.http.api_document_max_bytes', strlen($root) + strlen($child));
+        $complete = $api->catalog($owner, $target->target_id);
+        self::assertTrue($complete['ok']);
+        self::assertSame(['available', 'referenced', 'referenced'], array_column($complete['operations'], 'operation_id'));
+        self::assertTrue($complete['catalog_projection']['complete']);
+        self::assertArrayNotHasKey('reference_capacity', $complete);
+        self::assertSame(['https://spec.example.test/api.json', 'https://spec.example.test/child.json'], $calls);
+
+        $calls = [];
+        $child = str_pad($child, 3000, ' ');
+        $oversized = $api->catalog($owner, $target->target_id);
+        self::assertTrue($oversized['ok']);
+        self::assertFalse($oversized['catalog_projection']['complete']);
+        self::assertSame(['available'], array_column($oversized['operations'], 'operation_id'));
+        self::assertSame(1, $oversized['reference_capacity']['unavailable_documents']);
+        self::assertSame('response_too_large', $oversized['reference_capacity']['first_failure']['reason']);
+        self::assertSame(strlen($root) + strlen(rtrim($child)), $oversized['reference_capacity']['first_failure']['limit_bytes']);
+        self::assertSame(3000, $oversized['reference_capacity']['first_failure']['observed_bytes']);
+        self::assertSame(['https://spec.example.test/api.json', 'https://spec.example.test/child.json'], $calls);
+    }
+
     public function test_registered_catalog_is_optional_and_discovery_uses_shared_http_projection(): void
     {
         [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
@@ -450,6 +651,9 @@ final class RestApiConnectorTest extends TestCase
         $ops = app(RestApiOperations::class);
         $rejected = $ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['parameters' => ['query' => ['filter' => 'a']]]);
         self::assertSame('operation_definition_unavailable', $rejected['error']['code']);
+        self::assertTrue($rejected['error']['api_request_not_sent']);
+        self::assertFalse($rejected['error']['definition_evidence']['definition_projection']['complete']);
+        self::assertArrayNotHasKey('reference_capacity', $rejected['error']['definition_evidence']);
         self::assertSame([], $dispatches);
         self::assertTrue($ops->execute($owner, $target->target_id, 'POST', '/missing-body', ['body_json' => '{}'])['ok']);
         self::assertSame(['https://api.example.test/v1/missing-body'], $dispatches);

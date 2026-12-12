@@ -49,7 +49,9 @@ final readonly class ApiWireParameters
                 || $pair['name'] === ''
                 || preg_match('/[\x00-\x1f\x7f]/', $pair['name']) === 1
                 || ! is_string($pair['encoded_value'] ?? null)
-                || preg_match("~^(?:[a-zA-Z0-9._\\~!\\$'()*+,;=:@/?-]|%[0-9a-fA-F]{2})*$~D", $pair['encoded_value']) !== 1) {
+                // Search for invalid bytes/escapes rather than recursively matching
+                // each valid byte: the latter exhausts PCRE JIT stack on long values.
+                || preg_match("~[^a-zA-Z0-9._\~!\$'()*+,;=:@/?%-]|%(?![0-9a-fA-F]{2})~", $pair['encoded_value']) !== 0) {
                 self::invalid();
             }
             $validated[] = ['name' => $pair['name'], 'encoded_value' => $pair['encoded_value']];

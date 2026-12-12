@@ -10,6 +10,8 @@ use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
 use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Activity\ActivityRecorder;
+use App\Infrastructure\Http\Api\ApiHttpBudgets;
+use App\Infrastructure\Http\OutboundRequestException;
 use App\Models\User;
 use App\Support\CorrelationId;
 use App\Support\OperationDiagnostics;
@@ -24,6 +26,7 @@ final readonly class TargetMcpToolHandlers
         private AccessControl $access,
         private ActivityRecorder $activity,
         private TargetTransferCapabilities $transfers,
+        private ApiHttpBudgets $apiBudgets,
     ) {}
 
     /** @return array<string,mixed> */
@@ -116,8 +119,36 @@ final readonly class TargetMcpToolHandlers
         $metadata = $this->connectors->publicMetadata([$target]);
         $context = [...($metadata[(string) $target->getKey()] ?? []), ...$context];
         $context['file_transfer'] = $this->transfers->describe($user, $target);
+        $capacity = $this->apiOperationCapacity($user, $target);
+        if ($capacity !== null) {
+            $context['operation_capacity'] = $capacity;
+        }
 
         return ['ok' => true, 'target' => $context];
+    }
+
+    /** @return array<string,mixed>|null */
+    private function apiOperationCapacity(User $user, Target $target): ?array
+    {
+        if ($target->operations_paused) {
+            return null;
+        }
+        $permissions = match ($target->connector_type) {
+            'generic_rest' => [GatewayPermission::RestApiRead, GatewayPermission::RestApiWrite,
+                GatewayPermission::RestApiDestructive, GatewayPermission::RestApiUnclassified],
+            'arvancloud' => [GatewayPermission::ArvanApiRead, GatewayPermission::ArvanApiWrite,
+                GatewayPermission::ArvanApiDestructive, GatewayPermission::ArvanApiUnclassified],
+            default => [],
+        };
+        if ($permissions === [] || ! in_array(true, $this->access->allowsTargetPermissions($user, $target, $permissions), true)) {
+            return null;
+        }
+
+        try {
+            return $this->apiBudgets->apiRequestCapacity();
+        } catch (OutboundRequestException $exception) {
+            return ['scope' => 'single_ordinary_gateway_api_request', 'available' => false, 'error' => $exception->reason];
+        }
     }
 
     /** @return array<string,mixed> */

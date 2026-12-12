@@ -45,8 +45,18 @@ final readonly class ApiHttpTransport
         // Ordinary API operations send query parameters separately AFTER
         // origin validation. Registered description/OAuth URLs use their
         // dedicated exact-destination paths; redirects remain disallowed.
-        if (strlen(is_array($query) ? http_build_query($query, '', '&', PHP_QUERY_RFC3986) : $query->wire()) > 32768) {
-            throw new OutboundRequestException('invalid_input', 'API query exceeds the single-request URL budget.', [], true);
+        $queryLimit = $this->budgets->apiQueryMaxBytes();
+        // Input already has an admission budget, and the provider/HTTP hop
+        // determines the usable URL length. Do not impose a universal second
+        // ceiling. A deployment may explicitly select an additional budget.
+        if ($queryLimit !== null) {
+            $queryBytes = strlen(is_array($query) ? http_build_query($query, '', '&', PHP_QUERY_RFC3986) : $query->wire());
+            if ($queryBytes > $queryLimit) {
+                throw new OutboundRequestException('request_query_too_large', 'Encoded API query exceeds the configured request budget.', [
+                    'limit_bytes' => $queryLimit, 'observed_bytes' => $queryBytes,
+                    'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                ], true);
+            }
         }
 
         $modes = (int) ($jsonBody !== null) + (int) ($bodyText !== null)

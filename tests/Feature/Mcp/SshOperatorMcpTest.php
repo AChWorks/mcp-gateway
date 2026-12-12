@@ -164,6 +164,8 @@ final class SshOperatorMcpTest extends TestCase
             'observed' => [0, "{\"__CURSOR\":\"s=one\",\"MESSAGE\":\"ok\"}\n", 'completed', false, true, null, 'success'],
             'truncated' => [0, "{\"__CURSOR\":\"s=one\",\"MESSAGE\":\"partial\"}\n", 'completed', true, false, 'outcome_unknown', 'unknown'],
             'uncertain' => [null, '', 'outcome_unknown', false, false, 'outcome_unknown', 'unknown'],
+            'projection_gap' => [0, "{\"__CURSOR\":\"s=one\",\"MESSAGE\":\"ok\"}\n{\"MESSAGE\":\"cursorless\"}\n", 'completed', false, false, 'outcome_unknown', 'unknown'],
+            'source_omission' => [0, "{\"__CURSOR\":\"s=one\",\"MESSAGE\":null,\"PRIORITY\":\"6\"}\n", 'completed', false, false, 'outcome_unknown', 'unknown'],
         ] as $case => [$exit, $stdout, $sshStatus, $truncated, $expectedOk, $errorCode, $outcome]) {
             $raw = [
                 'status' => $sshStatus,
@@ -182,9 +184,15 @@ final class SshOperatorMcpTest extends TestCase
                 static fn (Target $current): array => $observation,
             );
             self::assertSame($expectedOk, $result['ok'], $case);
-            self::assertSame($case === 'truncated' || $case === 'uncertain'
+            self::assertSame(in_array($case, ['truncated', 'uncertain', 'projection_gap', 'source_omission'], true)
                 ? 'unknown' : $case, $result['result']['status'], $case);
             self::assertSame($errorCode, $result['error']['code'] ?? null, $case);
+            if ($case === 'source_omission') {
+                self::assertSame(1, $result['result']['projection']['source_omitted_field_count']);
+                self::assertSame(['MESSAGE'], $result['result']['entries'][0]['source_omitted_fields']);
+                self::assertSame('6', $result['result']['entries'][0]['priority']);
+                self::assertNull($result['result']['next_cursor']);
+            }
             $activity = DB::table('activity_events')->where('operation', 'ssh-logs-query')
                 ->orderByDesc('id')->first();
             self::assertNotNull($activity, $case);
