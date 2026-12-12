@@ -193,9 +193,35 @@ final readonly class RestApiOperations
                 $result = $this->catalog($user, $targetId, limit: 1, exactMethod: $method, exactPath: $path);
                 if (($result['ok'] ?? false) !== true || ($result['total'] ?? 0) !== 1
                     || ($result['definition_projections'][0]['complete'] ?? false) !== true) {
-                    return $this->failed($operation, $target, 'operation_definition_unavailable', [
+                    $failure = $this->failed($operation, $target, 'operation_definition_unavailable', [
                         'request_not_sent' => true, 'api_operation' => $identity,
                     ]);
+                    // Catalog I/O and the requested API operation have separate
+                    // dispatch outcomes. Keep the evidence in its own scope.
+                    $failure['error']['api_request_not_sent'] = true;
+                    $evidence = [];
+                    if (($result['ok'] ?? false) === true) {
+                        $evidence = array_intersect_key($result, ['catalog_projection' => true, 'reference_capacity' => true]);
+                        if (($result['total'] ?? 0) === 1 && isset($result['definition_projections'][0])) {
+                            $evidence['definition_projection'] = $result['definition_projections'][0];
+                        }
+                        $capacityReason = $result['reference_capacity']['first_failure']['reason'] ?? null;
+                    } else {
+                        $catalogError = $result['error'];
+                        $capacityReason = $catalogError['code'] ?? null;
+                        $capacity = OperationDiagnostics::resourceLimitContext((array) ($catalogError['diagnostics'] ?? []));
+                        if ($capacity !== [] && in_array($capacityReason, ['response_too_large', 'document_graph_budget_exhausted'], true)) {
+                            $evidence = ['catalog_error_code' => $capacityReason, 'diagnostics' => $capacity];
+                        }
+                    }
+                    if ($evidence !== []) {
+                        $failure['error']['definition_evidence'] = $evidence;
+                        if (in_array($capacityReason, ['response_too_large', 'document_graph_budget_exhausted'], true)) {
+                            $failure['error']['next_step'] = OperationDiagnostics::nextStep($capacityReason, [], 'rest-api-catalog');
+                        }
+                    }
+
+                    return $failure;
                 }
                 $params = $this->operationParameters->assemble($result['operations'][0], (array) $arguments['parameters']);
                 $path = $params['path'];
