@@ -74,7 +74,7 @@ final readonly class OutboundMcpTransport
             if ($hasMirroredArguments) {
                 try {
                     $headerPayload['params']['arguments'] = json_decode(
-                        $exactArguments?->json ?? json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
+                        $exactArguments->json ?? json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
                         true, 512, JSON_THROW_ON_ERROR,
                     );
                 } catch (JsonException $exception) {
