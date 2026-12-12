@@ -146,7 +146,7 @@
             <p class="field-help" id="{{ $prefix }}rest_reference_origins-help">{{ __('One HTTPS origin per line for explicitly allowed external description references. API credentials are not forwarded.') }}</p>
             @error('rest_reference_origins')<p class="field-error" role="alert">{{ $message }}</p>@enderror
         </div>
-        @include('admin.targets.connectors.rest.field', ['name' => 'rest_probe_path', 'label' => __('Read-only GET verification path'), 'type' => 'text', 'value' => old('rest_probe_path', $restConfig?->probe_path), 'required' => false, 'help' => __('Optional known safe GET path beginning with /. Without a probe you can still check HTTPS reachability and send independently authorized API requests.')])
+        @include('admin.targets.connectors.rest.field', ['name' => 'rest_probe_path', 'label' => __('Read-only GET verification path'), 'type' => 'text', 'value' => old('rest_probe_path', $restConfig?->probe_path), 'required' => false, 'help' => __('Optional known safe GET path beginning with /, including any fixed routing query. Use credential fields for secrets. Without a probe you can still check HTTPS reachability and send independently authorized API requests.')])
     </details>
     @include('admin.targets.connectors.rest.field', ['name' => 'current_password', 'label' => __('Your current Gateway password'), 'type' => 'password', 'value' => null, 'required' => true, 'help' => __('Confirms the Gateway settings change. Your password is never sent to the provider.')])
 </div>

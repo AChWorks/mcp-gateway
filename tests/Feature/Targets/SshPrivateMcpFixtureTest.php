@@ -168,14 +168,14 @@ final class SshPrivateMcpFixtureTest extends TestCase
     }
 
     #[DataProvider('httpCases')]
-    public function test_real_private_http_uses_the_exact_service_over_ssh(string $kind): void
+    public function test_real_private_http_uses_the_exact_service_over_ssh(string $kind, string $uri): void
     {
         $parent = $this->parentTarget('password', http: $kind);
         $adapter = app(GenericMcpTargetAdapter::class);
         $target = $adapter->register(['target_id' => 'private-http', 'display_name' => 'Private HTTP',
             'mcp_transport' => 'ssh_http', 'mcp_ssh_target' => $parent->target_id,
             'mcp_auth_mode' => 'none', 'mcp_socket_kind' => $kind,
-            'mcp_endpoint_url' => $kind === 'unix' ? 'http://localhost/mcp' : 'http://127.0.0.1:'.$this->env('SSH_FIXTURE_PRIVATE_MCP_HTTP_PORT').'/mcp',
+            'mcp_endpoint_url' => ($kind === 'unix' ? 'http://localhost' : 'http://127.0.0.1:'.$this->env('SSH_FIXTURE_PRIVATE_MCP_HTTP_PORT')).$uri,
             'mcp_remote_socket' => $kind === 'unix' ? $this->env('SSH_FIXTURE_PRIVATE_MCP_SOCKET') : null], $this->owner);
         $adapter->test($target);
         $result = app(GenericMcpOperations::class)->execute($this->owner, $target->target_id, 'fixture.echo', '{"private":true}');
@@ -185,7 +185,12 @@ final class SshPrivateMcpFixtureTest extends TestCase
 
     public static function httpCases(): array
     {
-        return [['tcp'], ['unix']];
+        return [
+            'TCP path' => ['tcp', '/mcp'],
+            'Unix path' => ['unix', '/mcp'],
+            'TCP exact routing query' => ['tcp', '/routed-mcp?tenant=a%2fb&tag=one&tag=two'],
+            'Unix exact routing query' => ['unix', '/routed-mcp?tenant=a%2fb&tag=one&tag=two'],
+        ];
     }
 
     public function test_real_private_http_bearer_is_bound_to_the_service_and_rejected_when_invalid(): void

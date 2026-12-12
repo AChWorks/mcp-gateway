@@ -662,6 +662,7 @@ final class OperationDiagnostics
             'relay_unavailable' => __('Check that the selected Relay is enabled and its native OpenSSH SOCKS5 tunnel is reachable. Retry the Target or explicitly select another Relay; do not automatically use Direct.'),
             'relay_disabled' => __('Ask the Owner to re-enable the Relay or explicitly change the Target route. Do not resume stale SSH Jobs.'),
             'relay_reverse_conflict' => __('Select either the shared Connection Relay or the existing approved Reverse SSH route. Do not combine them.'),
+            'probe_auth_query_conflict' => __('Remove the conflicting authentication parameter from the verification URI; use the configured credential field instead.'),
             'document_auth_query_conflict' => __('Remove the conflicting authentication parameter from the Description URL; use the configured credential field to supply its value. Keep unrelated routing parameters.'),
             'invalid_input' => __('Correct the indicated input or tool parameters.'),
             'forbidden', 'target_not_found' => __('Ask the Owner to review user capability and selected Target scope; do not expose an unauthorized Target.'),

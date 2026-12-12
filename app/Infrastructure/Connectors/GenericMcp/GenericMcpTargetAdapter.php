@@ -91,7 +91,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
             throw new TargetConnectorFailure(__('Private MCP uses the registered SSH Target. Register the service, then run Test connection.'), 'mcp_transport', 'private_mcp_preflight_not_applicable');
         }
         try {
-            $result = $this->preflightService->publicHttpsOrigin((string) $input['mcp_endpoint_url'], 2048, 'mcp_endpoint_url');
+            $result = $this->preflightService->publicHttpsOrigin((string) $input['mcp_endpoint_url'], 2048, 'mcp_endpoint_url', registeredEndpoint: true);
 
             return new TargetPreflightResult($result->message, $result->limitation, $result->checkedSubject,
                 [...$result->checkedFields, 'mcp_transport' => 'https']);
@@ -366,9 +366,9 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
         $service = null;
         if ($transport === 'https') {
             try {
-                $endpoint = $this->policy->validate((string) ($input['mcp_endpoint_url'] ?? ''))->url;
+                $endpoint = $this->policy->validateRegisteredEndpointUrl((string) ($input['mcp_endpoint_url'] ?? ''))->url;
             } catch (UnsafeOutboundTarget|OutboundRequestException) {
-                throw new TargetConnectorFailure(__('Enter a valid public HTTPS MCP endpoint without embedded credentials, query or fragment.'), 'mcp_endpoint_url', 'unsafe_target');
+                throw new TargetConnectorFailure(__('Enter a valid public HTTPS MCP endpoint without embedded credentials or fragment.'), 'mcp_endpoint_url', 'unsafe_target');
             }
         } else {
             try {

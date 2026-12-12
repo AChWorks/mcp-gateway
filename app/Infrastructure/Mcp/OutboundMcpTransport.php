@@ -98,7 +98,7 @@ final readonly class OutboundMcpTransport
         }
 
         try {
-            $response = $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute);
+            $response = $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
             $connection->observeResponse($response);
 
             return $response;
@@ -591,7 +591,7 @@ final readonly class OutboundMcpTransport
         }
         $started = $timing?->stamp() ?? 0;
         try {
-            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget, $connection->privateRoute);
+            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
         } catch (Throwable) {
             // Best effort only; never replace the authoritative operation
             // result or attempt cleanup through a retired connection binding.

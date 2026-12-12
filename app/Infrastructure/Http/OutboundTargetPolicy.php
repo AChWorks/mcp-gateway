@@ -74,6 +74,12 @@ final class OutboundTargetPolicy
      */
     public function validateApiDocumentUrl(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
     {
+        return $this->validateRegisteredEndpointUrl($url, $maxLength, $deadlineNs);
+    }
+
+    /** Exact, connector-owned resource URL; ordinary base URL policy stays unchanged. */
+    public function validateRegisteredEndpointUrl(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
+    {
         $url = trim($url);
         if (! str_contains($url, '?')) {
             return $this->validate($url, $maxLength, $deadlineNs);
@@ -81,8 +87,8 @@ final class OutboundTargetPolicy
         $parts = parse_url($url);
         if (strlen($url) > $maxLength || preg_match('/[\x00-\x20\x7f\\\\]/', $url) === 1
             || ! is_array($parts) || isset($parts['fragment']) || ! isset($parts['query'])
-            || preg_match("~^(?:[a-zA-Z0-9._\\~!\\$&'()*+,;=:@/?-]|%[0-9a-fA-F]{2})*$~D", $parts['query']) !== 1) {
-            throw new UnsafeOutboundTarget('API description URL is invalid.', 'invalid_url');
+            || ! RegisteredEndpointQuery::valid($parts['query'])) {
+            throw new UnsafeOutboundTarget('Registered endpoint URL is invalid.', 'invalid_url');
         }
         $base = $this->validate(explode('?', $url, 2)[0], $maxLength, $deadlineNs);
 
@@ -121,9 +127,9 @@ final class OutboundTargetPolicy
         return $this->buildUrl($parts, false);
     }
 
-    public function assertSameOrigin(string $url, string $canonicalBaseUrl): ValidatedOutboundUrl
+    public function assertSameOrigin(string $url, string $canonicalBaseUrl, bool $registeredEndpoint = false): ValidatedOutboundUrl
     {
-        $candidate = $this->validate($url);
+        $candidate = $registeredEndpoint ? $this->validateRegisteredEndpointUrl($url) : $this->validate($url);
         $base = $this->parseHttpsUrl($canonicalBaseUrl, 1024);
         $basePort = $base['port'] ?? 443;
 

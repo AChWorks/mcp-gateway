@@ -4,6 +4,7 @@ namespace App\Infrastructure\Http\Api;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Http\OutboundRequestException;
+use App\Infrastructure\Http\RegisteredEndpointQuery;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
 use Closure;
@@ -29,24 +30,8 @@ final readonly class ApiHttpTransport
         array $formFields = [], array $formFiles = [], ?string $accept = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
         ?string $bodyBase64 = null, ?ApiWireParameters $serializedForm = null,
     ): SafeHttpResponse {
-        if ($relativePath === '' || ! str_starts_with($relativePath, '/')
-            || str_starts_with($relativePath, '//')
-            || preg_match('/[\\\\?#\x00-\x20\x7f]/', $relativePath) === 1) {
-            throw new OutboundRequestException('invalid_input', 'API relative path is invalid.', [], true);
-        }
-        foreach (explode('/', $relativePath) as $segment) {
-            $decoded = rawurldecode($segment);
-            if ($decoded === '.' || $decoded === '..'
-                || str_contains($decoded, '/') || str_contains($decoded, '\\')
-                || preg_match('/[\x00-\x1f\x7f]/', $decoded) === 1) {
-                throw new OutboundRequestException('invalid_input', 'API relative path contains an unsafe segment.', [], true);
-            }
-        }
-        if (preg_match('/^https:\/\//i', $registeredBase) !== 1
-            || parse_url($registeredBase, PHP_URL_QUERY) !== null
-            || parse_url($registeredBase, PHP_URL_FRAGMENT) !== null) {
-            throw new OutboundRequestException('invalid_input', 'Registered API endpoint is invalid.', [], true);
-        }
+        self::assertRelativePath($relativePath);
+        self::assertRegisteredBase($registeredBase);
 
         $url = rtrim($registeredBase, '/').$relativePath;
         if (is_array($query) && $query !== []) {
@@ -176,6 +161,53 @@ final readonly class ApiHttpTransport
             rawBody: $rawBody, contentType: $rawType,
             formFields: $encodedFields, multipartParts: $multipartParts, relay: $relay, beforeDispatch: $beforeDispatch,
         );
+    }
+
+    /** @param array<string,string> $trustedHeaders */
+    public function probe(string $registeredBase, string $relativeUri, ?ApiWireParameters $query = null,
+        array $trustedHeaders = [], ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
+    {
+        self::assertRegisteredProbeUri($relativeUri);
+        self::assertRegisteredBase($registeredBase);
+
+        return $this->http->getRegisteredProbe(rtrim($registeredBase, '/').$relativeUri, $this->budgets->apiRequest(),
+            $query ?? ApiWireParameters::fromPairs([]), $trustedHeaders, $relay, $beforeDispatch);
+    }
+
+    /** Registration and dispatch share the same URI contract. */
+    public static function assertRegisteredProbeUri(string $relativeUri): void
+    {
+        $parts = explode('?', $relativeUri, 2);
+        self::assertRelativePath($parts[0]);
+        if (isset($parts[1]) && ! RegisteredEndpointQuery::valid($parts[1])) {
+            throw new OutboundRequestException('invalid_input', 'Registered GET verification query is invalid.', [], true);
+        }
+    }
+
+    private static function assertRelativePath(string $relativePath): void
+    {
+        if ($relativePath === '' || ! str_starts_with($relativePath, '/')
+            || str_starts_with($relativePath, '//')
+            || preg_match('/[\\\\?#\x00-\x20\x7f]/', $relativePath) === 1) {
+            throw new OutboundRequestException('invalid_input', 'API relative path is invalid.', [], true);
+        }
+        foreach (explode('/', $relativePath) as $segment) {
+            $decoded = rawurldecode($segment);
+            if ($decoded === '.' || $decoded === '..'
+                || str_contains($decoded, '/') || str_contains($decoded, '\\')
+                || preg_match('/[\x00-\x1f\x7f]/', $decoded) === 1) {
+                throw new OutboundRequestException('invalid_input', 'API relative path contains an unsafe segment.', [], true);
+            }
+        }
+    }
+
+    private static function assertRegisteredBase(string $registeredBase): void
+    {
+        if (preg_match('/^https:\/\//i', $registeredBase) !== 1
+            || parse_url($registeredBase, PHP_URL_QUERY) !== null
+            || parse_url($registeredBase, PHP_URL_FRAGMENT) !== null) {
+            throw new OutboundRequestException('invalid_input', 'Registered API endpoint is invalid.', [], true);
+        }
     }
 
     private function validMediaType(mixed $type): bool

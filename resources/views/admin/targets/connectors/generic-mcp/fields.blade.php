@@ -111,7 +111,7 @@
                 value="{{ old('mcp_endpoint_url', $mcpEditing ? $genericMcpConfig->endpoint_url : '') }}"
                 @error('mcp_endpoint_url') aria-invalid="true" @enderror
                 aria-describedby="{{ $mcpPrefix }}-endpoint-help{{ $errors->has('mcp_endpoint_url') ? ' '.$mcpPrefix.'-endpoint-error' : '' }}">
-            <p class="field-help" id="{{ $mcpPrefix }}-endpoint-help">{{ __('Enter the full Streamable HTTP endpoint, without embedded credentials, query or fragment.') }} <span data-mcp-modes="https">{{ __('Public HTTPS requires HTTPS.') }}</span> <span data-mcp-modes="ssh_http">{{ __('Private HTTP uses the SSH host loopback address (for example http://127.0.0.1:8765/mcp) or the HTTP Host and path expected by the registered Unix service.') }}</span></p>
+            <p class="field-help" id="{{ $mcpPrefix }}-endpoint-help">{{ __('Enter the full Streamable HTTP endpoint, including any fixed routing query. Use credential fields for secrets; URL fragments are not supported.') }} <span data-mcp-modes="https">{{ __('Public HTTPS requires HTTPS.') }}</span> <span data-mcp-modes="ssh_http">{{ __('Private HTTP uses the SSH host loopback address (for example http://127.0.0.1:8765/mcp) or the HTTP Host and path expected by the registered Unix service.') }}</span></p>
             @error('mcp_endpoint_url')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-endpoint-error">{{ $message }}</p>@enderror
         </div>
         <div class="field target-span-all" data-generic-mcp-token>

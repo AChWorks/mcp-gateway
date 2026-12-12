@@ -17,6 +17,12 @@ if ! worker_uid="$(id -u "$WORKER" 2>/dev/null)" || [[ "$worker_uid" -eq 0 ]]; t
 fi
 WORKER_GROUP="$(id -gn "$WORKER")"
 export MIXED_WORKER_USER="$WORKER"
+export MIXED_WP_PERMALINK_MODE="${MIXED_WP_PERMALINK_MODE:-pretty}"
+case "$MIXED_WP_PERMALINK_MODE" in
+  pretty) WP_PERMALINK_STRUCTURE='/%postname%/' ;;
+  plain) WP_PERMALINK_STRUCTURE='' ;;
+  *) echo 'Invalid fixture permalink mode.' >&2; exit 2 ;;
+esac
 MIXED_SSH_LONG_SECONDS="${MIXED_SSH_LONG_SECONDS:-0}"
 case "$MIXED_SSH_LONG_SECONDS" in
   0) MIXED_SSH_LONG_TIMEOUT=0 ;;
@@ -467,7 +473,7 @@ runuser -u "$WORKER" -- env MIXED_LARGE_POST_FILE="$ROOT/secrets/large-content.j
     eval-file "$ROOT/gateway/tests/Support/installed-mixed/large-content.php" \
     >"$ROOT/logs/large-content.log" 2>&1
 runuser -u "$WORKER" -- php "$ROOT/wp-cli.phar" --path="$ROOT/wp" \
-    option update permalink_structure '/%postname%/' >"$ROOT/logs/wp-rewrite.log" 2>&1
+    option update permalink_structure "$WP_PERMALINK_STRUCTURE" >"$ROOT/logs/wp-rewrite.log" 2>&1
 runuser -u "$WORKER" -- php "$ROOT/wp-cli.phar" --path="$ROOT/wp" \
     rewrite flush >>"$ROOT/logs/wp-rewrite.log" 2>&1
 # Restrict all groups to their defaults except Native Abilities, needed solely
@@ -502,6 +508,7 @@ echo "PASS installed fresh WordPress 6.9, WP AI Bridge, MCP Adapter, private Mar
   printf 'source_tree=%s\n' "$(git -c safe.directory="$SOURCE" -C "$SOURCE" rev-parse HEAD^{tree})"
   printf 'source_version=%s\n' "$(cat "$ROOT/gateway/VERSION")"
   printf 'bridge_fixture_profile=official_pinned_release\n'
+  printf 'wordpress_permalink_mode=%s\n' "$MIXED_WP_PERMALINK_MODE"
   printf 'wordpress_version=%s\n' "$(runuser -u "$WORKER" -- php "$ROOT/wp-cli.phar" --path="$ROOT/wp" core version)"
   for plugin in wp-ai-bridge mcp-adapter; do
     printf '%s_version=%s\n' "$plugin" \

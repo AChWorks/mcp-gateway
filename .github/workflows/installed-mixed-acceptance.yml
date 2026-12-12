@@ -37,7 +37,7 @@ jobs:
       matrix:
         adapter_version: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.extended && '["0.7.2"]' || '["0.6.1","0.7.2"]') }}
         long_seconds: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.extended && '[350,590]' || '[0]') }}
-    timeout-minutes: ${{ matrix.long_seconds > 0 && 20 || 15 }}
+    timeout-minutes: ${{ matrix.long_seconds > 0 && 20 || (matrix.adapter_version == '0.7.2' && 30 || 15) }}
     steps:
       - name: Check out exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,6 +77,16 @@ jobs:
             MIXED_SSH_LONG_SECONDS="${{ matrix.long_seconds }}" \
             MIXED_SSH_LONG_MODE="$LONG_MODE" \
             MIXED_SSH_LONG_ROUTE="$LONG_ROUTE" \
+            MIXED_MCP_ADAPTER_VERSION="${{ matrix.adapter_version }}" \
+            MIXED_INPUT_DIR="$RUNNER_TEMP/mixed-inputs" \
+            MIXED_EVIDENCE_DIR="$RUNNER_TEMP/mixed-evidence" \
+            bash tests/Support/installed-mixed/run.sh
+
+      - name: Prove installed WordPress Plain Permalinks lifecycle
+        if: matrix.adapter_version == '0.7.2' && matrix.long_seconds == 0
+        run: |
+          sudo env PATH="$PATH" MIXED_WORKER_USER=mixedfixture \
+            MIXED_WP_PERMALINK_MODE=plain \
             MIXED_MCP_ADAPTER_VERSION="${{ matrix.adapter_version }}" \
             MIXED_INPUT_DIR="$RUNNER_TEMP/mixed-inputs" \
             MIXED_EVIDENCE_DIR="$RUNNER_TEMP/mixed-evidence" \

@@ -90,14 +90,15 @@ final readonly class ApiWireParameters
         return false;
     }
 
-    /** Preserve a registered document's fixed query, without shadowing authentication slots. */
-    public function appendToDocumentQuery(string $fixed): string
+    /** Preserve a registered document or probe query, without shadowing authentication slots. */
+    public function appendToRegisteredQuery(string $fixed, bool $probe = false): string
     {
         foreach (preg_split('/[&;]/', $fixed) ?: [] as $field) {
             $name = urldecode(explode('=', $field, 2)[0]);
             if ($this->hasName($name) || $this->hasName(explode('[', $name, 2)[0])) {
-                throw new OutboundRequestException('document_auth_query_conflict', 'Description query conflicts with the configured authentication slot.', [
-                    'source_error_message' => 'Description URL query conflicts with the configured authentication slot.',
+                $subject = $probe ? 'Verification URI' : 'Description URL';
+                throw new OutboundRequestException($probe ? 'probe_auth_query_conflict' : 'document_auth_query_conflict', $subject.' query conflicts with the configured authentication slot.', [
+                    'source_error_message' => $subject.' query conflicts with the configured authentication slot.',
                     'failure_origin' => 'gateway_admission',
                     'failure_stage' => 'admission',
                 ], true);

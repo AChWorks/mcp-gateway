@@ -29,6 +29,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 final class ArvanApiConnectorTest extends TestCase
@@ -433,9 +434,12 @@ final class ArvanApiConnectorTest extends TestCase
         self::assertSame('disconnected', $target->fresh()->getRawOriginal('connection_state'));
     }
 
-    public function test_authenticated_verification_uses_only_saved_get_path_and_failure_does_not_claim_success(): void
+    #[TestWith(['/domains'])]
+    #[TestWith(['/domains?tag=a%2fb&tag=two'])]
+    public function test_authenticated_verification_uses_only_saved_get_path_and_failure_does_not_claim_success(string $probe): void
     {
         [$target, $owner] = $this->fixture();
+        ArvanApiTargetConfig::query()->where('target_record_id', $target->getKey())->update(['probe_path' => $probe]);
         $authenticatedChecks = 0;
         Http::fake(static function (Request $request) use (&$authenticatedChecks) {
             if ($request->method() === 'HEAD') {
@@ -456,7 +460,7 @@ final class ArvanApiConnectorTest extends TestCase
             ->assertSessionHas('status', static fn (string $message): bool => str_contains($message, 'Authenticated ArvanCloud GET probe succeeded.'));
         Http::assertSentCount(1);
         Http::assertSent(static fn (Request $request): bool => $request->method() === 'GET'
-            && $request->url() === 'https://api.example.test/cdn/4.0/domains'
+            && $request->url() === 'https://api.example.test/cdn/4.0'.$probe
             && $request->hasHeader('Authorization', 'Apikey '.self::KEY));
         self::assertSame('connected', $target->fresh()->getRawOriginal('connection_state'));
         $verifiedAt = (string) $target->fresh()->last_tested_at;

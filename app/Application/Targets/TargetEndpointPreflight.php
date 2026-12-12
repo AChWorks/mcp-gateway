@@ -21,19 +21,27 @@ final readonly class TargetEndpointPreflight
         private SshDialAddressPolicy $ssh,
     ) {}
 
-    public function publicHttpsOrigin(string $url, int $maxLength = 1024, string $field = 'base_url'): TargetPreflightResult
+    public function publicHttpsOrigin(string $url, int $maxLength = 1024, string $field = 'base_url', bool $registeredEndpoint = false): TargetPreflightResult
     {
         // One bounded policy lookup, not an unbounded preliminary DNS query.
         // The connector supplies the same URL length contract as registration.
-        $checked = $this->https->validate($url, $maxLength, hrtime(true) + self::DNS_BUDGET_NS);
+        $deadline = hrtime(true) + self::DNS_BUDGET_NS;
+        $checked = $registeredEndpoint
+            ? $this->https->validateRegisteredEndpointUrl($url, $maxLength, $deadline)
+            : $this->https->validate($url, $maxLength, $deadline);
+
+        // Do not put opaque query bytes in flash input or preflight feedback.
+        // A redacted field cannot be mistaken for an exact restored draft.
+        $subject = str_contains($checked->url, '?') ? explode('?', $checked->url, 2)[0].'?[redacted]' : $checked->url;
+        $checkedInput = str_contains($url, '?') ? explode('?', $url, 2)[0].'?[redacted]' : $url;
 
         return new TargetPreflightResult(
             __('Gateway approved these public HTTPS destination addresses under the outbound policy: :addresses.', [
                 'addresses' => implode(', ', $checked->addresses),
             ]),
             __('Public-address policy only; DNS is checked for hostnames. This does not verify TLS, remote service identity, authentication, or a future connection. Registration and dispatch check again.'),
-            $checked->url,
-            [$field => $url],
+            $subject,
+            [$field => $checkedInput],
         );
     }
 

@@ -20,6 +20,9 @@ final class TargetFormInput
         foreach ($input as $field => $value) {
             if (($field === 'url' || str_ends_with($field, '_url')) && ! self::safeUrl($value, $field === 'mcp_endpoint_url' && $request->input('mcp_transport') === 'ssh_http')) {
                 unset($input[$field]);
+            } elseif (in_array($field, ['rest_probe_path', 'api_probe_path'], true)
+                && (! is_string($value) || strpbrk($value, '?#') !== false)) {
+                unset($input[$field]);
             }
         }
 

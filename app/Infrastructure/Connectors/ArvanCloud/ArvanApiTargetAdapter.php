@@ -358,9 +358,9 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             // removal after the initial form load cannot dispatch a new probe.
             $this->requireUnpaused($target);
             $relay = $this->relays->httpRouteForTarget($target);
-            $response = $this->transport->request(
-                $config->base_url, 'GET', $config->probe_path, [],
-                null, ['Authorization' => 'Apikey '.$key],
+            $response = $this->transport->probe(
+                $config->base_url, $config->probe_path,
+                trustedHeaders: ['Authorization' => 'Apikey '.$key],
                 relay: $relay,
                 beforeDispatch: function () use ($target, $config, $credential, $authorize, $relay): void {
                     $this->assertControlAuthority($authorize);
@@ -543,7 +543,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             return $this->probe($path);
         } catch (InvalidArgumentException) {
             throw new TargetConnectorFailure(
-                __('Read-only GET probe path must start with / and cannot contain a query, fragment or path traversal.'),
+                __('Read-only GET probe URI must start with / and cannot contain a fragment or unsafe path segment.'),
                 'api_probe_path', 'invalid_input',
             );
         }
@@ -575,10 +575,10 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
         if (! is_string($path) || trim($path) === '') {
             return null;
         }
-        if (! str_starts_with($path, '/') || str_starts_with($path, '//')
-            || preg_match('/[?#\x00-\x20\x7f]/', $path) === 1
-            || str_contains($path, '..')) {
-            throw new InvalidArgumentException('Read-only probe path is invalid.');
+        try {
+            ApiHttpTransport::assertRegisteredProbeUri($path);
+        } catch (OutboundRequestException) {
+            throw new InvalidArgumentException('Read-only probe URI is invalid.');
         }
 
         return $path;

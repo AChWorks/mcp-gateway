@@ -769,6 +769,26 @@ final class TargetManagementAdminTest extends TestCase
         self::assertSame(0, Target::query()->count());
     }
 
+    public function test_registered_mcp_preflight_redacts_query_without_registering_or_connecting(): void
+    {
+        $this->actingAs($this->user('owner', 'all'));
+        $this->post('/admin/targets/preflight', [
+            'connector_type' => 'generic_mcp',
+            'target_id' => 'query-preflight',
+            'display_name' => 'Query preflight',
+            'mcp_transport' => 'https',
+            'mcp_endpoint_url' => 'https://peer.example.test/mcp?route=PRIVATE_QUERY_FIXTURE',
+        ])->assertAdminRedirect('/admin/targets/create?connector_type=generic_mcp');
+        $result = session('target_endpoint_preflight');
+        self::assertTrue($result['ok']);
+        self::assertSame('https://peer.example.test/mcp?[redacted]', $result['checked_subject']);
+        self::assertStringNotContainsString('PRIVATE_QUERY_FIXTURE', json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertArrayNotHasKey('mcp_endpoint_url', session()->getOldInput());
+        $this->get('/admin/targets/create?connector_type=generic_mcp')->assertOk()->assertDontSee('PRIVATE_QUERY_FIXTURE');
+        Http::assertNothingSent();
+        self::assertSame(0, Target::query()->count());
+    }
+
     public function test_registration_uses_only_the_selected_connector_schema_and_does_not_flash_ssh_secrets(): void
     {
         $this->actingAs($this->user('owner', 'all'));

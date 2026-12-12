@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Sites;
 
+use App\Infrastructure\Http\OAuthEndpoint;
 use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
@@ -61,7 +62,7 @@ final class GatewayBridgeClientIdentityTest extends TestCase
         /** @var GatewayBridgeClientIdentity $identity */
         $identity = app(GatewayBridgeClientIdentity::class);
         $audience = 'https://wp.example.test/wp-json/wp-ai-bridge/v1/oauth/token';
-        $jwt = $identity->assertion($audience);
+        $jwt = $identity->downstreamAssertion($identity->clientId(), OAuthEndpoint::fromUrl($audience));
         $publicKey = file_get_contents((string) config('bridge.keys.public'));
         self::assertIsString($publicKey);
 
@@ -107,7 +108,7 @@ final class GatewayBridgeClientIdentityTest extends TestCase
             $identity = app(GatewayBridgeClientIdentity::class);
             $this->expectException(\RuntimeException::class);
             $this->expectExceptionMessage('does not match');
-            $identity->assertion('https://wp.example.test/wp-json/wp-ai-bridge/v1/oauth/token');
+            $identity->downstreamAssertion($identity->clientId(), OAuthEndpoint::fromUrl('https://wp.example.test/wp-json/wp-ai-bridge/v1/oauth/token'));
         } finally {
             @unlink($otherPrivate);
         }

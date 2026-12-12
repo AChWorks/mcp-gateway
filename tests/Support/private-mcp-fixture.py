@@ -66,7 +66,9 @@ def reply(message, legacy=False):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
-        if self.path not in ("/mcp", "/bearer"):
+        # The routed fixture accepts only the byte-exact registered query.
+        # Omitting or rebuilding the query cannot succeed via the plain path.
+        if self.path not in ("/mcp", "/bearer", "/routed-mcp?tenant=a%2fb&tag=one&tag=two"):
             self.send_error(404)
             return
         if self.path == "/bearer" and self.headers.get("Authorization") != "Bearer private-fixture-token":

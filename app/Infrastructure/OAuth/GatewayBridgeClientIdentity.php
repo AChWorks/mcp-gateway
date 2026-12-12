@@ -49,11 +49,6 @@ final class GatewayBridgeClientIdentity
         return $redirects[0];
     }
 
-    public function assertion(string $audience): string
-    {
-        return $this->signAssertion($this->clientId(), $this->httpsUrl($audience, 'OAuth assertion audience', 512));
-    }
-
     /** The provider registration owns the client identifier and exact audience. */
     public function downstreamAssertion(string $clientId, OAuthEndpoint $audience): string
     {
