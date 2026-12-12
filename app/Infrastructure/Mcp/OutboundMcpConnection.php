@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Mcp;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Http\Api\ApiCredentialEcho;
 use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\PrivateMcpHttpRoute;
 use App\Infrastructure\Http\SafeHttpResponse;
@@ -78,6 +79,12 @@ final readonly class OutboundMcpConnection
             ? $value : self::redactValue($value, $secrets, true, $loss);
 
         return ['value' => $projected, ...$loss];
+    }
+
+    /** Exact original JSON may be returned only after inspecting all serialized tokens. */
+    public function canExposeJson(string $json): bool
+    {
+        return ApiCredentialEcho::project($json, ApiCredentialEcho::matchKeys($this->secrets()))['complete'];
     }
 
     /** @return list<string> */

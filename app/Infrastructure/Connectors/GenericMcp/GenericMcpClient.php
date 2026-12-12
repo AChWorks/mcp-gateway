@@ -237,14 +237,15 @@ final readonly class GenericMcpClient
     /** @param array<string,mixed> $params
      * @param  Closure():void  $guard
      * @param  array<string,mixed>|null  $schema
+     * @param  (Closure(string,stdClass):void)|null  $observeMessage
      * @return array<string,mixed>
      */
     public function request(OutboundMcpConnection $connection, Closure $guard, string $method,
-        array $params = [], ?array $schema = null): array
+        array $params = [], ?array $schema = null, ?Closure $observeMessage = null): array
     {
         $id = bin2hex(random_bytes(8));
         if ($connection->line !== null) {
-            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard)
+            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard, $observeMessage)
                 ?? throw new OutboundMcpFailure('stdio_response_incomplete', 'unknown', 'response', 'Missing downstream MCP response.');
             if (property_exists($wire, 'error')) {
                 throw $this->transport->rpcFailure(null, $connection, $wire->error);
@@ -254,7 +255,7 @@ final readonly class GenericMcpClient
         }
         $response = $this->transport->post($connection, $method, $params, $id, $guard, toolSchema: $schema);
         $this->transport->requireHttpSuccess($response, $connection, $id);
-        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse);
+        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse, observeMessage: $observeMessage);
         if (property_exists($wire, 'error')) {
             throw $this->transport->rpcFailure($response, $connection, $wire->error);
         }
@@ -334,9 +335,10 @@ final readonly class GenericMcpClient
     }
 
     /** @param Closure():void $guard
+     * @param  (Closure(string,stdClass):void)|null  $observeMessage
      * @return array<string,mixed>
      */
-    public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments): array
+    public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments, ?Closure $observeMessage = null): array
     {
         if ($this->schemaProblem($tool, $connection->protocol->isModern()) !== null) {
             throw new OutboundMcpFailure('unsupported_tool_schema', 'not_executed', 'input',
@@ -344,7 +346,7 @@ final readonly class GenericMcpClient
         }
         $result = $this->request($connection, $guard, 'tools/call', [
             'name' => $tool->name, 'arguments' => $arguments,
-        ], $this->schema($tool));
+        ], $this->schema($tool), $observeMessage);
         $this->transport->assertCompleteToolResult($result, $connection->protocol);
 
         return $result;

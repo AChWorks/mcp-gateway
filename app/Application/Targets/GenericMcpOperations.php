@@ -14,6 +14,7 @@ use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
 use App\Models\User;
 use App\Support\CorrelationId;
+use App\Support\JsonFidelity;
 use App\Support\OperationDiagnostics;
 use Closure;
 use JsonException;
@@ -157,21 +158,86 @@ final readonly class GenericMcpOperations
                     throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'arguments_json must contain one JSON object.');
                 }
                 $tool = $this->client->find($connection, $guard, $name);
+                $messageJson = null;
+                $message = null;
                 $result = $this->client->call($connection, static function () use ($guard, $markCall): void {
                     $guard();
                     $markCall();
-                }, $tool, $arguments);
+                }, $tool, $arguments, static function (string $json, stdClass $wire) use (&$messageJson, &$message): void {
+                    $messageJson = $json;
+                    $message = $wire;
+                });
                 $failed = ($result['isError'] ?? false) === true;
-                // Fresh wire result is owned by this invocation; diagnostics
-                // only read it. No need to clone a tree with no known secrets.
-                $projected = $connection->projectSecrets((object) $result, reuseSecretFreeValue: true);
+                $projection = $this->projectResult($connection, $result, $messageJson, $message);
 
                 return ['ok' => ! $failed, 'outcome' => $failed ? 'unknown' : 'completed',
                     ...($failed ? ['error' => 'downstream_tool_error', 'retry_safe' => false,
                         '_diagnostics' => $this->transport->toolErrorEvidence($result, $connection)] : []),
-                    'result' => $projected['value'], 'projection' => $this->projectionEvidence($projected),
+                    ...$projection,
                     'protocol' => $connection->protocol->value];
             });
+    }
+
+    /**
+     * Report provider outcome from the validated native protocol result, not
+     * from the application projection. Exact fallback is result-only and
+     * must pass both existing decoded-secret and serialized-echo checks.
+     *
+     * @param  array<string,mixed>  $result
+     * @return array<string,mixed>
+     */
+    private function projectResult(OutboundMcpConnection $connection, array $result, ?string $messageJson, ?stdClass $message): array
+    {
+        $value = (object) $result;
+        $evidence = [];
+        $exact = null;
+        $inspection = $messageJson === null || $message === null
+            ? null : JsonFidelity::inspect($messageJson, $message, normalize: false);
+        if ($inspection === null || ! $inspection['inspection_complete']
+            || $inspection['numeric_values_as_strings'] || $inspection['duplicate_members_omitted']) {
+            $rawResult = $messageJson === null ? null : JsonFidelity::objectMemberJson($messageJson, 'result');
+            if ($rawResult === null) {
+                $evidence['json_inspection_incomplete'] = true;
+            } else {
+                $fidelity = JsonFidelity::inspect($rawResult, $value);
+                if (! $fidelity['inspection_complete']) {
+                    $evidence['json_inspection_incomplete'] = true;
+                }
+                if ($fidelity['numeric_values_as_strings']) {
+                    $evidence['numeric_values_as_strings'] = true;
+                }
+                if ($fidelity['duplicate_members_omitted']) {
+                    $evidence['duplicate_members_omitted'] = true;
+                }
+                if ($fidelity['inspection_complete']) {
+                    $value = $fidelity['value'];
+                }
+                if ($evidence !== []) {
+                    $exact = $rawResult;
+                }
+            }
+        }
+
+        // Fresh result graph belongs to this invocation. Ordinary responses
+        // retain the established shape and projection without an extra copy.
+        $projected = $connection->projectSecrets($value, reuseSecretFreeValue: true);
+        $projection = $this->projectionEvidence($projected);
+        if ($evidence !== []) {
+            $encoded = json_encode($projected['value']);
+            if ($encoded === false) {
+                $projected['value'] = null;
+                $evidence['structured_result_unavailable'] = true;
+            }
+            $available = $exact !== null && $projection['complete'] && $connection->canExposeJson($exact);
+            $projection = [...$projection, 'complete' => false, ...$evidence, 'exact_json_available' => $available,
+                ...($available ? [] : ['exact_json_unavailable_reason' => $exact === null
+                    ? 'original_result_unavailable' : 'credential_protection'])];
+
+            return ['result' => $projected['value'], 'projection' => $projection,
+                ...($available ? ['result_json' => $exact] : [])];
+        }
+
+        return ['result' => $projected['value'], 'projection' => $projection];
     }
 
     /**

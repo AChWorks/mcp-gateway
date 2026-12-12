@@ -356,6 +356,31 @@ final class SshPrivateMcpFixtureTest extends TestCase
     }
 
     #[DataProvider('errorTransports')]
+    public function test_real_private_result_retains_exact_large_integer(string $transport): void
+    {
+        $parent = $transport === 'stdio'
+            ? $this->parentTarget('password')
+            : $this->parentTarget('password', http: 'unix');
+        $target = $transport === 'stdio'
+            ? app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner)
+            : $this->httpScenario($parent, true);
+        app(GenericMcpTargetAdapter::class)->test($target);
+
+        $effects = $this->eventCount('effect');
+        $result = $this->executeObserved($this->owner, $target, 'fixture.fidelity', expectForward: $transport === 'http');
+        self::assertTrue($result['ok'], json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertSame('completed', $result['outcome']);
+        self::assertFalse($result['projection']['complete']);
+        self::assertTrue($result['projection']['numeric_values_as_strings']);
+        self::assertTrue($result['projection']['exact_json_available']);
+        self::assertSame('9223372036854775809', $result['result']->structuredContent->quantity);
+        self::assertSame('{"quantity":"9223372036854775809","emptyObject":{},"emptyList":[]}',
+            json_encode($result['result']->structuredContent, JSON_THROW_ON_ERROR));
+        self::assertStringContainsString('"quantity": 9223372036854775809', $result['result_json']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+    }
+
+    #[DataProvider('errorTransports')]
     public function test_private_error_redacts_known_secrets_before_truncation_and_activity(string $transport): void
     {
         config()->set('activity.diagnostic_details_max_bytes', 1024);

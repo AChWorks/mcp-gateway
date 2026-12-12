@@ -43,9 +43,10 @@ final class OutboundMcpLineChannel
     /**
      * @param  array<string,mixed>  $params
      * @param  Closure():void  $beforeDispatch
+     * @param  (Closure(string,stdClass):void)|null  $observeMessage
      */
     public function exchange(ProtocolVersion $protocol, string $method, array $params, int|string|null $id,
-        Closure $beforeDispatch): ?stdClass
+        Closure $beforeDispatch, ?Closure $observeMessage = null): ?stdClass
     {
         if ($this->retired) {
             throw $this->failure('stdio_channel_unavailable', false, 'transport');
@@ -89,7 +90,12 @@ final class OutboundMcpLineChannel
                     throw $this->failure('unsupported_response_profile', true, 'response');
                 }
 
-                return OutboundMcpWire::response($message, $id, $this->details(true, 'response'));
+                $wire = OutboundMcpWire::response($message, $id, $this->details(true, 'response'));
+                if ($observeMessage !== null) {
+                    $observeMessage($line, $wire);
+                }
+
+                return $wire;
             }
         } catch (Throwable $exception) {
             // A broken correlation or incomplete write/response must never
