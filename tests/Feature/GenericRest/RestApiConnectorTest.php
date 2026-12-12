@@ -14,6 +14,7 @@ use App\Infrastructure\Connectors\GenericRest\GenericRestOAuth;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetAdapter;
 use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
+use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\DnsResolver;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
@@ -27,6 +28,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
@@ -425,6 +427,159 @@ final class RestApiConnectorTest extends TestCase
             self::assertSame($evidence, $failure['error']['definition_evidence']['diagnostics']);
         }
         self::assertSame(array_fill(0, 6, 'https://spec.example.test/api.json'), $calls);
+    }
+
+    public function test_document_protection_failure_preserves_safe_root_provenance(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'bearer',
+            'rest_auth_secret' => 'fixture-catalog-secret', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = '';
+        Http::fake(function (Request $request) use (&$root) {
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response($root, 200, ['Content-Type' => 'application/json']);
+        });
+        $ops = app(RestApiOperations::class);
+        Log::spy();
+        $benign = '{"openapi":"3.1.0","paths":{},"x-example":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}';
+        self::assertSame('3.1.0', app(OpenApiOperationCatalog::class)->parse($benign)['openapi']);
+        foreach ([
+            'document_credential_overlap' => '{"openapi":"3.1.0","paths":{},"description":"fixture-catalog-secret"}',
+            'document_protective_inspection_incomplete' => $benign,
+        ] as $reason => $root) {
+            $result = $ops->catalog($owner, $target->target_id);
+            self::assertFalse($result['ok']);
+            self::assertSame('catalog_unavailable', $result['error']['code']);
+            $evidence = $result['error']['diagnostics'] ?? [];
+            self::assertSame([
+                'reason' => 'document_protective_inspection_withheld', 'failure_origin' => 'gateway_response',
+                'failure_stage' => 'response_body', 'request_not_sent' => false,
+            ], $evidence['representation_failure'] ?? null);
+            $record = (string) DB::table('activity_events')->where('operation', 'rest-api-catalog')
+                ->where('correlation_id', $result['error']['diagnostic_reference'])->orderByDesc('id')->value('diagnostic_context');
+            self::assertSame($evidence['representation_failure'], json_decode($record, true, flags: JSON_THROW_ON_ERROR)['representation_failure']);
+            self::assertStringNotContainsString('fixture-catalog-secret', $record);
+            self::assertStringNotContainsString('fixture-catalog-secret', json_encode($result, JSON_THROW_ON_ERROR));
+            $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+            self::assertFalse($page['coverage_complete']);
+            self::assertSame($evidence, $page['coverage'][0]['evidence']['diagnostics']);
+            $failure = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []]);
+            self::assertFalse($failure['ok']);
+            self::assertTrue($failure['error']['api_request_not_sent']);
+            self::assertSame($evidence, $failure['error']['definition_evidence']['diagnostics']);
+            Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context) use ($reason): bool {
+                return ($context['operation'] ?? null) === 'rest-api-catalog'
+                    && ($context['representation_failure']['reason'] ?? null) === $reason
+                    && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'fixture-catalog-secret');
+            })->times(3);
+        }
+        $root = '{"openapi":"3.1.0","paths":{"/available":{"get":{"operationId":"available"}}}}';
+        self::assertSame(['available'], array_column($ops->catalog($owner, $target->target_id)['operations'], 'operation_id'));
+        Http::assertSentCount(7);
+    }
+
+    public function test_local_document_protection_failure_has_no_remote_dispatch(): void
+    {
+        $document = '{"openapi":"3.1.0","paths":{},"x-example":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}';
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-catalog-secret',
+            'rest_spec_source' => 'upload', 'rest_spec_file' => UploadedFile::fake()->createWithContent('openapi.json', $document)]);
+        $result = app(RestApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertFalse($result['ok']);
+        self::assertSame([
+            'reason' => 'document_protective_inspection_withheld', 'failure_origin' => 'gateway_admission',
+            'failure_stage' => 'admission', 'request_not_sent' => true,
+        ], $result['error']['diagnostics']['representation_failure']);
+        Http::assertNothingSent();
+    }
+
+    public function test_document_native_serialization_failure_is_not_a_decoder_or_transport_failure(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = '{"openapi":"3.1.0","paths":{},"x-example":1e400}';
+        self::assertSame('3.1.0', app(OpenApiOperationCatalog::class)->parse($root)['openapi']);
+        Http::fake(fn () => Http::response($root, 200, ['Content-Type' => 'application/json']));
+        $ops = app(RestApiOperations::class);
+        $result = $ops->catalog($owner, $target->target_id);
+        self::assertFalse($result['ok']);
+        self::assertSame('catalog_unavailable', $result['error']['code']);
+        $evidence = $result['error']['diagnostics']['representation_failure'];
+        self::assertSame('document_serialization_failed', $evidence['reason']);
+        self::assertSame(JSON_ERROR_INF_OR_NAN, $evidence['source_error_code']);
+        self::assertSame('gateway_response', $evidence['failure_origin']);
+        self::assertFalse($evidence['request_not_sent']);
+        self::assertArrayNotHasKey('json_decode_max_depth', $evidence);
+        $failure = $ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []]);
+        self::assertTrue($failure['error']['api_request_not_sent']);
+        self::assertSame($evidence, $failure['error']['definition_evidence']['diagnostics']['representation_failure']);
+        Http::assertSentCount(2);
+    }
+
+    #[TestWith(['document_credential_overlap'])]
+    #[TestWith(['document_protective_inspection_incomplete'])]
+    #[TestWith(['document_serialization_failed'])]
+    public function test_reference_protection_and_representation_failures_keep_usable_catalog_entries(string $reason): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'bearer',
+            'rest_auth_secret' => 'fixture-catalog-secret', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = json_encode(['openapi' => '3.1.0', 'paths' => [
+            '/available' => ['get' => ['operationId' => 'available']],
+            '/referenced' => ['$ref' => 'child.json'],
+            '/alias' => ['$ref' => 'child.json'],
+        ]], JSON_THROW_ON_ERROR);
+        $child = match ($reason) {
+            'document_credential_overlap' => '{"get":{"description":"fixture-catalog-secret"}}',
+            'document_protective_inspection_incomplete' => '{"get":{"x-example":'.str_repeat('[', 80).'0'.str_repeat(']', 80).'}}',
+            'document_serialization_failed' => '{"get":{"x-example":1e400}}',
+        };
+        $calls = [];
+        Http::fake(function (Request $request) use (&$calls, $root, $child) {
+            $calls[] = $request->url();
+
+            return Http::response(str_ends_with($request->url(), 'api.json') ? $root : $child, 200, ['Content-Type' => 'application/json']);
+        });
+        Log::spy();
+        $ops = app(RestApiOperations::class);
+        $result = $ops->catalog($owner, $target->target_id);
+        self::assertTrue($result['ok']);
+        self::assertSame(['available'], array_column($result['operations'], 'operation_id'));
+        self::assertFalse($result['catalog_projection']['complete']);
+        self::assertArrayNotHasKey('reference_decode', $result);
+        self::assertArrayNotHasKey('reference_capacity', $result);
+        $inspection = $result['reference_inspection'];
+        self::assertTrue(Str::isUuid($inspection['diagnostic_reference']));
+        $reference = $inspection['diagnostic_reference'];
+        unset($inspection['diagnostic_reference']);
+        self::assertSame(1, $inspection['unavailable_documents']);
+        self::assertSame($reason === 'document_serialization_failed' ? $reason : 'document_protective_inspection_withheld', $inspection['first_failure']['reason']);
+        self::assertFalse($inspection['first_failure']['request_not_sent']);
+        self::assertStringNotContainsString('fixture-catalog-secret', json_encode($result, JSON_THROW_ON_ERROR));
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertFalse($page['coverage_complete']);
+        self::assertTrue(Str::isUuid($page['coverage'][0]['evidence']['reference_inspection']['diagnostic_reference']));
+        self::assertSame($inspection, array_diff_key($page['coverage'][0]['evidence']['reference_inspection'], ['diagnostic_reference' => true]));
+        $detail = app(CapabilityDiscovery::class)->detail($owner, $target->target_id,
+            ['kind' => 'http', 'method' => 'GET', 'path' => '/referenced']);
+        self::assertFalse($detail['ok']);
+        self::assertSame('operation_unconfirmed', $detail['error']);
+        self::assertTrue(Str::isUuid($detail['reference_inspection']['diagnostic_reference']));
+        self::assertSame($inspection, array_diff_key($detail['reference_inspection'], ['diagnostic_reference' => true]));
+        $failure = $ops->execute($owner, $target->target_id, 'GET', '/referenced', ['parameters' => []]);
+        self::assertTrue($failure['error']['api_request_not_sent']);
+        self::assertTrue(Str::isUuid($failure['error']['definition_evidence']['reference_inspection']['diagnostic_reference']));
+        self::assertSame($inspection, array_diff_key($failure['error']['definition_evidence']['reference_inspection'], ['diagnostic_reference' => true]));
+        Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context) use ($reason, $reference): bool {
+            return ($context['correlation_id'] ?? null) === $reference
+                && ($context['representation_failure']['reason'] ?? null) === $reason;
+        })->once();
+        Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context) use ($reason): bool {
+            return ($context['operation'] ?? null) === 'rest-api-catalog'
+                && ($context['error_code'] ?? null) === 'catalog_projection_incomplete'
+                && ($context['representation_failure']['reason'] ?? null) === $reason
+                && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'fixture-catalog-secret');
+        })->times(4);
+        self::assertSame(array_merge(...array_fill(0, 4, ['https://spec.example.test/api.json', 'https://spec.example.test/child.json'])), $calls);
     }
 
     public function test_reference_json_decoder_failure_keeps_other_operations_and_distinct_document_evidence(): void

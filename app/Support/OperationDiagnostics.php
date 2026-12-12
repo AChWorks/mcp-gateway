@@ -46,6 +46,11 @@ final class OperationDiagnostics
                 'connector_type' => $target?->connector_type,
                 ...self::safeContext($details),
             ];
+            // Exact protective classification belongs in host-operator
+            // diagnostics, not in a catalog or an actor-scoped Activity row.
+            if (($safe['representation_failure']['reason'] ?? null) === 'document_protective_inspection_withheld') {
+                $safe['representation_failure'] = self::representationFailureContext($details['representation_failure'], operatorLog: true);
+            }
             Log::warning('Gateway operation failure.', $safe);
         } catch (Throwable) {
             // Logging failures must not change OAuth/SSH side effects or responses.
@@ -699,10 +704,21 @@ final class OperationDiagnostics
      * @param  array<string,mixed>  $details
      * @return array<string,mixed>
      */
-    public static function representationFailureContext(array $details): array
+    public static function representationFailureContext(array $details, bool $operatorLog = false): array
     {
         $reason = $details['reason'] ?? null;
-        if (! in_array($reason, ['invalid_document_json', 'invalid_response_json',
+        if (in_array($reason, ['document_credential_overlap', 'document_protective_inspection_incomplete',
+            'document_protective_inspection_withheld'], true)) {
+            // Inspection permission is not permission to confirm credential
+            // material. Keep both existing withholding outcomes equivalent
+            // to ordinary callers; only the protected host log distinguishes
+            // the observed cause. No matcher detail or inspected bytes.
+            return ['reason' => $operatorLog ? $reason : 'document_protective_inspection_withheld',
+                ...self::safeContext(array_intersect_key($details, array_flip([
+                    'failure_origin', 'failure_stage', 'request_not_sent',
+                ])))];
+        }
+        if (! in_array($reason, ['invalid_document_json', 'document_serialization_failed', 'invalid_response_json',
             'unsupported_response_profile', 'invalid_rpc_envelope', 'invalid_rpc_result',
             'incomplete_sse_response'], true)) {
             return [];
@@ -710,7 +726,8 @@ final class OperationDiagnostics
 
         return ['reason' => $reason, ...self::safeContext(array_intersect_key($details, array_flip([
             'failure_origin', 'failure_stage', 'source_error_code', 'source_error_message',
-            'json_decode_max_depth', 'request_not_sent',
+            ...($reason === 'document_serialization_failed' ? [] : ['json_decode_max_depth']),
+            'request_not_sent',
         ])))];
     }
 

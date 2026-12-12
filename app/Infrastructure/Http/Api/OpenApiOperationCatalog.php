@@ -48,7 +48,7 @@ final class OpenApiOperationCatalog
     /**
      * @param  array<string, mixed>  $spec
      * @param  (Closure(array<string,mixed>):bool)|null  $summaryFilter
-     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>,reference_capacity?:array<string,mixed>,reference_decode?:array<string,mixed>}
+     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>,reference_capacity?:array<string,mixed>,reference_decode?:array<string,mixed>,reference_inspection?:array<string,mixed>}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
         bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false, bool $includeWireMetadata = false, ?OpenApiDocumentReferences $references = null): array

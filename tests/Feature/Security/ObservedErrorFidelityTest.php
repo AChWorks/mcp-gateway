@@ -112,6 +112,26 @@ final class ObservedErrorFidelityTest extends TestCase
         self::assertStringNotContainsString('FIXTURE_SENTINEL', json_encode($safe, JSON_THROW_ON_ERROR));
     }
 
+    public function test_document_protective_classification_is_operator_only_and_contains_no_source_data(): void
+    {
+        foreach (['document_credential_overlap', 'document_protective_inspection_incomplete'] as $reason) {
+            $input = [
+                'reason' => $reason, 'failure_origin' => 'gateway_response',
+                'failure_stage' => 'response_body', 'request_not_sent' => false,
+                'source_error_code' => 'FIXTURE_SENTINEL', 'source_error_message' => 'FIXTURE_SENTINEL',
+                'matched_value' => 'FIXTURE_SENTINEL', 'document' => 'FIXTURE_SENTINEL',
+            ];
+            $public = [
+                'reason' => 'document_protective_inspection_withheld', 'failure_origin' => 'gateway_response',
+                'failure_stage' => 'response_body', 'request_not_sent' => false,
+            ];
+            self::assertSame($public, OperationDiagnostics::representationFailureContext($input));
+            self::assertSame($public, OperationDiagnostics::representationFailureContext($public));
+            self::assertSame(['representation_failure' => $public], OperationDiagnostics::publicFailureEvidence(['representation_failure' => $input]));
+            self::assertSame(array_replace($public, ['reason' => $reason]), OperationDiagnostics::representationFailureContext($input, operatorLog: true));
+        }
+    }
+
     public function test_numeric_loss_evidence_survives_the_existing_diagnostic_byte_budget(): void
     {
         config()->set('activity.diagnostic_details_max_bytes', 1024);
