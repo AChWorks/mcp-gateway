@@ -110,10 +110,13 @@ final class ChatGptOAuthFlowTest extends TestCase
         ]);
         $calls = 0;
         $scenario = 'success';
+        $lossyText = str_repeat("line\n", 1_000_000);
+        $exactResult = '{"resultType":"complete","cacheScope":"private","ttlMs":0,"content":[],"structuredContent":{"amount":9223372036854775809,"label":"one","label":"two","overflow":1e400,"ordinary":42,"text":'
+            .json_encode($lossyText, JSON_THROW_ON_ERROR).'}}';
         $authorizationId = DB::table('oauth_access_tokens')->where('id', $this->accessTokenIdentifier($bearer))->value('authorization_id');
         self::assertNotNull($authorizationId);
         Http::preventStrayRequests();
-        Http::fake(function (Request $request) use (&$calls, &$scenario, $user, $authorizationId) {
+        Http::fake(function (Request $request) use (&$calls, &$scenario, $user, $authorizationId, $exactResult) {
             self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-downstream-only'));
             $json = json_decode($request->body());
             if ($json->method === 'tools/list') {
@@ -124,6 +127,12 @@ final class ChatGptOAuthFlowTest extends TestCase
                 } elseif ($scenario === 'revoke-consent') {
                     DB::table('oauth_authorizations')->where('id', $authorizationId)->update(['revoked_at' => now()]);
                 }
+            }
+            if ($json->method === 'tools/call' && $scenario === 'lossy-data') {
+                $calls++;
+
+                return Http::response('{"jsonrpc":"2.0","id":'.json_encode($json->id).',"result":'.$exactResult.'}',
+                    200, ['Content-Type' => 'application/json']);
             }
             if ($json->method === 'tools/call' && $scenario === 'rpc-error') {
                 $calls++;
@@ -189,6 +198,21 @@ final class ChatGptOAuthFlowTest extends TestCase
 
             return json_decode((string) $event->diagnostic_context, true, 512, JSON_THROW_ON_ERROR);
         };
+        $scenario = 'lossy-data';
+        $lossy = $invoke()->assertJsonPath('result.structuredContent.ok', true)
+            ->assertJsonPath('result.structuredContent.outcome', 'completed')
+            ->assertJsonPath('result.structuredContent.projection.complete', false)
+            ->assertJsonPath('result.structuredContent.projection.numeric_values_as_strings', true)
+            ->assertJsonPath('result.structuredContent.projection.duplicate_members_omitted', true)
+            ->assertJsonPath('result.structuredContent.projection.exact_json_available', true)
+            ->assertJsonPath('result.structuredContent.result.structuredContent.amount', '9223372036854775809')
+            ->assertJsonPath('result.structuredContent.result.structuredContent.overflow', '1e400')
+            ->assertJsonPath('result.structuredContent.result.structuredContent.ordinary', 42);
+        self::assertSame(hash('sha256', $exactResult), hash('sha256', $lossy->json('result.structuredContent.result_json')));
+        self::assertSame(hash('sha256', $lossyText), hash('sha256', $lossy->json('result.structuredContent.result.structuredContent.text')));
+        $this->assertCompactResultMirror($lossy);
+        self::assertSame(2, $calls);
+        unset($lossy);
         $scenario = 'tool-error';
         $failed = $invoke()->assertJsonPath('result.structuredContent.ok', false)
             ->assertJsonPath('result.structuredContent.error', 'downstream_tool_error')
@@ -201,7 +225,7 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertTrue($details['effect_unconfirmed']);
         self::assertFalse($details['retry_safe']);
         self::assertStringContainsString('Application failure after attempt', json_encode($details['source_error_details']));
-        self::assertSame(2, $calls);
+        self::assertSame(3, $calls);
 
         $scenario = 'rpc-error';
         $failed = $invoke()->assertJsonPath('result.structuredContent.ok', false)
@@ -214,7 +238,7 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertFalse($details['retry_safe']);
         self::assertFalse($details['request_not_sent']);
         self::assertStringContainsString('retained context', json_encode($details['source_error_details']));
-        self::assertSame(3, $calls);
+        self::assertSame(4, $calls);
 
         // Current per-send admission must notice a grant removed AFTER
         // discovery, not only on the next authenticated Gateway request.
@@ -224,9 +248,9 @@ final class ChatGptOAuthFlowTest extends TestCase
             ->assertJsonPath('result.structuredContent.retry_safe', true);
         $details = $observe($blocked, 'forbidden', 'failure');
         self::assertTrue($details['request_not_sent']);
-        self::assertSame(3, $calls);
+        self::assertSame(4, $calls);
         $invoke()->assertJsonPath('result.structuredContent.ok', false);
-        self::assertSame(3, $calls);
+        self::assertSame(4, $calls);
 
         DB::table('user_permission_denials')->where('user_id', $user->id)->where('permission', 'mcp.tools.execute')->delete();
         $scenario = 'revoke-consent';
@@ -235,9 +259,9 @@ final class ChatGptOAuthFlowTest extends TestCase
             ->assertJsonPath('result.structuredContent.retry_safe', true);
         $details = $observe($blocked, 'forbidden', 'failure');
         self::assertTrue($details['request_not_sent']);
-        self::assertSame(3, $calls);
+        self::assertSame(4, $calls);
         $request('tools/call', ['name' => 'mcp-tool-call', 'arguments' => $arguments])->assertUnauthorized();
-        self::assertSame(3, $calls);
+        self::assertSame(4, $calls);
     }
 
     private function assertCompactResultMirror(TestResponse $response): void

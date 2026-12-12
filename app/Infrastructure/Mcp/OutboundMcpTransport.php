@@ -112,8 +112,10 @@ final readonly class OutboundMcpTransport
     /**
      * Preserve wire JSON types. In particular {} is never a list and null
      * never stands for an absent member. Provider projections happen outside.
+     *
+     * @param  (Closure(string,stdClass):void)|null  $observeMessage  Validated matching message; request-local, never logged.
      */
-    public function decode(SafeHttpResponse $response, int|string $id, ProtocolVersion $protocol, string $stage = 'response_body', bool $allowCompletedSse = false): stdClass
+    public function decode(SafeHttpResponse $response, int|string $id, ProtocolVersion $protocol, string $stage = 'response_body', bool $allowCompletedSse = false, ?Closure $observeMessage = null): stdClass
     {
         $details = [
             'http_status' => $response->status, 'failure_origin' => 'downstream_mcp',
@@ -127,9 +129,10 @@ final readonly class OutboundMcpTransport
         }
 
         try {
+            $messageJson = $response->body;
             $wire = $completedSse
-                ? $this->completedSseResponse($response->body, $id, $details)
-                : json_decode($response->body, false, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR);
+                ? $this->completedSseResponse($response->body, $id, $details, $messageJson)
+                : json_decode($messageJson, false, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
             $details = [...$details, ...OperationDiagnostics::jsonDecodeContext($exception, self::JSON_DECODE_DEPTH)];
             if ($exception->getCode() === JSON_ERROR_DEPTH) {
@@ -139,7 +142,12 @@ final readonly class OutboundMcpTransport
                 'Downstream MCP response could not be decoded as JSON within the current decoder profile.', $details, previous: $exception);
         }
 
-        return OutboundMcpWire::response($wire, $id, $details);
+        $wire = OutboundMcpWire::response($wire, $id, $details);
+        if ($observeMessage !== null) {
+            $observeMessage($messageJson, $wire);
+        }
+
+        return $wire;
     }
 
     /**
@@ -149,7 +157,7 @@ final readonly class OutboundMcpTransport
      *
      * @param  array<string,mixed>  $details
      */
-    private function completedSseResponse(string $body, int|string $id, array $details): stdClass
+    private function completedSseResponse(string $body, int|string $id, array $details, string &$messageJson): stdClass
     {
         if (str_starts_with($body, "\xEF\xBB\xBF")) {
             $body = substr($body, 3);
@@ -179,6 +187,7 @@ final readonly class OutboundMcpTransport
                 throw $this->failure('invalid_rpc_envelope', 'response', true, $details);
             }
             $result = $message;
+            $messageJson = $event['data'];
         }
 
         // SSE dispatches an event only after its terminating blank line.

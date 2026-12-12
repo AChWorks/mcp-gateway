@@ -84,6 +84,20 @@ final class OutboundMcpCompletedSseTest extends TestCase
         }
     }
 
+    #[DataProvider('profiles')]
+    public function test_observer_receives_only_the_validated_matching_message(ProtocolVersion $protocol): void
+    {
+        $message = '{"jsonrpc":"2.0","id":7,"result":{"value":9223372036854775809}}';
+        $body = "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"
+            .'data: '.$message."\n\n";
+        $observed = [];
+        $wire = app(OutboundMcpTransport::class)->decode(new SafeHttpResponse(200, ['Content-Type' => ['text/event-stream']], $body), 7, $protocol,
+            allowCompletedSse: true, observeMessage: static function (string $json, \stdClass $value) use (&$observed): void {
+                $observed[] = [$json, $value];
+            });
+        self::assertSame([[$message, $wire]], $observed);
+    }
+
     public function test_existing_modern_json_profile_remains_unchanged(): void
     {
         $this->expectException(OutboundMcpFailure::class);

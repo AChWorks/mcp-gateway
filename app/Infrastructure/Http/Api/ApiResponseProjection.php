@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Http\Api;
 
 use App\Infrastructure\Http\SafeHttpResponse;
+use App\Support\JsonFidelity;
 use stdClass;
 
 /** Loss-aware application result. Exact wire bytes are preserved for binary data. */
@@ -86,35 +87,17 @@ final class ApiResponseProjection
                 $decoded = null;
             }
             if ($valid) {
-                // Native JSON decoding can silently round a finite number
-                // or turn an out-of-range integer into a string. Inspect
-                // numeric tokens before redaction, preserving exact lexemes
-                // as strings only when their native representation is lossy.
-                $native = json_encode($decoded);
-                $roundTrips = $native === $response->body;
-                // A JSON Unicode escape for colon is the only normalization
-                // that can introduce a colon inside a string. Without it,
-                // any collapsed member removes at least its separator.
-                // Compare byte counts in native code in that common case.
-                // Otherwise use the exact count of colons outside strings.
-                $wireMembers = ! $roundTrips && ($native === false || stripos($response->body, '\\u003a') !== false) ? 0 : null;
-                $duplicateMembers = ! $roundTrips && $wireMembers === null && $native !== false
-                    && substr_count($response->body, ':') > substr_count($native, ':');
-                unset($native);
-                $numericJson = $roundTrips
-                    ? $response->body : $this->inspectJsonTokens($response->body, $numberStrings, $wireMembers);
-                if ($wireMembers !== null && $numericJson !== null) {
-                    $duplicateMembers = $wireMembers > self::objectMemberCount($decoded);
-                }
-                if ($numericJson === null) {
+                $fidelity = JsonFidelity::inspect($response->body, $decoded);
+                $numberStrings = $fidelity['numeric_values_as_strings'];
+                $duplicateMembers = $fidelity['duplicate_members_omitted'];
+                $roundTrips = $fidelity['round_trips'];
+                if (! $fidelity['inspection_complete']) {
                     // Inspection itself could not complete. Retain exact safe
                     // wire text, never an unchecked redacted representation.
                     $data = $body['complete'] ? $response->body : null;
                     $format = $body['complete'] ? 'text' : 'redacted';
                 } else {
-                    if ($numberStrings) {
-                        $decoded = json_decode($numericJson, false, 512, JSON_THROW_ON_ERROR | JSON_BIGINT_AS_STRING);
-                    }
+                    $decoded = $fidelity['value'];
                     $complete = true;
                     // Whole-body consumers have already inspected the full
                     // source. They need only verify the final representation,
@@ -173,94 +156,6 @@ final class ApiResponseProjection
                 'body_redacted' => ! $body['complete'],
                 ...($numericTypeChanged ? ['numeric_values_as_strings' => true] : []),
                 ...($membersOmitted ? ['duplicate_members_omitted' => true] : [])]];
-    }
-
-    /**
-     * The body has already passed native JSON validation. Scan number and
-     * object-member separator tokens without touching string tokens or
-     * parsing a second JSON grammar.
-     * Compare decimal value (coefficient and exponent), not binary floats.
-     * If a token cannot round-trip as a JSON number, retain its exact text.
-     */
-    private function inspectJsonTokens(string $json, bool &$changed, ?int &$members): ?string
-    {
-        $pattern = <<<'REGEX'
-~"(?:[^"\\]++|\\.)*+"(*SKIP)(*F)|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?~s
-REGEX;
-        if ($members !== null) {
-            $pattern = substr($pattern, 0, -2).'|:~s';
-        }
-
-        return preg_replace_callback($pattern, static function (array $match) use (&$changed, &$members): string {
-            $token = $match[0];
-            if ($token === ':') {
-                $members = ($members ?? 0) + 1;
-
-                return $token;
-            }
-            $value = json_decode($token, false, 512, JSON_BIGINT_AS_STRING);
-            $encoded = json_encode($value);
-            if ($encoded === $token) {
-                return $token;
-            }
-            if ((is_int($value) || is_float($value)) && $encoded !== false) {
-                $original = self::decimalIdentity($token);
-                if ($original !== null && $original === self::decimalIdentity($encoded)) {
-                    return $token;
-                }
-            }
-            $changed = true;
-
-            return '"'.$token.'"';
-        }, $json);
-    }
-
-    private static function objectMemberCount(mixed $value): int
-    {
-        if (! is_array($value) && ! $value instanceof stdClass) {
-            return 0;
-        }
-        $count = 0;
-        $object = $value instanceof stdClass;
-        foreach ($value as $child) {
-            if ($object) {
-                $count++;
-            }
-            if (is_array($child) || $child instanceof stdClass) {
-                $count += self::objectMemberCount($child);
-            }
-        }
-
-        return $count;
-    }
-
-    /** @return array{string,int}|null Exact base-ten coefficient and power. */
-    private static function decimalIdentity(string $token): ?array
-    {
-        if (preg_match('/^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/D', $token, $parts, PREG_UNMATCHED_AS_NULL) !== 1) {
-            return null;
-        }
-        $fraction = $parts[3] ?? '';
-        $coefficient = ltrim($parts[2].$fraction, '0');
-        if ($coefficient === '') {
-            // Keep the sign of zero if the native representation retains it.
-            return [$parts[1].'0', 0];
-        }
-        $exponent = $parts[4] ?? '0';
-        $magnitude = ltrim(ltrim($exponent, '+-'), '0');
-        $exponentText = $magnitude === '' ? '0' : (str_starts_with($exponent, '-') ? '-' : '').$magnitude;
-        $power = (int) $exponentText;
-        if ((string) $power !== $exponentText) {
-            return null;
-        }
-        $digits = rtrim($coefficient, '0');
-        $adjustment = (strlen($coefficient) - strlen($digits)) - strlen($fraction);
-        if (($adjustment > 0 && $power > PHP_INT_MAX - $adjustment)
-            || ($adjustment < 0 && $power < PHP_INT_MIN - $adjustment)) {
-            return null; // Exponent arithmetic cannot safely be represented.
-        }
-
-        return [$parts[1].$digits, $power + $adjustment];
     }
 
     /** @param list<string> $secrets */

@@ -35,7 +35,7 @@ def reply(message, legacy=False):
         note("catalog")
         names = ["fixture.echo"]
         if events:
-            names += ["fixture.error", "fixture.lose_ack", "fixture.wait"]
+            names += ["fixture.error", "fixture.lose_ack", "fixture.wait", "fixture.fidelity"]
         result = {"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in names]}
     elif method == "tools/call":
         name = message["params"]["name"]
@@ -54,6 +54,10 @@ def reply(message, legacy=False):
             result = {"isError": True, "content": [
                 {"type": "text", "text": text}
                 for text in message["params"]["arguments"]["texts"]]}
+        elif events and name == "fixture.fidelity":
+            result = {"content": [], "structuredContent": {"quantity": 9223372036854775809,
+                      "emptyObject": {}, "emptyList": [], "overflow": 10 ** 400,
+                      "text": "line\n" * 1_000_000, "ordinary": 42}}
         else:
             result = {"content": [], "structuredContent": {"arguments": message["params"]["arguments"],
                       "argv": sys.argv[2:], "cwd": os.getcwd()}}

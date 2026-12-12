@@ -33,7 +33,7 @@ final readonly class GenericMcpToolRegistrar
         )->addTool(
             handler: fn (string $target_id, string $name, string $arguments_json = '{}'): array => app(GenericMcpOperations::class)->execute($this->principal->user($request), $target_id, $name, $arguments_json),
             name: 'mcp-tool-call',
-            description: 'Invoke one currently advertised tool by exact name on a registered Generic MCP Target. Pass arguments_json as a JSON object string to preserve nested JSON objects and arrays. Inspect the schema first. Uses the saved service credential, never a caller URL or bearer. Check projection.complete separately from the actual effect outcome. Effects may be destructive regardless of annotations; do not retry an unknown effect without reconciliation.',
+            description: 'Invoke one currently advertised tool by exact name on a registered Generic MCP Target. Pass arguments_json as a JSON object string to preserve nested JSON objects and arrays. Inspect the schema first. Uses the saved service credential, never a caller URL or bearer. Check projection.complete separately from the actual effect outcome. If exact_json_available is true, result_json retains the original result object for numeric/member fidelity; otherwise inspect the projection loss evidence. Effects may be destructive regardless of annotations; do not retry an unknown effect without reconciliation.',
             annotations: new ToolAnnotations(readOnlyHint: false, destructiveHint: true, openWorldHint: true),
             inputSchema: ['type' => 'object', 'properties' => ['target_id' => $target, 'name' => $name,
                 'arguments_json' => ['type' => 'string', 'default' => '{}']],

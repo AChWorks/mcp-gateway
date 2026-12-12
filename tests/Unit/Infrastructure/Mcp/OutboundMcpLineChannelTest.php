@@ -59,6 +59,23 @@ final class OutboundMcpLineChannelTest extends TestCase
         self::assertSame('server/discover', $request->method);
     }
 
+    public function test_observer_receives_exact_matching_line_after_notifications(): void
+    {
+        $message = '{"jsonrpc":"2.0","id":1,"result":{"value":9223372036854775809}}';
+        $data = '{"jsonrpc":"2.0","method":"notifications/progress"}'."\n".$message."\n";
+        $chunks = str_split($data, 11);
+        $channel = new OutboundMcpLineChannel(static fn () => null,
+            static function () use (&$chunks): ?string {
+                return array_shift($chunks);
+            }, 1024, hrtime(true) + 2_000_000_000);
+        $observed = [];
+        $wire = $channel->exchange(ProtocolVersion::V2025_11_25, 'tools/list', [], 1, static fn () => null,
+            static function (string $json, stdClass $value) use (&$observed): void {
+                $observed[] = [$json, $value];
+            });
+        self::assertSame([[$message, $wire]], $observed);
+    }
+
     public function test_frame_budget_is_per_message_not_per_network_chunk(): void
     {
         $notification = '{"jsonrpc":"2.0","method":"notifications/message"}'."\n";
