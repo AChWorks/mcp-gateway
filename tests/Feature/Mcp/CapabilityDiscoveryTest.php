@@ -4,6 +4,7 @@ namespace Tests\Feature\Mcp;
 
 use App\Application\Discovery\CapabilityDiscovery;
 use App\Application\Discovery\DiscoveryProfiles;
+use App\Application\Operations\OperationalSettings;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\DiscoveryProfile;
 use App\Domain\Targets\Target;
@@ -69,6 +70,31 @@ final class CapabilityDiscoveryTest extends TestCase
         self::assertSame('ssh-command-run', $detail['tool']['name']);
         self::assertSame('not_evaluated', $detail['execution_permission']);
         self::assertSame('target_not_found', $discovery->discover($owner, 'operations', targetId: 'missing')['error']);
+        Http::assertNothingSent();
+    }
+
+    public function test_ssh_operator_discovery_matches_native_unit_capacity_and_current_journal_window(): void
+    {
+        Http::preventStrayRequests();
+        $owner = $this->user('native-unit@example.test');
+        $target = $this->target('native-unit-fixture');
+        $discovery = app(CapabilityDiscovery::class);
+        foreach (['ssh-system-inspect', 'ssh-logs-query', 'ssh-change-verify'] as $name) {
+            $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'ssh', 'name' => $name]);
+            self::assertTrue($detail['ok']);
+            self::assertSame(255, $detail['tool']['inputSchema']['properties']['service']['maxLength']);
+        }
+        $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'ssh', 'name' => 'ssh-logs-query']);
+        $lines = $detail['tool']['inputSchema']['properties']['lines'];
+        self::assertSame(256, $lines['maximum']);
+        self::assertStringContainsString('16384', $lines['description'] ?? '');
+
+        DB::table('operational_settings')->where('id', 1)->update(['ssh_command_stdout_kib' => 512]);
+        $this->app->forgetInstance(OperationalSettings::class);
+        $detail = app(CapabilityDiscovery::class)->detail($owner, $target->target_id, ['kind' => 'ssh', 'name' => 'ssh-logs-query']);
+        $lines = $detail['tool']['inputSchema']['properties']['lines'];
+        self::assertSame(8192, $lines['maximum']);
+        self::assertStringContainsString('524288', $lines['description']);
         Http::assertNothingSent();
     }
 

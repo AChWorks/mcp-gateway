@@ -151,6 +151,27 @@ final class SshOperatorMcpTest extends TestCase
         )['error']['code']);
     }
 
+    public function test_native_unit_names_reach_existing_authorized_dispatch_guard_in_all_three_tools(): void
+    {
+        $owner = $this->user('owner');
+        $id = $this->target()->target_id;
+        $this->denyOutbound();
+        $tools = app(SshOperatorMcpToolHandlers::class);
+        $long = 'fixture@'.str_repeat('a', 255 - strlen('fixture@.service')).'.service';
+
+        foreach ([$long, 'fixture@daily\x2dbackup.service'] as $service) {
+            self::assertSame('egress_denied', $tools->system($owner, $id, ['service'], $service)['error']['code']);
+            self::assertSame('egress_denied', $tools->logs($owner, $id, service: $service)['error']['code']);
+            self::assertSame('egress_denied', $tools->verify($owner, $id, 'service_state', 'active', service: $service)['error']['code']);
+        }
+
+        foreach ([$long.'a', '--fixture', 'fixture@daily*.service', 'fixture@daily\x2.service'] as $invalid) {
+            self::assertSame('invalid_input', $tools->system($owner, $id, ['service'], $invalid)['error']['code']);
+            self::assertSame('invalid_input', $tools->logs($owner, $id, service: $invalid)['error']['code']);
+            self::assertSame('invalid_input', $tools->verify($owner, $id, 'service_state', 'active', service: $invalid)['error']['code']);
+        }
+    }
+
     public function test_journal_query_tool_and_activity_agree_on_failed_unsupported_success_and_unknown(): void
     {
         $owner = $this->user('owner');

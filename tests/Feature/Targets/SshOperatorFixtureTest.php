@@ -90,6 +90,14 @@ final class SshOperatorFixtureTest extends TestCase
             self::assertContains($journal['result']['status'] ?? null, ['observed', 'failed', 'unsupported', 'unknown']);
             self::assertSame('journald', $journal['result']['source']);
             self::assertSame('UTC from journald microsecond timestamps', $journal['result']['source_timezone']);
+            $capture = $journal['result']['capture'];
+            foreach (['stdout', 'stderr'] as $stream) {
+                self::assertIsInt($capture[$stream.'_bytes']);
+                self::assertIsInt($capture[$stream.'_total_bytes']);
+                self::assertGreaterThanOrEqual($capture[$stream.'_bytes'], $capture[$stream.'_total_bytes']);
+                self::assertSame($capture[$stream.'_total_bytes'] > $capture[$stream.'_bytes'], $capture[$stream.'_truncated']);
+            }
+            self::assertSame($capture['stdout_truncated'] || $capture['stderr_truncated'], $journal['result']['truncated']);
         } finally {
             $this->command($owner, $target, 'rm -f -- '.escapeshellarg($log));
         }
