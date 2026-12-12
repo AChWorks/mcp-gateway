@@ -56,7 +56,8 @@ def reply(message, legacy=False):
                 for text in message["params"]["arguments"]["texts"]]}
         elif events and name == "fixture.fidelity":
             result = {"content": [], "structuredContent": {"quantity": 9223372036854775809,
-                      "emptyObject": {}, "emptyList": []}}
+                      "emptyObject": {}, "emptyList": [], "overflow": 10 ** 400,
+                      "text": "line\n" * 1_000_000, "ordinary": 42}}
         else:
             result = {"content": [], "structuredContent": {"arguments": message["params"]["arguments"],
                       "argv": sys.argv[2:], "cwd": os.getcwd()}}

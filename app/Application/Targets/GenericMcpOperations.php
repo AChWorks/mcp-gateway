@@ -223,10 +223,16 @@ final readonly class GenericMcpOperations
         $projected = $connection->projectSecrets($value, reuseSecretFreeValue: true);
         $projection = $this->projectionEvidence($projected);
         if ($evidence !== []) {
-            $encoded = json_encode($projected['value']);
-            if ($encoded === false) {
-                $projected['value'] = null;
-                $evidence['structured_result_unavailable'] = true;
+            if (json_encode($projected['value']) === false) {
+                $unavailable = 0;
+                $projected['value'] = JsonFidelity::replaceNonFinite($projected['value'], $unavailable);
+                if ($unavailable > 0) {
+                    $evidence['unavailable_number_values'] = $unavailable;
+                }
+                if (json_encode($projected['value']) === false) {
+                    $projected['value'] = null;
+                    $evidence['structured_result_unavailable'] = true;
+                }
             }
             $available = $exact !== null && $projection['complete'] && $connection->canExposeJson($exact);
             $projection = [...$projection, 'complete' => false, ...$evidence, 'exact_json_available' => $available,

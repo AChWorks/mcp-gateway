@@ -23,6 +23,45 @@ final class JsonFidelityTest extends TestCase
             json_encode($projected['value'], JSON_THROW_ON_ERROR));
     }
 
+    public function test_large_valid_multiline_json_retains_tokens_and_exact_result(): void
+    {
+        $text = str_repeat("line\n", 1_000_000).'\\"quote: 12345678901234567890';
+        $result = '{"text":'.json_encode($text, JSON_THROW_ON_ERROR).',"number":1e400,"normal":42}';
+        $json = '{"result":'.$result.'}';
+        $native = json_decode($json, false, 64, JSON_THROW_ON_ERROR);
+        self::assertLessThan(8 * 1024 * 1024, strlen($json));
+        self::assertFalse(json_encode($native));
+        $observed = JsonFidelity::inspect($json, $native, normalize: false);
+        self::assertTrue($observed['inspection_complete']);
+        self::assertTrue($observed['numeric_values_as_strings']);
+        $original = JsonFidelity::objectMemberJson($json, 'result');
+        self::assertNotNull($original);
+        self::assertSame(hash('sha256', $result), hash('sha256', $original));
+        $projected = JsonFidelity::inspect($original, $native->result);
+        self::assertTrue($projected['inspection_complete']);
+        self::assertSame('1e400', $projected['value']->number);
+        self::assertSame(42, $projected['value']->normal);
+        self::assertSame(hash('sha256', $text), hash('sha256', $projected['value']->text));
+    }
+
+    public function test_native_valid_string_escapes_do_not_change_token_boundaries(): void
+    {
+        foreach (range(0, 9) as $slashes) {
+            $text = str_repeat('\\', $slashes).'" } ] : 1e400 "'.str_repeat('\\', $slashes);
+            $result = '{"text":'.json_encode($text, JSON_THROW_ON_ERROR).',"number":1e400,"escaped":"\u003a"}';
+            $json = '{"before":'.json_encode($text, JSON_THROW_ON_ERROR).',"result":'.$result.',"after":true}';
+            $native = json_decode($json, false, 64, JSON_THROW_ON_ERROR);
+            self::assertSame($result, JsonFidelity::objectMemberJson($json, 'result'));
+            $projected = JsonFidelity::inspect($json, $native);
+            self::assertTrue($projected['inspection_complete']);
+            self::assertTrue($projected['numeric_values_as_strings']);
+            self::assertFalse($projected['duplicate_members_omitted']);
+            self::assertSame($text, $projected['value']->result->text);
+            self::assertSame('1e400', $projected['value']->result->number);
+            self::assertSame(':', $projected['value']->result->escaped);
+        }
+    }
+
     public function test_exact_member_recovery_does_not_include_nested_names_or_other_root_members(): void
     {
         $result = '{"nested":{"result":{"x":"a } ] { b"}},"list":[{"value":1},{}],"escaped":"\\u003a","number":1.00}';

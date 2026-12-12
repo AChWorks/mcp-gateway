@@ -110,10 +110,13 @@ final class ChatGptOAuthFlowTest extends TestCase
         ]);
         $calls = 0;
         $scenario = 'success';
+        $lossyText = str_repeat("line\n", 1_000_000);
+        $exactResult = '{"resultType":"complete","cacheScope":"private","ttlMs":0,"content":[],"structuredContent":{"amount":9223372036854775809,"label":"one","label":"two","overflow":1e400,"ordinary":42,"text":'
+            .json_encode($lossyText, JSON_THROW_ON_ERROR).'}}';
         $authorizationId = DB::table('oauth_access_tokens')->where('id', $this->accessTokenIdentifier($bearer))->value('authorization_id');
         self::assertNotNull($authorizationId);
         Http::preventStrayRequests();
-        Http::fake(function (Request $request) use (&$calls, &$scenario, $user, $authorizationId) {
+        Http::fake(function (Request $request) use (&$calls, &$scenario, $user, $authorizationId, $exactResult) {
             self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-downstream-only'));
             $json = json_decode($request->body());
             if ($json->method === 'tools/list') {
@@ -127,7 +130,6 @@ final class ChatGptOAuthFlowTest extends TestCase
             }
             if ($json->method === 'tools/call' && $scenario === 'lossy-data') {
                 $calls++;
-                $exactResult = '{"resultType":"complete","cacheScope":"private","ttlMs":0,"content":[],"structuredContent":{"amount":9223372036854775809,"label":"one","label":"two"}}';
 
                 return Http::response('{"jsonrpc":"2.0","id":'.json_encode($json->id).',"result":'.$exactResult.'}',
                     200, ['Content-Type' => 'application/json']);
@@ -203,11 +205,14 @@ final class ChatGptOAuthFlowTest extends TestCase
             ->assertJsonPath('result.structuredContent.projection.numeric_values_as_strings', true)
             ->assertJsonPath('result.structuredContent.projection.duplicate_members_omitted', true)
             ->assertJsonPath('result.structuredContent.projection.exact_json_available', true)
-            ->assertJsonPath('result.structuredContent.result.structuredContent.amount', '9223372036854775809');
-        self::assertSame('{"resultType":"complete","cacheScope":"private","ttlMs":0,"content":[],"structuredContent":{"amount":9223372036854775809,"label":"one","label":"two"}}',
-            $lossy->json('result.structuredContent.result_json'));
+            ->assertJsonPath('result.structuredContent.result.structuredContent.amount', '9223372036854775809')
+            ->assertJsonPath('result.structuredContent.result.structuredContent.overflow', '1e400')
+            ->assertJsonPath('result.structuredContent.result.structuredContent.ordinary', 42);
+        self::assertSame(hash('sha256', $exactResult), hash('sha256', $lossy->json('result.structuredContent.result_json')));
+        self::assertSame(hash('sha256', $lossyText), hash('sha256', $lossy->json('result.structuredContent.result.structuredContent.text')));
         $this->assertCompactResultMirror($lossy);
         self::assertSame(2, $calls);
+        unset($lossy);
         $scenario = 'tool-error';
         $failed = $invoke()->assertJsonPath('result.structuredContent.ok', false)
             ->assertJsonPath('result.structuredContent.error', 'downstream_tool_error')

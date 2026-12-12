@@ -28,7 +28,7 @@ final class JsonFidelity
             && substr_count($json, ':') > substr_count($native, ':');
         unset($native);
         $numericJson = $roundTrips
-            ? $json : self::inspectJsonTokens($json, $numberStrings, $wireMembers);
+            ? $json : self::inspectJsonTokens($json, $numberStrings, $wireMembers, $normalize);
         if ($wireMembers !== null && $numericJson !== null) {
             $duplicateMembers = $wireMembers > self::objectMemberCount($decoded);
         }
@@ -53,82 +53,113 @@ final class JsonFidelity
      */
     public static function objectMemberJson(string $json, string $name): ?string
     {
-        $pattern = <<<'REGEX'
-~"(?:[^"\\]++|\\.)*+"|[{}\[\]:,]~s
-REGEX;
-        $offset = 0;
         $depth = 0;
         $matches = 0;
         $pending = false;
         $start = null;
         $end = null;
-        while (($status = preg_match($pattern, $json, $token, PREG_OFFSET_CAPTURE, $offset)) === 1) {
-            [$text, $position] = $token[0];
-            $offset = $position + strlen($text);
-            if ($text[0] === '"') {
+        $tokens = ValidatedJsonTokens::scan($json, '{}[],');
+        foreach ($tokens as $position => $offset) {
+            $first = $json[$position];
+            if ($first === '"') {
                 if ($depth === 1 && ($json[$offset + strspn($json, " \t\r\n", $offset)] ?? '') === ':') {
-                    $pending = json_decode($text, false, 512, JSON_THROW_ON_ERROR) === $name;
+                    $pending = json_decode(substr($json, $position, $offset - $position), false, 512, JSON_THROW_ON_ERROR) === $name;
                     if ($pending) {
                         $matches++;
                     }
                 }
-            } elseif ($text === '{' || $text === '[') {
-                if ($depth === 1 && $pending && $text === '{') {
+            } elseif ($first === '{' || $first === '[') {
+                if ($depth === 1 && $pending && $first === '{') {
                     $start = $position;
                 }
                 $depth++;
-            } elseif ($text === '}' || $text === ']') {
+            } elseif ($first === '}' || $first === ']') {
                 $depth--;
                 if ($depth === 1 && $pending && $start !== null) {
                     $end = $offset;
                 }
-            } elseif ($depth === 1 && $text === ',') {
+            } elseif ($depth === 1 && $first === ',') {
                 $pending = false;
             }
         }
 
-        return $status === 0 && $matches === 1 && $start !== null && $end !== null
+        return $tokens->getReturn() && $matches === 1 && $start !== null && $end !== null
             ? substr($json, $start, $end - $start) : null;
     }
 
     /**
      * The body has already passed native JSON validation. Scan number and
-     * object-member separator tokens without touching string tokens or
-     * parsing a second JSON grammar.
+     * object-member separator tokens without copying large string tokens.
      * Compare decimal value (coefficient and exponent), not binary floats.
-     * If a token cannot round-trip as a JSON number, retain its exact text.
+     * Build a normalized document only when a projection actually needs it.
      */
-    private static function inspectJsonTokens(string $json, bool &$changed, ?int &$members): ?string
+    private static function inspectJsonTokens(string $json, bool &$changed, ?int &$members, bool $normalize): ?string
     {
-        $pattern = <<<'REGEX'
-~"(?:[^"\\]++|\\.)*+"(*SKIP)(*F)|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?~s
-REGEX;
-        if ($members !== null) {
-            $pattern = substr($pattern, 0, -2).'|:~s';
-        }
-
-        return preg_replace_callback($pattern, static function (array $match) use (&$changed, &$members): string {
-            $token = $match[0];
-            if ($token === ':') {
-                $members = ($members ?? 0) + 1;
-
-                return $token;
+        $normalized = null;
+        $copiedThrough = 0;
+        $tokens = ValidatedJsonTokens::scan($json, $members === null ? '' : ':', strings: false, numbers: true);
+        foreach ($tokens as $start => $end) {
+            $first = $json[$start];
+            if ($first === ':' && $members !== null) {
+                $members++;
             }
+            if (! str_contains('-0123456789', $first)) {
+                continue;
+            }
+            $token = substr($json, $start, $end - $start);
             $value = json_decode($token, false, 512, JSON_BIGINT_AS_STRING);
             $encoded = json_encode($value);
             if ($encoded === $token) {
-                return $token;
+                continue;
             }
             if ((is_int($value) || is_float($value)) && $encoded !== false) {
                 $original = self::decimalIdentity($token);
                 if ($original !== null && $original === self::decimalIdentity($encoded)) {
-                    return $token;
+                    continue;
                 }
             }
             $changed = true;
+            if ($normalize) {
+                $normalized ??= '';
+                $normalized .= substr($json, $copiedThrough, $start - $copiedThrough).'"'.$token.'"';
+                $copiedThrough = $end;
+            }
+        }
 
-            return '"'.$token.'"';
-        }, $json);
+        if (! $tokens->getReturn()) {
+            return null;
+        }
+
+        return $normalized === null ? $json : $normalized.substr($json, $copiedThrough);
+    }
+
+    /**
+     * Native decoding may produce a non-finite float even for valid JSON.
+     * If exact token inspection was unavailable, keep other valid data;
+     * null is an explicit unavailable-number placeholder, not an estimate.
+     */
+    public static function replaceNonFinite(mixed $value, int &$unavailable): mixed
+    {
+        if (is_float($value) && ! is_finite($value)) {
+            $unavailable++;
+
+            return null;
+        }
+        if ($value instanceof stdClass) {
+            $object = new stdClass;
+            foreach (get_object_vars($value) as $name => $child) {
+                $object->{$name} = self::replaceNonFinite($child, $unavailable);
+            }
+
+            return $object;
+        }
+        if (is_array($value)) {
+            foreach ($value as $index => $child) {
+                $value[$index] = self::replaceNonFinite($child, $unavailable);
+            }
+        }
+
+        return $value;
     }
 
     private static function objectMemberCount(mixed $value): int
@@ -153,16 +184,19 @@ REGEX;
     /** @return array{string,int}|null Exact base-ten coefficient and power. */
     private static function decimalIdentity(string $token): ?array
     {
-        if (preg_match('/^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/D', $token, $parts, PREG_UNMATCHED_AS_NULL) !== 1) {
-            return null;
-        }
-        $fraction = $parts[3] ?? '';
-        $coefficient = ltrim($parts[2].$fraction, '0');
+        $negative = str_starts_with($token, '-');
+        $start = $negative ? 1 : 0;
+        $exponentAt = $start + strcspn($token, 'eE', $start);
+        $dot = strpos($token, '.', $start);
+        $integer = substr($token, $start, ($dot === false ? $exponentAt : $dot) - $start);
+        $fraction = $dot === false ? '' : substr($token, $dot + 1, $exponentAt - $dot - 1);
+        $sign = $negative ? '-' : '';
+        $coefficient = ltrim($integer.$fraction, '0');
         if ($coefficient === '') {
             // Keep the sign of zero if the native representation retains it.
-            return [$parts[1].'0', 0];
+            return [$sign.'0', 0];
         }
-        $exponent = $parts[4] ?? '0';
+        $exponent = $exponentAt === strlen($token) ? '0' : substr($token, $exponentAt + 1);
         $magnitude = ltrim(ltrim($exponent, '+-'), '0');
         $exponentText = $magnitude === '' ? '0' : (str_starts_with($exponent, '-') ? '-' : '').$magnitude;
         $power = (int) $exponentText;
@@ -176,6 +210,6 @@ REGEX;
             return null; // Exponent arithmetic cannot safely be represented.
         }
 
-        return [$parts[1].$digits, $power + $adjustment];
+        return [$sign.$digits, $power + $adjustment];
     }
 }
