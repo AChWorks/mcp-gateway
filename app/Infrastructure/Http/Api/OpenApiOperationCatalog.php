@@ -369,7 +369,7 @@ final class OpenApiOperationCatalog
             ...($includeWireMetadata ? [
                 'specification_version' => $spec['openapi'] ?? $spec['swagger'] ?? null,
                 'security' => $operation['security'] ?? $spec['security'] ?? [],
-                'security_schemes' => $spec['components']['securitySchemes'] ?? $spec['securityDefinitions'] ?? [],
+                'security_schemes' => (OpenApiDocumentRepresentation::members($spec['components'] ?? null) ?? [])['securitySchemes'] ?? $spec['securityDefinitions'] ?? [],
                 'servers' => $operation['servers'] ?? $path['servers'] ?? $spec['servers'] ?? [],
             ] : []),
         ], 'projection' => [

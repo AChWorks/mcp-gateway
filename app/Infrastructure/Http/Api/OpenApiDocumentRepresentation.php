@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Http\Api;
 
 use App\Support\JsonFidelity;
+use JsonException;
 use stdClass;
 use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Yaml;
@@ -20,11 +21,34 @@ final readonly class OpenApiDocumentRepresentation
     /** @param list<string> $secrets */
     public static function fromParsed(string $source, mixed $native, bool $json, int $depth, array $secrets = []): self
     {
-        // JSON reuses the exact-token scanner and needs at most one additional
-        // typed decode. YAML restores map shape through its supported parser.
-        $fidelity = $json ? JsonFidelity::inspectAssociative($source, $native, $depth) : null;
+        // Native parser selection remains unchanged. Admitted array-root
+        // references may have been parsed as YAML, even if they are valid JSON.
+        // Validate/decode those candidates once, within the same JSON depth,
+        // so exact tokens are inspected against JSON's own scalar types.
+        $comparison = $native;
+        $separateComparison = false;
+        $formatInspectionIncomplete = false;
+        if (! $json && str_starts_with(ltrim($source), '[')) {
+            try {
+                $comparison = json_decode($source, true, $depth, JSON_THROW_ON_ERROR);
+                $json = true;
+                $separateComparison = $comparison !== $native;
+                if (! $separateComparison) {
+                    $comparison = $native; // Release the equivalent extra decode.
+                }
+            } catch (JsonException $exception) {
+                // A depth failure cannot establish whether this flow sequence
+                // is JSON. Retain YAML shape without claiming exact inspection.
+                $formatInspectionIncomplete = $exception->getCode() === JSON_ERROR_DEPTH;
+            }
+        }
+
+        // JSON reuses the exact-token scanner. YAML restores map shape through
+        // its supported parser. Ordinary object-root JSON needs no extra
+        // validation or independent comparison tree.
+        $fidelity = $json ? JsonFidelity::inspectAssociative($source, $comparison, $depth) : null;
         if ($fidelity !== null) {
-            if ($fidelity['round_trips']) {
+            if ($fidelity['round_trips'] && ! $separateComparison) {
                 return new self($native);
             }
             if (! $fidelity['inspection_complete']) {
@@ -40,8 +64,9 @@ final readonly class OpenApiDocumentRepresentation
         }
         $changed = false;
         $aligned = true;
-        $value = self::combine($native, $typed, $json, $changed, $aligned);
+        $value = self::combine($native, $typed, $json, $changed, $aligned, $separateComparison ? $comparison : null);
         $evidence = [
+            ...($formatInspectionIncomplete ? ['inspection_incomplete' => true] : []),
             ...(($fidelity['numeric_values_as_strings'] ?? false) ? ['numeric_precision_loss_detected' => true] : []),
             ...(($fidelity['duplicate_members_omitted'] ?? false) ? ['duplicate_members_omitted' => true] : []),
         ];
@@ -66,7 +91,7 @@ final readonly class OpenApiDocumentRepresentation
      * Reuse the shared JSON fidelity scanner. Preserve only ambiguous map
      * containers as objects; ordinary PHP maps remain compatible arrays.
      */
-    private static function combine(mixed $native, mixed $typed, bool $json, bool &$changed, bool &$aligned): mixed
+    private static function combine(mixed $native, mixed $typed, bool $json, bool &$changed, bool &$aligned, mixed $jsonComparison = null): mixed
     {
         if ($typed instanceof stdClass || is_array($typed)) {
             // Reuse the existing native map through copy-on-write; do
@@ -80,7 +105,8 @@ final readonly class OpenApiDocumentRepresentation
             }
             foreach ($typedMembers as $name => $child) {
                 $childChanged = false;
-                $next = self::combine($members[$name] ?? null, $child, $json, $childChanged, $aligned);
+                $next = self::combine($members[$name] ?? null, $child, $json, $childChanged, $aligned,
+                    is_array($jsonComparison) ? ($jsonComparison[$name] ?? null) : null);
                 if ($childChanged) {
                     $members[$name] = $next;
                     $changed = true;
@@ -94,7 +120,13 @@ final readonly class OpenApiDocumentRepresentation
 
             return $members;
         }
-        if ($json && (is_int($native) || is_float($native)) && is_string($typed)) {
+        // YAML may already represent a large JSON integer or signed zero as
+        // a string. Use the independently decoded JSON scalar to distinguish
+        // that source number from an actual JSON string, while retaining the
+        // original admitted native value for control comparisons.
+        $numericSource = $jsonComparison ?? $native;
+        if ($json && (is_int($numericSource) || is_float($numericSource)) && is_string($typed)
+            && (is_int($native) || is_float($native) || is_string($native))) {
             $changed = true;
 
             return new OpenApiDocumentNumber($native, $typed);

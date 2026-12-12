@@ -803,16 +803,54 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSent(fn (Request $r) => $r->url() === $longUrl);
     }
 
-    public function test_openapi_descriptive_fidelity_across_root_references_discovery_and_native_request(): void
+    public function test_openapi_components_maps_preserve_catalog_detail_and_native_request(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $documents = [
+            ['{"openapi":"3.1.0","paths":{"/items":{"get":{"operationId":"items"}}},"components":{}}', []],
+            ["openapi: 3.1.0\npaths: {/items: {get: {operationId: items}}}\ncomponents: {}", []],
+            ['{"openapi":"3.1.0","paths":{"/items":{"get":{"operationId":"items"}}},"components":{"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}}}',
+                ['token' => ['type' => 'http', 'scheme' => 'bearer']]],
+            ["openapi: 3.1.0\npaths: {/items: {get: {operationId: items}}}\ncomponents: {securitySchemes: {token: {type: http, scheme: bearer}}}",
+                ['token' => ['type' => 'http', 'scheme' => 'bearer']]],
+        ];
+        $source = '';
+        Http::fake(function (Request $request) use (&$source) {
+            return match ($request->url()) {
+                'https://spec.example.test/api.json' => Http::response($source),
+                'https://api.example.test/v1/items' => Http::response(['ok' => true]),
+                default => Http::response([], 404),
+            };
+        });
+        $ops = app(RestApiOperations::class);
+        $discovery = app(CapabilityDiscovery::class);
+        foreach ($documents as [$source, $schemes]) {
+            $page = $ops->catalog($owner, $target->target_id);
+            self::assertTrue($page['ok'], json_encode($page));
+            self::assertTrue($page['catalog_projection']['complete']);
+            self::assertTrue($page['definition_projections'][0]['complete']);
+            self::assertSame($schemes, $page['operations'][0]['security_schemes']);
+            $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'GET', 'path' => '/items']);
+            self::assertTrue($detail['definition_projection']['complete']);
+            self::assertSame($page['operations'][0], $detail['operation']);
+            $native = $ops->catalog($owner, $target->target_id, descriptive: false);
+            self::assertSame($page['operations'], $native['operations']);
+            self::assertSame($page['definition_projections'], $native['definition_projections']);
+            self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items', ['parameters' => []])['ok']);
+        }
+        Http::assertSentCount(20);
+    }
+
+    #[DataProvider('descriptiveReferenceDocuments')]
+    public function test_openapi_descriptive_fidelity_across_root_references_discovery_and_native_request(string $child, string $tagPointer, string $filterPointer): void
     {
         [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
             'rest_spec_url' => 'https://spec.example.test/api.json']);
         $root = <<<'JSON'
-{"openapi":"3.1.0","paths":{"/items":{"get":{"operationId":"items","parameters":[{"name":"count","in":"query","schema":{"type":"integer","default":18446744073709551615,"examples":[{},[]]}},{"$ref":"parameters.json#/Tag"},{"$ref":"parameters.json#/Filter"}]}}}}
+{"openapi":"3.1.0","paths":{"/items":{"get":{"operationId":"items","parameters":[{"name":"count","in":"query","schema":{"type":"integer","default":18446744073709551615,"examples":[{},[]]}},{"$ref":"parameters.json#TAG_POINTER"},{"$ref":"parameters.json#FILTER_POINTER"}]}}}}
 JSON;
-        $child = <<<'JSON'
-{"Tag":{"name":"tag","in":"query","schema":{"type":"number","default":0.123456789012345678901,"example":{}}},"Filter":{"name":"filter","in":"query","schema":{"type":"object","default":{"0":"zero"}}}}
-JSON;
+        $root = str_replace(['TAG_POINTER', 'FILTER_POINTER'], [$tagPointer, $filterPointer], $root);
         $calls = [];
         Http::fake(function (Request $request) use ($root, $child, &$calls) {
             $calls[] = $request->url();
@@ -834,7 +872,7 @@ JSON;
         $evidence = $page['document_representation'];
         self::assertSame(['numeric_precision_loss_detected' => true], $evidence['root']);
         self::assertSame(['affected_documents' => 1, 'numeric_precision_loss_detected' => 1], $evidence['references']);
-        $reference = 'https://spec.example.test/parameters.json#/Tag';
+        $reference = 'https://spec.example.test/parameters.json#'.$tagPointer;
         self::assertSame([[$reference, 'schema', 'default']], $evidence['resolved_references']['numeric_paths']);
         $wire = json_decode(json_encode($page, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
         $parameters = $wire->operations[0]->parameters;
@@ -863,6 +901,17 @@ JSON;
         self::assertTrue($result['ok'], json_encode($result));
         self::assertSame('https://api.example.test/v1/items?count=7&tag=1.25', end($calls));
         self::assertCount(9, $calls);
+    }
+
+    public static function descriptiveReferenceDocuments(): array
+    {
+        $tag = '{"name":"tag","in":"query","schema":{"type":"number","default":0.123456789012345678901,"example":{}}}';
+        $filter = '{"name":"filter","in":"query","schema":{"type":"object","default":{"0":"zero"}}}';
+
+        return [
+            'object root' => ['{"Tag":'.$tag.',"Filter":'.$filter.'}', '/Tag', '/Filter'],
+            'array root' => ['['.$tag.','.$filter.']', '/0', '/1'],
+        ];
     }
 
     public function test_authenticated_local_description_preserves_safe_typed_metadata(): void

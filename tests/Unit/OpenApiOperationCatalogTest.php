@@ -3,6 +3,7 @@
 namespace Tests\Unit;
 
 use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
+use App\Infrastructure\Http\Api\OpenApiDocumentRepresentation;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use InvalidArgumentException;
 use Tests\TestCase;
@@ -133,6 +134,94 @@ YAML;
         self::assertInstanceOf(\stdClass::class, $schema->examples[1]);
         self::assertSame('value', $schema->examples[2]->{'0'});
         self::assertArrayNotHasKey('representation', $page['definition_projections'][0]);
+    }
+
+    public function test_array_root_json_describes_exact_numbers_without_reinterpreting_native_yaml_scalars(): void
+    {
+        $source = '[{"default":0.123456789012345678901,"examples":[18446744073709551615,-0,"18446744073709551615",{},[],{"0":0.123456789012345678901}]}]';
+        $reader = new OpenApiOperationCatalog;
+        $native = $reader->parseDocument($source);
+        self::assertSame('18446744073709551615', $native[0]['examples'][0]);
+        self::assertSame('-0', $native[0]['examples'][1]);
+
+        $representation = $reader->describe($source, $native);
+        self::assertSame(['numeric_precision_loss_detected' => true], $representation->evidence);
+        self::assertSame($native, OpenApiDocumentRepresentation::native($representation->value));
+        $paths = [];
+        $projected = OpenApiDocumentRepresentation::project($representation->value, $paths);
+        self::assertSame('0.123456789012345678901', $projected[0]['default']);
+        self::assertSame(['18446744073709551615', '-0', '18446744073709551615'], array_slice($projected[0]['examples'], 0, 3));
+        self::assertInstanceOf(\stdClass::class, $projected[0]['examples'][3]);
+        self::assertSame([], $projected[0]['examples'][4]);
+        self::assertSame('0.123456789012345678901', $projected[0]['examples'][5]->{'0'});
+        self::assertSame([[0, 'default'], [0, 'examples', 0], [0, 'examples', 1], [0, 'examples', 5, '0']], $paths);
+    }
+
+    public function test_yaml_flow_sequence_retains_native_scalar_and_map_shape(): void
+    {
+        $source = '[{default: 0.125, examples: [{}, [], {0: value}]}]';
+        $reader = new OpenApiOperationCatalog;
+        $native = $reader->parseDocument($source);
+        $representation = $reader->describe($source, $native);
+        self::assertSame([], $representation->evidence);
+        self::assertSame($native, OpenApiDocumentRepresentation::native($representation->value));
+        $paths = [];
+        $projected = OpenApiDocumentRepresentation::project($representation->value, $paths);
+        self::assertSame([], $paths);
+        self::assertSame(0.125, $projected[0]['default']);
+        self::assertInstanceOf(\stdClass::class, $projected[0]['examples'][0]);
+        self::assertSame([], $projected[0]['examples'][1]);
+        self::assertSame('value', $projected[0]['examples'][2]->{'0'});
+    }
+
+    public function test_array_root_schema_references_resolve_json_and_yaml_without_changing_native_definitions(): void
+    {
+        $reader = new OpenApiOperationCatalog;
+        $root = ['openapi' => '3.1.0', 'paths' => [
+            '/items' => ['get' => ['parameters' => [
+                ['name' => 'json', 'in' => 'query', 'schema' => ['$ref' => 'json#/0']],
+                ['name' => 'yaml', 'in' => 'query', 'schema' => ['$ref' => 'yaml#/0']],
+            ]]],
+        ]];
+        $documents = [
+            'https://spec.example.test/json' => '[{"type":"number","default":0.123456789012345678901,"examples":[{},[]]}]',
+            'https://spec.example.test/yaml' => '[{type: number, default: 0.125, examples: [{}, []]}]',
+        ];
+        $graph = new OpenApiDocumentReferences('https://spec.example.test/api.json', $root,
+            fn (string $uri): mixed => $reader->describe($documents[$uri], $reader->parseDocument($documents[$uri])));
+        $page = $reader->page($graph->root(), withProjection: true, includeWireMetadata: true, references: $graph);
+        self::assertTrue($page['catalog_projection']['complete']);
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        $json = 'https://spec.example.test/json#/0';
+        $yaml = 'https://spec.example.test/yaml#/0';
+        self::assertSame(['affected_documents' => 1, 'numeric_precision_loss_detected' => 1], $page['document_representation']['references']);
+        self::assertSame([[$json, 'default']], $page['document_representation']['resolved_references']['numeric_paths']);
+        self::assertSame('0.123456789012345678901', $page['resolved_references'][$json]['default']);
+        self::assertSame(0.125, $page['resolved_references'][$yaml]['default']);
+        foreach ([$json, $yaml] as $key) {
+            self::assertInstanceOf(\stdClass::class, $page['resolved_references'][$key]['examples'][0]);
+            self::assertSame([], $page['resolved_references'][$key]['examples'][1]);
+        }
+        $nativeGraph = new OpenApiDocumentReferences('https://spec.example.test/api.json', $root,
+            fn (string $uri): mixed => $reader->parseDocument($documents[$uri]));
+        $nativePage = $reader->page($nativeGraph->root(), withProjection: true, includeWireMetadata: true, references: $nativeGraph);
+        self::assertSame($nativePage['definition_projections'], $page['definition_projections']);
+        self::assertSame($nativePage['operations'], $page['operations']);
+        self::assertSame(0.12345678901234568, $nativePage['resolved_references'][$json]['default']);
+        self::assertArrayNotHasKey('document_representation', $nativePage);
+    }
+
+    public function test_array_root_format_depth_failure_keeps_available_map_shape_and_evidence(): void
+    {
+        $source = '[[[{}]]]';
+        $reader = new OpenApiOperationCatalog;
+        $native = $reader->parseDocument($source);
+        // Exercise the recognition boundary independently of the YAML
+        // parser's own (version-dependent) native nesting boundary.
+        $representation = OpenApiDocumentRepresentation::fromParsed($source, $native, false, 3);
+        self::assertSame(['inspection_incomplete' => true], $representation->evidence);
+        self::assertInstanceOf(\stdClass::class, $representation->value[0][0][0]);
+        self::assertSame($native, OpenApiDocumentRepresentation::native($representation->value));
     }
 
     public function test_document_duplicate_member_evidence_does_not_change_native_selected_metadata(): void

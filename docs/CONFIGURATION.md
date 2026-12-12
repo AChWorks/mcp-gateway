@@ -211,10 +211,15 @@ projection are reported independently in `document_representation.root` and
 counts for distinct loaded reference documents; they do not establish that
 every selected definition is lossy. A native-only fallback retains existing
 available data without claiming typed inspection completed. YAML restores map
-shape through its native parser option; exact JSON number-token inspection is
-not a claim of exact YAML scalar parsing. Definition completeness still means
-the existing definition/reference availability, not lossless representation or
-provider authorization. Specification-assisted assembly uses the existing native
+shape through its native parser option. Array-root reference documents
+admitted through the native YAML parser are separately recognized as JSON
+only by successful decoding within the existing JSON depth; their numeric
+metadata uses the JSON source types while control values remain native.
+If format inspection reaches that depth boundary, the available YAML shape
+is retained with incomplete-inspection evidence. Exact JSON number-token
+inspection is not a claim of exact YAML scalar parsing. Definition completeness
+still means the existing definition/reference availability, not lossless
+representation or provider authorization. Specification-assisted assembly uses the existing native
 control representation. No new rejection, provider request, credential
 forwarding, document byte budget or decoder-depth change is introduced by
 description projection.
