@@ -139,12 +139,18 @@ final class SafeHttpClient
     }
 
     /**
-     * @param  array<string, mixed>  $json
+     * @param  array<string, mixed>|string  $json  Connector-owned values or a validated serialized JSON message.
      * @param  array<string, string>  $headers
      */
-    public function postJson(string $url, array $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, bool $registeredMcpEndpoint = false): SafeHttpResponse
+    public function postJson(string $url, array|string $json, array $headers = [], ?int $responseLimitBytes = null, ?OperationTiming $timing = null, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null, ?OutboundHttpBudget $budget = null, ?PrivateMcpHttpRoute $privateRoute = null, bool $registeredMcpEndpoint = false): SafeHttpResponse
     {
-        return $this->send('POST', $url, $headers, $json, 'json', $responseLimitBytes, $timing, relay: $relay, beforeDispatch: $beforeDispatch, budget: $budget, privateRoute: $privateRoute, registeredEndpoint: $registeredMcpEndpoint);
+        if (is_string($json) && ! json_validate($json)) {
+            throw new OutboundRequestException('invalid_input', 'Prepared JSON request is invalid.', [], true);
+        }
+
+        return $this->send('POST', $url, $headers, $json, is_string($json) ? 'raw_body' : 'json', $responseLimitBytes, $timing,
+            relay: $relay, rawContentType: is_string($json) ? 'application/json' : null, beforeDispatch: $beforeDispatch,
+            budget: $budget, privateRoute: $privateRoute, registeredEndpoint: $registeredMcpEndpoint);
     }
 
     /**

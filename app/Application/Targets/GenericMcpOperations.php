@@ -9,6 +9,7 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpClient;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Mcp\ExactMcpArguments;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
@@ -17,11 +18,16 @@ use App\Support\CorrelationId;
 use App\Support\JsonFidelity;
 use App\Support\OperationDiagnostics;
 use Closure;
+use InvalidArgumentException;
 use JsonException;
 use stdClass;
 use Throwable;
 
-/** Common application operations for one registered Target, never a URL proxy. */
+/**
+ * Common application operations for one registered Target, never a URL proxy.
+ *
+ * @phpstan-type ApplicationProjection array{complete:bool,redacted_values:int,omitted_members:int,json_inspection_incomplete?:bool,numeric_values_as_strings?:bool,duplicate_members_omitted?:bool,structured_result_unavailable?:bool,unavailable_number_values?:int,exact_json_available?:bool,exact_json_unavailable_reason?:string}
+ */
 final readonly class GenericMcpOperations
 {
     private const ARGUMENT_JSON_DEPTH = 64;
@@ -39,13 +45,21 @@ final readonly class GenericMcpOperations
     {
         return $this->run($user, $targetId, GatewayPermission::GenericMcpInspect, 'mcp-tools-list',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($cursor, $search): array {
-                $page = $this->client->page($connection, $guard, $cursor);
+                $messageJson = null;
+                $message = null;
+                $page = $this->client->page($connection, $guard, $cursor,
+                    static function (string $json, stdClass $wire) use (&$messageJson, &$message): void {
+                        $messageJson = $json;
+                        $message = $wire;
+                    });
+                $source = $this->catalogSources($messageJson, $message, count($page['tools']));
                 $tools = [];
                 $issues = [];
                 $loss = ['redacted_values' => 0, 'omitted_members' => 0, 'omitted_tools' => 0];
+                $fidelityLoss = $source['incomplete'] ? ['json_inspection_incomplete' => true] : [];
                 foreach ($page['tools'] as $index => $tool) {
                     $problem = $this->client->schemaProblem($tool, $connection->protocol->isModern());
-                    $projected = $this->projectTool($connection, $tool);
+                    $projected = $this->projectTool($connection, $tool, $source['entries'][$index] ?? null, $source['incomplete']);
                     if ($problem !== null) {
                         $issues[] = ['index' => $index, 'name' => $projected['name'], 'reason' => $problem];
                     }
@@ -63,6 +77,14 @@ final readonly class GenericMcpOperations
                     $projection = $projected['projection'];
                     $loss['redacted_values'] += $projection['redacted_values'];
                     $loss['omitted_members'] += $projection['omitted_members'];
+                    foreach (['json_inspection_incomplete', 'numeric_values_as_strings', 'duplicate_members_omitted', 'structured_result_unavailable'] as $flag) {
+                        if (($projection[$flag] ?? false) === true) {
+                            $fidelityLoss[$flag] = true;
+                        }
+                    }
+                    if (isset($projection['unavailable_number_values'])) {
+                        $fidelityLoss['unavailable_number_values'] = ($fidelityLoss['unavailable_number_values'] ?? 0) + $projection['unavailable_number_values'];
+                    }
                     if ($projected['identity_redacted']) {
                         $loss['omitted_tools']++;
                         $issues[] = ['index' => $index, 'reason' => 'redacted_tool_identity', 'projection' => $projection];
@@ -70,7 +92,11 @@ final readonly class GenericMcpOperations
                         continue;
                     }
                     if (! $projection['complete']) {
-                        $issues[] = ['index' => $index, 'name' => $projected['name'], 'reason' => 'redacted_tool_metadata', 'projection' => $projection];
+                        $redacted = $projection['redacted_values'] > 0 || $projection['omitted_members'] > 0;
+                        $issues[] = ['index' => $index, 'name' => $projected['name'],
+                            'reason' => $redacted ? 'redacted_tool_metadata' : 'json_fidelity_incomplete',
+                            'projection' => $projection,
+                            ...isset($projected['tool_json']) ? ['tool_json' => $projected['tool_json']] : []];
                     }
                     $tools[] = $projected['tool'];
                 }
@@ -80,7 +106,7 @@ final readonly class GenericMcpOperations
 
                 return ['ok' => true, 'tools' => $tools,
                     'catalog_issues' => $issues,
-                    'projection' => ['complete' => array_sum($loss) === 0, ...$loss],
+                    'projection' => ['complete' => array_sum($loss) === 0 && $fidelityLoss === [], ...$loss, ...$fidelityLoss],
                     'next_cursor' => $cursorAvailable ? $next : null,
                     'has_more' => $next !== null, 'cursor_available' => $cursorAvailable,
                     'search_scope' => 'current_page', 'page_complete' => true,
@@ -90,14 +116,45 @@ final readonly class GenericMcpOperations
     }
 
     /**
+     * Recover only the tool entries of an already validated page, in their
+     * original index order, when native decoding lost information. Never
+     * return the entire unfiltered page as a fallback for a single tool.
+     *
+     * @return array{entries:?list<string>,incomplete:bool}
+     */
+    private function catalogSources(?string $messageJson, ?stdClass $message, int $count): array
+    {
+        if (! $this->messageNeedsInspection($messageJson, $message)) {
+            return ['entries' => null, 'incomplete' => false];
+        }
+        $result = $messageJson === null ? null : JsonFidelity::objectMemberJson($messageJson, 'result');
+        $tools = $result === null ? null : JsonFidelity::arrayMemberJson($result, 'tools');
+        $entries = $tools === null ? null : JsonFidelity::arrayElementsJson($tools);
+        $complete = $entries !== null && count($entries) === $count;
+
+        return ['entries' => $complete ? $entries : null, 'incomplete' => ! $complete];
+    }
+
+    private function messageNeedsInspection(?string $messageJson, ?stdClass $message): bool
+    {
+        if ($messageJson === null || $message === null) {
+            return true;
+        }
+        $inspection = JsonFidelity::inspect($messageJson, $message, normalize: false);
+
+        return ! $inspection['inspection_complete'] || $inspection['numeric_values_as_strings'] || $inspection['duplicate_members_omitted'];
+    }
+
+    /**
      * An exact tool name is either safely disclosed or unavailable; a
      * redaction placeholder must never masquerade as a callable identity.
+     * Project only for display, not for native tool selection or routing.
      *
-     * @return array{tool:mixed,name:?string,identity_redacted:bool,projection:array{complete:bool,redacted_values:int,omitted_members:int}}
+     * @return array{tool:mixed,name:?string,identity_redacted:bool,projection:ApplicationProjection,tool_json?:string}
      */
-    private function projectTool(OutboundMcpConnection $connection, mixed $tool): array
+    private function projectTool(OutboundMcpConnection $connection, mixed $tool, ?string $original = null, bool $inspectionIncomplete = false): array
     {
-        $projected = $connection->projectSecrets($tool);
+        $projected = $this->projectValue($connection, $tool, $original, $inspectionIncomplete);
         $name = $tool instanceof stdClass && is_string($tool->name ?? null) ? $tool->name : null;
         $safeTool = $projected['value'];
         $identityRedacted = $name !== null && (
@@ -107,10 +164,16 @@ final readonly class GenericMcpOperations
         if ($identityRedacted && $safeTool instanceof stdClass) {
             unset($safeTool->name);
         }
+        $projection = $projected['projection'];
+        if ($identityRedacted && ($projection['exact_json_available'] ?? false)) {
+            $projection['exact_json_available'] = false;
+            $projection['exact_json_unavailable_reason'] = 'credential_protection';
+        }
 
         return ['tool' => $safeTool, 'name' => $identityRedacted ? null : $name,
             'identity_redacted' => $identityRedacted,
-            'projection' => $this->projectionEvidence($projected)];
+            'projection' => $projection,
+            ...(! $identityRedacted && isset($projected['exact_json']) ? ['tool_json' => $projected['exact_json']] : [])];
     }
 
     /**
@@ -128,12 +191,20 @@ final readonly class GenericMcpOperations
     {
         return $this->run($user, $targetId, GatewayPermission::GenericMcpInspect, 'mcp-tool-detail',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name): array {
-                $tool = $this->client->find($connection, $guard, $name);
+                $original = null;
+                $incomplete = true;
+                $tool = $this->client->find($connection, $guard, $name,
+                    function (?string $json, ?stdClass $wire, int $index, int $count) use (&$original, &$incomplete): void {
+                        $source = $this->catalogSources($json, $wire, $count);
+                        $original = $source['entries'][$index] ?? null;
+                        $incomplete = $source['incomplete'];
+                    });
 
-                $projected = $this->projectTool($connection, $tool);
+                $projected = $this->projectTool($connection, $tool, $original, $incomplete);
 
                 return ['ok' => true, 'tool' => $projected['tool'],
                     'identity_available' => ! $projected['identity_redacted'], 'projection' => $projected['projection'],
+                    ...isset($projected['tool_json']) ? ['tool_json' => $projected['tool_json']] : [],
                     'schema_problem' => $this->client->schemaProblem($tool, $connection->protocol->isModern()),
                     'protocol' => $connection->protocol->value];
             }, $discoveryGuard);
@@ -145,7 +216,7 @@ final readonly class GenericMcpOperations
         return $this->run($user, $targetId, GatewayPermission::GenericMcpExecute, 'mcp-tool-call',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name, $argumentsJson): array {
                 try {
-                    $arguments = json_decode($argumentsJson, false, self::ARGUMENT_JSON_DEPTH, JSON_THROW_ON_ERROR);
+                    $parsed = ExactMcpArguments::parse($argumentsJson, self::ARGUMENT_JSON_DEPTH);
                 } catch (JsonException $exception) {
                     throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input',
                         'arguments_json could not be decoded within the current JSON decoder profile.', [
@@ -153,10 +224,11 @@ final readonly class GenericMcpOperations
                             'request_not_sent' => true,
                             ...OperationDiagnostics::jsonDecodeContext($exception, self::ARGUMENT_JSON_DEPTH),
                         ], previous: $exception);
+                } catch (InvalidArgumentException $exception) {
+                    throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', $exception->getMessage(), previous: $exception);
                 }
-                if (! $arguments instanceof stdClass) {
-                    throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'arguments_json must contain one JSON object.');
-                }
+                $arguments = $parsed['native'];
+                $exactArguments = $parsed['exact'];
                 $tool = $this->client->find($connection, $guard, $name);
                 $messageJson = null;
                 $message = null;
@@ -166,7 +238,7 @@ final readonly class GenericMcpOperations
                 }, $tool, $arguments, static function (string $json, stdClass $wire) use (&$messageJson, &$message): void {
                     $messageJson = $json;
                     $message = $wire;
-                });
+                }, $exactArguments);
                 $failed = ($result['isError'] ?? false) === true;
                 $projection = $this->projectResult($connection, $result, $messageJson, $message);
 
@@ -188,39 +260,42 @@ final readonly class GenericMcpOperations
      */
     private function projectResult(OutboundMcpConnection $connection, array $result, ?string $messageJson, ?stdClass $message): array
     {
-        $value = (object) $result;
-        $evidence = [];
-        $exact = null;
-        $inspection = $messageJson === null || $message === null
-            ? null : JsonFidelity::inspect($messageJson, $message, normalize: false);
-        if ($inspection === null || ! $inspection['inspection_complete']
-            || $inspection['numeric_values_as_strings'] || $inspection['duplicate_members_omitted']) {
-            $rawResult = $messageJson === null ? null : JsonFidelity::objectMemberJson($messageJson, 'result');
-            if ($rawResult === null) {
+        $needsInspection = $this->messageNeedsInspection($messageJson, $message);
+        $original = $needsInspection && $messageJson !== null
+            ? JsonFidelity::objectMemberJson($messageJson, 'result') : null;
+        $projected = $this->projectValue($connection, (object) $result, $original,
+            $needsInspection && $original === null, reuseSecretFreeValue: true);
+
+        return ['result' => $projected['value'], 'projection' => $projected['projection'],
+            ...isset($projected['exact_json']) ? ['result_json' => $projected['exact_json']] : []];
+    }
+
+    /**
+     * One loss-aware application projection for call results and displayed
+     * catalog entries. The original slice is evidence, not a wire authority.
+     * Unavailable numbers do not erase otherwise serializable fields.
+     *
+     * @return array{value:mixed,projection:ApplicationProjection,exact_json?:string}
+     */
+    private function projectValue(OutboundMcpConnection $connection, mixed $value, ?string $original, bool $inspectionIncomplete, bool $reuseSecretFreeValue = false): array
+    {
+        $evidence = $inspectionIncomplete ? ['json_inspection_incomplete' => true] : [];
+        if ($original !== null) {
+            $fidelity = JsonFidelity::inspect($original, $value);
+            if (! $fidelity['inspection_complete']) {
                 $evidence['json_inspection_incomplete'] = true;
-            } else {
-                $fidelity = JsonFidelity::inspect($rawResult, $value);
-                if (! $fidelity['inspection_complete']) {
-                    $evidence['json_inspection_incomplete'] = true;
-                }
-                if ($fidelity['numeric_values_as_strings']) {
-                    $evidence['numeric_values_as_strings'] = true;
-                }
-                if ($fidelity['duplicate_members_omitted']) {
-                    $evidence['duplicate_members_omitted'] = true;
-                }
-                if ($fidelity['inspection_complete']) {
-                    $value = $fidelity['value'];
-                }
-                if ($evidence !== []) {
-                    $exact = $rawResult;
-                }
+            }
+            if ($fidelity['numeric_values_as_strings']) {
+                $evidence['numeric_values_as_strings'] = true;
+            }
+            if ($fidelity['duplicate_members_omitted']) {
+                $evidence['duplicate_members_omitted'] = true;
+            }
+            if ($fidelity['inspection_complete']) {
+                $value = $fidelity['value'];
             }
         }
-
-        // Fresh result graph belongs to this invocation. Ordinary responses
-        // retain the established shape and projection without an extra copy.
-        $projected = $connection->projectSecrets($value, reuseSecretFreeValue: true);
+        $projected = $connection->projectSecrets($value, reuseSecretFreeValue: $reuseSecretFreeValue);
         $projection = $this->projectionEvidence($projected);
         if ($evidence !== []) {
             if (json_encode($projected['value']) === false) {
@@ -234,16 +309,16 @@ final readonly class GenericMcpOperations
                     $evidence['structured_result_unavailable'] = true;
                 }
             }
-            $available = $exact !== null && $projection['complete'] && $connection->canExposeJson($exact);
+            $available = $original !== null && $projection['complete'] && $connection->canExposeJson($original);
             $projection = [...$projection, 'complete' => false, ...$evidence, 'exact_json_available' => $available,
-                ...($available ? [] : ['exact_json_unavailable_reason' => $exact === null
+                ...($available ? [] : ['exact_json_unavailable_reason' => $original === null
                     ? 'original_result_unavailable' : 'credential_protection'])];
 
-            return ['result' => $projected['value'], 'projection' => $projection,
-                ...($available ? ['result_json' => $exact] : [])];
+            return ['value' => $projected['value'], 'projection' => $projection,
+                ...($available ? ['exact_json' => $original] : [])];
         }
 
-        return ['result' => $projected['value'], 'projection' => $projection];
+        return ['value' => $projected['value'], 'projection' => $projection];
     }
 
     /**

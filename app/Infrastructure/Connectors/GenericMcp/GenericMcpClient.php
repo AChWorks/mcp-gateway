@@ -14,6 +14,7 @@ use App\Infrastructure\Http\PrivateMcpHttpRoute;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Infrastructure\Mcp\ExactMcpArguments;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpLineChannel;
@@ -241,34 +242,42 @@ final readonly class GenericMcpClient
      * @return array<string,mixed>
      */
     public function request(OutboundMcpConnection $connection, Closure $guard, string $method,
-        array $params = [], ?array $schema = null, ?Closure $observeMessage = null): array
+        array $params = [], ?array $schema = null, ?Closure $observeMessage = null, ?ExactMcpArguments $exactArguments = null): array
     {
         $id = bin2hex(random_bytes(8));
+        $errorJson = null;
+        $observe = static function (string $json, stdClass $wire) use (&$errorJson, $observeMessage): void {
+            if (property_exists($wire, 'error')) {
+                $errorJson = $json;
+            }
+            $observeMessage?->__invoke($json, $wire);
+        };
         if ($connection->line !== null) {
-            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard, $observeMessage)
+            $wire = $connection->line->exchange($connection->protocol, $method, $params, $id, $guard, $observe, $exactArguments)
                 ?? throw new OutboundMcpFailure('stdio_response_incomplete', 'unknown', 'response', 'Missing downstream MCP response.');
             if (property_exists($wire, 'error')) {
-                throw $this->transport->rpcFailure(null, $connection, $wire->error);
+                throw $this->transport->rpcFailure(null, $connection, $wire->error, messageJson: $errorJson);
             }
 
             return get_object_vars($wire->result);
         }
-        $response = $this->transport->post($connection, $method, $params, $id, $guard, toolSchema: $schema);
+        $response = $this->transport->post($connection, $method, $params, $id, $guard, toolSchema: $schema, exactArguments: $exactArguments);
         $this->transport->requireHttpSuccess($response, $connection, $id);
-        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse, observeMessage: $observeMessage);
+        $wire = $this->transport->decode($response, $id, $connection->protocol, allowCompletedSse: $connection->allowCompletedSse, observeMessage: $observe);
         if (property_exists($wire, 'error')) {
-            throw $this->transport->rpcFailure($response, $connection, $wire->error);
+            throw $this->transport->rpcFailure($response, $connection, $wire->error, messageJson: $errorJson);
         }
 
         return get_object_vars($wire->result);
     }
 
     /** @param Closure():void $guard
+     * @param  (Closure(string,stdClass):void)|null  $observeMessage
      * @return array{tools:list<mixed>,next_cursor:?string}
      */
-    public function page(OutboundMcpConnection $connection, Closure $guard, ?string $cursor = null): array
+    public function page(OutboundMcpConnection $connection, Closure $guard, ?string $cursor = null, ?Closure $observeMessage = null): array
     {
-        $result = $this->request($connection, $guard, 'tools/list', $cursor === null ? [] : ['cursor' => $cursor]);
+        $result = $this->request($connection, $guard, 'tools/list', $cursor === null ? [] : ['cursor' => $cursor], observeMessage: $observeMessage);
         $tools = $result['tools'] ?? null;
         $next = $result['nextCursor'] ?? null;
         if (($connection->protocol->isModern() && ! OutboundMcpTransport::validCacheableResult($result))
@@ -287,39 +296,67 @@ final readonly class GenericMcpClient
      */
     public function schemaProblem(mixed $tool, bool $modern): ?string
     {
+        return $this->checkedSchema($tool, $modern)['problem'];
+    }
+
+    /** @return array{problem:?string,schema:?array<string,mixed>} */
+    private function checkedSchema(mixed $tool, bool $modern): array
+    {
         if (! $tool instanceof stdClass || ! is_string($tool->name ?? null) || $tool->name === ''
             || preg_match('//u', $tool->name) !== 1
             || ! ($tool->inputSchema ?? null) instanceof stdClass
             || ($tool->inputSchema->type ?? null) !== 'object') {
-            return 'invalid_tool_schema';
+            return ['problem' => 'invalid_tool_schema', 'schema' => null];
         }
-        if ($modern && McpHeader::checkAnnotations($this->schema($tool)) !== null) {
-            return 'invalid_header_annotation';
+        if (! $modern) {
+            // Legacy calls do not derive HTTP routing metadata from schemas.
+            return ['problem' => null, 'schema' => null];
         }
 
-        return null;
+        // The native decoder already validated the schema. The SDK needs
+        // associative containers for annotation inspection, not a second
+        // JSON serialization. Unrelated numeric constraints must not erase
+        // valid tools or prevent checking their actual header annotations.
+        $schema = array_map(self::nativeSchemaValue(...), get_object_vars($tool->inputSchema));
+
+        return ['problem' => McpHeader::checkAnnotations($schema) === null ? null : 'invalid_header_annotation',
+            'schema' => $schema];
     }
 
-    /** @return array<string,mixed> */
-    private function schema(stdClass $tool): array
+    private static function nativeSchemaValue(mixed $value): mixed
     {
-        return json_decode(json_encode($tool->inputSchema, JSON_THROW_ON_ERROR), true, 64, JSON_THROW_ON_ERROR);
+        if ($value instanceof stdClass) {
+            $value = get_object_vars($value);
+        }
+
+        return is_array($value) ? array_map(self::nativeSchemaValue(...), $value) : $value;
     }
 
-    /** @param Closure():void $guard */
-    public function find(OutboundMcpConnection $connection, Closure $guard, string $name): stdClass
+    /** @param Closure():void $guard
+     * @param  (Closure(?string,?stdClass,int,int):void)|null  $observeMatch
+     */
+    public function find(OutboundMcpConnection $connection, Closure $guard, string $name, ?Closure $observeMatch = null): stdClass
     {
         $cursor = null;
         $seen = [];
         do {
-            $page = $this->page($connection, $guard, $cursor);
-            $matches = array_values(array_filter($page['tools'],
-                static fn (mixed $tool): bool => $tool instanceof stdClass && ($tool->name ?? null) === $name));
+            $messageJson = null;
+            $message = null;
+            $observeMessage = $observeMatch === null ? null : static function (string $json, stdClass $wire) use (&$messageJson, &$message): void {
+                $messageJson = $json;
+                $message = $wire;
+            };
+            $page = $this->page($connection, $guard, $cursor, $observeMessage);
+            $matches = array_filter($page['tools'],
+                static fn (mixed $tool): bool => $tool instanceof stdClass && ($tool->name ?? null) === $name);
             if (count($matches) > 1) {
                 throw new OutboundMcpFailure('ambiguous_tool_name', 'not_executed', 'catalog', 'The current catalog repeats the selected tool name.');
             }
             if ($matches !== []) {
-                return $matches[0];
+                $index = array_key_first($matches);
+                $observeMatch?->__invoke($messageJson, $message, $index, count($page['tools']));
+
+                return $matches[$index];
             }
             $cursor = $page['next_cursor'];
             if ($cursor !== null) {
@@ -338,15 +375,16 @@ final readonly class GenericMcpClient
      * @param  (Closure(string,stdClass):void)|null  $observeMessage
      * @return array<string,mixed>
      */
-    public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments, ?Closure $observeMessage = null): array
+    public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments, ?Closure $observeMessage = null, ?ExactMcpArguments $exactArguments = null): array
     {
-        if ($this->schemaProblem($tool, $connection->protocol->isModern()) !== null) {
+        $checked = $this->checkedSchema($tool, $connection->protocol->isModern());
+        if ($checked['problem'] !== null) {
             throw new OutboundMcpFailure('unsupported_tool_schema', 'not_executed', 'input',
                 'The selected downstream tool has an invalid schema or header annotation.');
         }
         $result = $this->request($connection, $guard, 'tools/call', [
             'name' => $tool->name, 'arguments' => $arguments,
-        ], $this->schema($tool), $observeMessage);
+        ], $checked['schema'], $observeMessage, $exactArguments);
         $this->transport->assertCompleteToolResult($result, $connection->protocol);
 
         return $result;

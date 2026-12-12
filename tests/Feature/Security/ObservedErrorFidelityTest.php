@@ -56,6 +56,43 @@ final class ObservedErrorFidelityTest extends TestCase
         self::assertSame($safe, OperationDiagnostics::safeContext($safe));
     }
 
+    public function test_unrepresentable_diagnostic_numbers_do_not_erase_other_safe_evidence(): void
+    {
+        $safe = OperationDiagnostics::safeContext([
+            'source_error_code' => -32000,
+            'source_error_details' => [
+                'message' => 'Useful provider context',
+                'measurement' => INF,
+                'nested' => ['measurement' => -INF, 'value' => 42],
+                'password' => 'FIXTURE_PASSWORD_SENTINEL',
+            ],
+        ]);
+
+        self::assertSame(-32000, $safe['source_error_code']);
+        self::assertSame('Useful provider context', $safe['source_error_details']['message']);
+        self::assertNull($safe['source_error_details']['measurement']);
+        self::assertSame(['measurement' => null, 'value' => 42], $safe['source_error_details']['nested']);
+        self::assertSame('[REDACTED]', $safe['source_error_details']['password']);
+        self::assertSame(2, $safe['source_error_details_unavailable_number_values']);
+        self::assertSame($safe, OperationDiagnostics::safeContext($safe));
+        self::assertStringNotContainsString('FIXTURE_PASSWORD_SENTINEL', json_encode($safe, JSON_THROW_ON_ERROR));
+    }
+
+    public function test_numeric_loss_evidence_survives_the_existing_diagnostic_byte_budget(): void
+    {
+        config()->set('activity.diagnostic_details_max_bytes', 1024);
+        $safe = OperationDiagnostics::safeContext([
+            'source_error_details' => ['number' => NAN, 'message' => str_repeat('x', 1500)],
+            'rpc_error_json_projection' => ['json_inspection_incomplete' => true, 'untrusted' => 'SECRET_SENTINEL'],
+        ]);
+
+        self::assertTrue($safe['source_error_details_truncated']);
+        self::assertSame(1024, strlen($safe['source_error_details_excerpt']));
+        self::assertSame(1, $safe['source_error_details_unavailable_number_values']);
+        self::assertSame(['json_inspection_incomplete' => true], $safe['rpc_error_json_projection']);
+        self::assertSame($safe, OperationDiagnostics::safeContext($safe));
+    }
+
     public function test_quoted_password_with_spaces_is_fully_redacted_without_losing_surrounding_php_error(): void
     {
         $text = 'PHP fatal at /srv/blog/wp-content/plugins/sample.php: '

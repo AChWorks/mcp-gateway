@@ -53,6 +53,20 @@ final class JsonFidelity
      */
     public static function objectMemberJson(string $json, string $name): ?string
     {
+        return self::containerMemberJson($json, $name, '{');
+    }
+
+    /** Recover a unique array-valued member of the validated root object. */
+    public static function arrayMemberJson(string $json, string $name): ?string
+    {
+        return self::containerMemberJson($json, $name, '[');
+    }
+
+    private static function containerMemberJson(string $json, string $name, string $opening): ?string
+    {
+        if (($json[strspn($json, " \t\r\n")] ?? '') !== '{') {
+            return null;
+        }
         $depth = 0;
         $matches = 0;
         $pending = false;
@@ -69,7 +83,7 @@ final class JsonFidelity
                     }
                 }
             } elseif ($first === '{' || $first === '[') {
-                if ($depth === 1 && $pending && $first === '{') {
+                if ($depth === 1 && $pending && $first === $opening) {
                     $start = $position;
                 }
                 $depth++;
@@ -85,6 +99,49 @@ final class JsonFidelity
 
         return $tokens->getReturn() && $matches === 1 && $start !== null && $end !== null
             ? substr($json, $start, $end - $start) : null;
+    }
+
+    /**
+     * Original slices of a validated root list, aligned with native indices.
+     * Only needed for display evidence on a lossy catalog page. A single
+     * scan preserves nested objects, primitive entries and quoted delimiters.
+     *
+     * @return list<string>|null
+     */
+    public static function arrayElementsJson(string $json): ?array
+    {
+        if (($json[strspn($json, " \t\r\n")] ?? '') !== '[') {
+            return null;
+        }
+        $depth = 0;
+        $start = null;
+        $elements = [];
+        $tokens = ValidatedJsonTokens::scan($json, '{}[],', strings: false);
+        foreach ($tokens as $position => $offset) {
+            $text = $json[$position];
+            if ($text === '[' || $text === '{') {
+                if ($depth === 0) {
+                    if ($text !== '[') {
+                        return null;
+                    }
+                    $start = $offset;
+                }
+                $depth++;
+            } elseif ($text === ']' || $text === '}') {
+                if ($depth === 1 && $text === ']' && $start !== null) {
+                    $last = trim(substr($json, $start, $position - $start));
+                    if ($last !== '') {
+                        $elements[] = $last;
+                    }
+                }
+                $depth--;
+            } elseif ($text === ',' && $depth === 1 && $start !== null) {
+                $elements[] = trim(substr($json, $start, $position - $start));
+                $start = $offset;
+            }
+        }
+
+        return $tokens->getReturn() && $start !== null && $depth === 0 ? $elements : null;
     }
 
     /**

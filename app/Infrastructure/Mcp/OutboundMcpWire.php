@@ -32,6 +32,33 @@ final class OutboundMcpWire
         return $payload;
     }
 
+    /**
+     * Serialize the SDK-stamped request, retaining only its already validated
+     * application arguments exactly when native numeric encoding is lossy.
+     * The method, id, name and metadata still come from the normal envelope.
+     *
+     * @param  array<string,mixed>  $payload
+     */
+    public static function encodeRequest(array $payload, ?ExactMcpArguments $exact = null): string
+    {
+        if ($exact === null) {
+            return json_encode($payload, JSON_THROW_ON_ERROR);
+        }
+
+        $params = $payload['params'] ?? null;
+        if (($payload['method'] ?? null) !== 'tools/call' || ! is_array($params)
+            || ($params['arguments'] ?? null) !== $exact->native) {
+            throw new \LogicException('Exact arguments require a native tool-call envelope.');
+        }
+        unset($params['arguments'], $payload['params']);
+        $root = json_encode((object) $payload, JSON_THROW_ON_ERROR);
+        $members = json_encode((object) $params, JSON_THROW_ON_ERROR);
+
+        // Only append a known object member to native-encoded objects.
+        return substr($root, 0, -1).',"params":'.substr($members, 0, -1)
+            .($params === [] ? '' : ',').'"arguments":'.$exact->json.'}}';
+    }
+
     /** @param array<string,mixed> $details */
     public static function response(mixed $wire, int|string $id, array $details = []): stdClass
     {

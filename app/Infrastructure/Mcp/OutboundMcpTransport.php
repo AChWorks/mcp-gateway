@@ -7,6 +7,7 @@ use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
 use App\Support\DiagnosticRedactor;
+use App\Support\JsonFidelity;
 use App\Support\OperationDiagnostics;
 use App\Support\OperationTiming;
 use Closure;
@@ -53,6 +54,7 @@ final readonly class OutboundMcpTransport
         ?OperationTiming $timing = null,
         ?int $requestLimit = null,
         ?array $toolSchema = null,
+        ?ExactMcpArguments $exactArguments = null,
     ): SafeHttpResponse {
         $payload = OutboundMcpWire::request($connection->protocol, $method, $params, $id);
         $headers = $this->headers($connection);
@@ -69,17 +71,40 @@ final readonly class OutboundMcpTransport
             // semantics of schema-mirrored arguments, not PHP object identity.
             // No duplicate argument encoding for calls without annotations
             // (notably the WordPress provider wrapper and its large payloads).
-            if ($toolSchema !== null && McpHeader::annotations($toolSchema) !== []) {
+            $hasMirroredArguments = $toolSchema !== null && McpHeader::annotations($toolSchema) !== [];
+            if ($hasMirroredArguments) {
                 try {
                     $headerPayload['params']['arguments'] = json_decode(
-                        json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
+                        $exactArguments->json ?? json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
                         true, 512, JSON_THROW_ON_ERROR,
                     );
                 } catch (JsonException $exception) {
                     throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', ['request_not_sent' => true], previous: $exception);
                 }
             }
-            $headers = [...$headers, ...(new HeaderFactory($catalog))->forMessage($headerPayload, $connection->protocol)];
+            $factory = new HeaderFactory($catalog);
+            $mirrored = $factory->forMessage($headerPayload, $connection->protocol);
+            if ($exactArguments !== null && $hasMirroredArguments) {
+                // Required routing metadata must remain consistent with
+                // the original application values. Compare using the same
+                // SDK factory; never dispatch the alternate projection.
+                $exactHeaderPayload = $headerPayload;
+                $exactHeaderPayload['params']['arguments'] = json_decode(
+                    json_encode($exactArguments->numericProjection, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR,
+                );
+                if ($factory->forMessage($exactHeaderPayload, $connection->protocol) !== $mirrored) {
+                    // The pinned SDK cannot form the required header for
+                    // this exact value. Do not silently fall back to a
+                    // rounded request, or fabricate routing metadata.
+                    throw new OutboundMcpFailure('unsupported_argument_representation', 'not_executed', 'input',
+                        'The current SDK cannot represent a required MCP parameter header faithfully.', [
+                            'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                            'request_not_sent' => true,
+                            'source_error_message' => 'Required MCP parameter header cannot represent the supplied numeric value with the current SDK.',
+                        ]);
+                }
+            }
+            $headers = [...$headers, ...$mirrored];
         }
 
         foreach ($headers as $value) {
@@ -88,19 +113,18 @@ final readonly class OutboundMcpTransport
             }
         }
 
-        if ($requestLimit !== null) {
-            try {
-                $length = strlen(json_encode($payload, JSON_THROW_ON_ERROR));
-            } catch (JsonException $exception) {
-                throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', previous: $exception);
-            }
-            if ($length > $requestLimit) {
-                throw $this->failure('request_too_large', 'input', false);
-            }
+        try {
+            $encoded = $exactArguments === null ? null : OutboundMcpWire::encodeRequest($payload, $exactArguments);
+            $length = $requestLimit === null ? null : strlen($encoded ?? json_encode($payload, JSON_THROW_ON_ERROR));
+        } catch (JsonException $exception) {
+            throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', previous: $exception);
+        }
+        if ($requestLimit !== null && $length !== null && $length > $requestLimit) {
+            throw $this->failure('request_too_large', 'input', false);
         }
 
         try {
-            $response = $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
+            $response = $this->http->postJson($connection->resourceUrl, $encoded ?? $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
             $connection->observeResponse($response);
 
             return $response;
@@ -405,9 +429,15 @@ final readonly class OutboundMcpTransport
         $evidence = [];
         if ($id !== null) {
             try {
-                $wire = $this->decode($response, $id, $connection->protocol, $stage, $connection->allowCompletedSse);
+                $messageJson = null;
+                $wire = $this->decode($response, $id, $connection->protocol, $stage, $connection->allowCompletedSse,
+                    static function (string $json, stdClass $wire) use (&$messageJson): void {
+                        if (property_exists($wire, 'error')) {
+                            $messageJson = $json;
+                        }
+                    });
                 if (property_exists($wire, 'error')) {
-                    $evidence = $this->rpcEvidence($wire->error, $connection);
+                    $evidence = $this->rpcEvidence($wire->error, $connection, $messageJson);
                 }
             } catch (OutboundMcpFailure) {
                 // A non-JSON or malformed HTTP rejection remains an HTTP
@@ -431,7 +461,7 @@ final readonly class OutboundMcpTransport
         );
     }
 
-    public function rpcFailure(?SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation'): OutboundMcpFailure
+    public function rpcFailure(?SafeHttpResponse $response, OutboundMcpConnection $connection, stdClass $error, string $stage = 'operation', ?string $messageJson = null): OutboundMcpFailure
     {
         // A JSON-RPC error attests a reported failure, not rollback of a
         // possibly dispatched application effect. Only actual profile
@@ -442,7 +472,7 @@ final readonly class OutboundMcpTransport
             $error->code === -32022 ? 'unsupported_protocol' : 'downstream_rpc_error',
             'unknown', $profile ? 'protocol' : 'operation', 'Downstream MCP returned a JSON-RPC error.',
             [
-                ...$this->rpcEvidence($error, $connection), ...($response === null ? [] : ['http_status' => $response->status]),
+                ...$this->rpcEvidence($error, $connection, $messageJson), ...($response === null ? [] : ['http_status' => $response->status]),
                 'failure_origin' => 'downstream_mcp', 'failure_stage' => $stage, 'request_not_sent' => false,
             ],
             upstreamRequestId: $response === null ? null : $this->responseRequestId($response, $connection),
@@ -450,14 +480,39 @@ final readonly class OutboundMcpTransport
     }
 
     /** @return array<string,mixed> */
-    private function rpcEvidence(stdClass $error, OutboundMcpConnection $connection): array
+    private function rpcEvidence(stdClass $error, OutboundMcpConnection $connection, ?string $messageJson = null): array
     {
+        $data = $error->data ?? null;
+        $projection = [];
+        if ($messageJson !== null) {
+            // Inspect the unique, validated error object for diagnostic
+            // display only. Never replace native error code or message,
+            // or retain raw error bytes in Activity or logs.
+            $original = JsonFidelity::objectMemberJson($messageJson, 'error');
+            if ($original === null) {
+                $projection['json_inspection_incomplete'] = true;
+            } else {
+                $fidelity = JsonFidelity::inspect($original, $error);
+                foreach (['numeric_values_as_strings', 'duplicate_members_omitted'] as $flag) {
+                    if ($fidelity[$flag]) {
+                        $projection[$flag] = true;
+                    }
+                }
+                if (! $fidelity['inspection_complete']) {
+                    $projection['json_inspection_incomplete'] = true;
+                } elseif ($fidelity['value'] instanceof stdClass) {
+                    $data = $fidelity['value']->data ?? null;
+                }
+            }
+        }
+
         return [
             'rpc_code' => $error->code,
             ...OperationDiagnostics::safeContext([
                 'source_error_code' => $error->code,
                 'source_error_message' => $connection->redactSecrets($error->message),
-                ...(property_exists($error, 'data') ? ['source_error_details' => $connection->redactSecrets($error->data)] : []),
+                ...(property_exists($error, 'data') ? ['source_error_details' => $connection->redactSecrets($data)] : []),
+                'rpc_error_json_projection' => $projection,
             ]),
         ];
     }

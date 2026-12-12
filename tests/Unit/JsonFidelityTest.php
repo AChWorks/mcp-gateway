@@ -71,4 +71,31 @@ final class JsonFidelityTest extends TestCase
         self::assertNull(JsonFidelity::objectMemberJson('{"result":[{"x":2}]}', 'result'));
         self::assertNull(JsonFidelity::objectMemberJson('{"other":{"result":{}}}', 'result'));
     }
+
+    public function test_original_list_entries_preserve_indices_nested_values_and_exact_text(): void
+    {
+        $elements = ['{"nested":[1,{"name":"a ] , } b"}],"quantity":9223372036854775809}', 'null', '42', '"quoted , ]"', '[]', '{}'];
+        $list = '['.implode(", \n ", $elements).']';
+        $root = '{"other":{"items":[]},"items":'.$list.',"tail":{}}';
+        self::assertSame($list, JsonFidelity::arrayMemberJson($root, 'items'));
+        self::assertSame($elements, JsonFidelity::arrayElementsJson($list));
+        self::assertSame([], JsonFidelity::arrayElementsJson('[ ]'));
+        self::assertNull(JsonFidelity::arrayMemberJson('{"items":[],"items":[1]}', 'items'));
+        self::assertNull(JsonFidelity::arrayMemberJson('{"items":{}}', 'items'));
+        self::assertNull(JsonFidelity::arrayElementsJson('{"items":[]}'));
+        self::assertNull(JsonFidelity::arrayElementsJson('"ordinary"'));
+        self::assertNull(JsonFidelity::arrayElementsJson('null'));
+        self::assertNull(JsonFidelity::objectMemberJson('[{"result":{}}]', 'result'));
+    }
+
+    public function test_unavailable_native_numbers_do_not_erase_serializable_siblings(): void
+    {
+        $native = json_decode('{"valid":42,"nested":{"unavailable":1e400,"kept":"data"},"list":[1,-1e400,2],"empty":{}}');
+        $count = 0;
+        $safe = JsonFidelity::replaceNonFinite($native, $count);
+        self::assertSame(2, $count);
+        self::assertSame('{"valid":42,"nested":{"unavailable":null,"kept":"data"},"list":[1,null,2],"empty":{}}',
+            json_encode($safe, JSON_THROW_ON_ERROR));
+        self::assertTrue(is_infinite($native->nested->unavailable));
+    }
 }

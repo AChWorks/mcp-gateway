@@ -82,9 +82,21 @@ final readonly class GenericMcpCapabilityProvider implements CapabilityProvider
         $next = $result['next_cursor'];
         $unavailable = ($result['has_more'] ?? false) && ($result['cursor_available'] ?? false) !== true;
 
+        $evidence = array_intersect_key($result, array_flip(['projection', 'catalog_issues', 'protocol', 'diagnostic_reference']));
+        // Progressive discovery is a summary of potentially filtered
+        // capabilities. Keep the diagnostic, not a second full tool schema;
+        // the exact selected metadata remains available through detail.
+        foreach ($evidence['catalog_issues'] as &$issue) {
+            if (isset($issue['tool_json'])) {
+                unset($issue['tool_json']);
+                $issue['exact_json_location'] = 'mcp-tool-detail';
+            }
+        }
+        unset($issue);
+
         return new CapabilityPage($entries, is_string($next) ? $next : null, $complete && ! $unavailable,
             $unavailable ? 'cursor_unavailable' : ($complete ? 'available' : 'projection_incomplete'),
-            array_intersect_key($result, array_flip(['projection', 'catalog_issues', 'protocol', 'diagnostic_reference'])));
+            $evidence);
     }
 
     public function detail(User $user, Target $target, array $identity, Closure $guard): array

@@ -388,6 +388,48 @@ final class SshPrivateMcpFixtureTest extends TestCase
         self::assertSame(hash('sha256', $data->text), hash('sha256', $original->structuredContent->text));
         self::assertTrue(is_infinite($original->structuredContent->overflow));
         self::assertSame($effects + 1, $this->eventCount('effect'));
+
+        // The peer's native Python integer is exact. Verify the original
+        // input number survived the actual registered transport and the
+        // return projection; a rounded JSON float cannot pass this echo.
+        $echo = $this->executeObserved($this->owner, $target, 'fixture.echo',
+            '{"quantity":9223372036854775809,"emptyObject":{},"emptyList":[]}', expectForward: $transport === 'http');
+        self::assertTrue($echo['ok'], json_encode($echo, JSON_THROW_ON_ERROR));
+        self::assertSame('9223372036854775809', $echo['result']->structuredContent->arguments->quantity);
+        self::assertSame('{"quantity":"9223372036854775809","emptyObject":{},"emptyList":[]}',
+            json_encode($echo['result']->structuredContent->arguments, JSON_THROW_ON_ERROR));
+        self::assertTrue($echo['projection']['exact_json_available']);
+        self::assertStringContainsString('"quantity": 9223372036854775809', $echo['result_json']);
+        self::assertSame($effects + 2, $this->eventCount('effect'));
+    }
+
+    #[DataProvider('errorTransports')]
+    public function test_real_private_rpc_error_preserves_numeric_diagnostics(string $transport): void
+    {
+        $parent = $transport === 'stdio'
+            ? $this->parentTarget('password')
+            : $this->parentTarget('password', http: 'unix');
+        $target = $transport === 'stdio'
+            ? app(GenericMcpTargetAdapter::class)->register($this->scenarioFields($parent), $this->owner)
+            : $this->httpScenario($parent, true);
+        app(GenericMcpTargetAdapter::class)->test($target);
+
+        $effects = $this->eventCount('effect');
+        $secret = $transport === 'http' ? 'private-fixture-token' : $this->env('SSH_FIXTURE_PASSWORD');
+        $result = $this->executeObserved($this->owner, $target, 'fixture.rpc_error',
+            json_encode(['echo' => $secret], JSON_THROW_ON_ERROR), expectForward: $transport === 'http');
+        self::assertFalse($result['ok']);
+        self::assertSame('downstream_rpc_error', $result['error']);
+        self::assertSame('unknown', $result['outcome']);
+        self::assertFalse($result['retry_safe']);
+        self::assertSame($effects + 1, $this->eventCount('effect'));
+        $diagnostic = $this->retainedDiagnostic($result);
+        self::assertSame(-32000, $diagnostic['source_error_code']);
+        self::assertSame(['numeric_values_as_strings' => true], $diagnostic['rpc_error_json_projection']);
+        self::assertSame(['quantity' => '9223372036854775809', 'ordinary' => 42, 'echo' => '[redacted]'],
+            $diagnostic['source_error_details']);
+        self::assertSame($diagnostic['source_error_details'], $result['diagnostics']['source_error_details']);
+        self::assertStringNotContainsString($secret, json_encode($result, JSON_THROW_ON_ERROR));
     }
 
     #[DataProvider('errorTransports')]
