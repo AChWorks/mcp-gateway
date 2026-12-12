@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Infrastructure\Mcp;
 
+use App\Infrastructure\Mcp\ExactMcpArguments;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpLineChannel;
 use Mcp\Schema\Enum\ProtocolVersion;
@@ -74,6 +75,51 @@ final class OutboundMcpLineChannelTest extends TestCase
                 $observed[] = [$json, $value];
             });
         self::assertSame([[$message, $wire]], $observed);
+    }
+
+    public static function exactInputProfiles(): array
+    {
+        return [[ProtocolVersion::V2026_07_28], [ProtocolVersion::V2025_11_25]];
+    }
+
+    #[DataProvider('exactInputProfiles')]
+    public function test_validated_exact_application_numbers_remain_in_one_stdio_frame(ProtocolVersion $protocol): void
+    {
+        $arguments = "{\r\n".'"quantity":9223372036854775809,"decimal":0.123456789012345678901,"escaped":"line\\ntext","list":[]'."\r\n}";
+        $parsed = ExactMcpArguments::parse($arguments, 64);
+        self::assertNotNull($parsed['exact']);
+        $frames = [];
+        $channel = new OutboundMcpLineChannel(
+            static function (string $frame) use (&$frames): void {
+                $frames[] = $frame;
+            },
+            static fn (): string => '{"jsonrpc":"2.0","id":1,"result":{}}'."\n",
+            1024, hrtime(true) + 2_000_000_000,
+        );
+        $wire = $channel->exchange($protocol, 'tools/call', [
+            'name' => 'fixture.read', 'arguments' => $parsed['native'],
+        ], 1, static fn () => null, exactArguments: $parsed['exact']);
+        self::assertInstanceOf(stdClass::class, $wire);
+        self::assertCount(1, $frames);
+        self::assertSame(1, substr_count($frames[0], "\n"));
+        self::assertStringNotContainsString("\r", $frames[0]);
+        self::assertStringContainsString('"arguments":'.str_replace(["\r", "\n"], '', $arguments), $frames[0]);
+        $request = json_decode($frames[0], false, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('tools/call', $request->method);
+        self::assertSame('fixture.read', $request->params->name);
+        self::assertSame(1, $request->id);
+        if ($protocol->isModern()) {
+            self::assertSame('2026-07-28', $request->params->_meta->{'io.modelcontextprotocol/protocolVersion'});
+        } else {
+            self::assertFalse(property_exists($request->params, '_meta'));
+        }
+    }
+
+    public function test_exact_input_candidate_is_not_created_for_ordinary_or_ambiguous_objects(): void
+    {
+        foreach (['{"amount":42,"list":[]}', '{"amount":9223372036854775809,"amount":2}'] as $json) {
+            self::assertNull(ExactMcpArguments::parse($json, 64)['exact']);
+        }
     }
 
     public function test_frame_budget_is_per_message_not_per_network_chunk(): void

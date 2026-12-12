@@ -53,6 +53,7 @@ final readonly class OutboundMcpTransport
         ?OperationTiming $timing = null,
         ?int $requestLimit = null,
         ?array $toolSchema = null,
+        ?ExactMcpArguments $exactArguments = null,
     ): SafeHttpResponse {
         $payload = OutboundMcpWire::request($connection->protocol, $method, $params, $id);
         $headers = $this->headers($connection);
@@ -69,17 +70,39 @@ final readonly class OutboundMcpTransport
             // semantics of schema-mirrored arguments, not PHP object identity.
             // No duplicate argument encoding for calls without annotations
             // (notably the WordPress provider wrapper and its large payloads).
-            if ($toolSchema !== null && McpHeader::annotations($toolSchema) !== []) {
+            $hasMirroredArguments = $toolSchema !== null && McpHeader::annotations($toolSchema) !== [];
+            if ($hasMirroredArguments) {
                 try {
                     $headerPayload['params']['arguments'] = json_decode(
-                        json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
+                        $exactArguments?->json ?? json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR),
                         true, 512, JSON_THROW_ON_ERROR,
                     );
                 } catch (JsonException $exception) {
                     throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', ['request_not_sent' => true], previous: $exception);
                 }
             }
-            $headers = [...$headers, ...(new HeaderFactory($catalog))->forMessage($headerPayload, $connection->protocol)];
+            $factory = new HeaderFactory($catalog);
+            $mirrored = $factory->forMessage($headerPayload, $connection->protocol);
+            if ($exactArguments !== null && $hasMirroredArguments) {
+                // Do not select the exact numeric profile when it would
+                // produce different mirrored headers under the current SDK.
+                // Unrepresentable mirrored values require a separate contract.
+                $exactHeaderPayload = $headerPayload;
+                $exactHeaderPayload['params']['arguments'] = json_decode(
+                    json_encode($exactArguments->numericProjection, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR,
+                );
+                if ($factory->forMessage($exactHeaderPayload, $connection->protocol) !== $mirrored) {
+                    $exactArguments = null;
+                    // The native profile retains its established encoder
+                    // validation when exact mirroring is unavailable.
+                    try {
+                        json_encode($params['arguments'] ?? (object) [], JSON_THROW_ON_ERROR);
+                    } catch (JsonException $exception) {
+                        throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', ['request_not_sent' => true], previous: $exception);
+                    }
+                }
+            }
+            $headers = [...$headers, ...$mirrored];
         }
 
         foreach ($headers as $value) {
@@ -88,19 +111,18 @@ final readonly class OutboundMcpTransport
             }
         }
 
-        if ($requestLimit !== null) {
-            try {
-                $length = strlen(json_encode($payload, JSON_THROW_ON_ERROR));
-            } catch (JsonException $exception) {
-                throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', previous: $exception);
-            }
-            if ($length > $requestLimit) {
-                throw $this->failure('request_too_large', 'input', false);
-            }
+        try {
+            $encoded = $exactArguments === null ? null : OutboundMcpWire::encodeRequest($payload, $exactArguments);
+            $length = $requestLimit === null ? null : strlen($encoded ?? json_encode($payload, JSON_THROW_ON_ERROR));
+        } catch (JsonException $exception) {
+            throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'Downstream MCP input cannot be encoded as JSON.', previous: $exception);
+        }
+        if ($requestLimit !== null && $length !== null && $length > $requestLimit) {
+            throw $this->failure('request_too_large', 'input', false);
         }
 
         try {
-            $response = $this->http->postJson($connection->resourceUrl, $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
+            $response = $this->http->postJson($connection->resourceUrl, $encoded ?? $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
             $connection->observeResponse($response);
 
             return $response;

@@ -312,7 +312,13 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame($legacy ? 3 : 0, $deletes);
     }
 
-    public function test_credential_replacement_between_live_catalog_and_call_fences_old_effect(): void
+    public static function ordinaryAndPreciseArguments(): array
+    {
+        return [['{}'], ['{"amount":9223372036854775809}']];
+    }
+
+    #[DataProvider('ordinaryAndPreciseArguments')]
+    public function test_credential_replacement_between_live_catalog_and_call_fences_old_effect(string $arguments): void
     {
         $owner = $this->owner();
         $target = $this->register();
@@ -347,17 +353,18 @@ final class GenericMcpTargetTest extends TestCase
         });
         $adapter->test($target);
         $replace = true;
-        $rejected = $operations->execute($owner, 'mcp-demo', 'fixture.write');
+        $rejected = $operations->execute($owner, 'mcp-demo', 'fixture.write', $arguments);
         self::assertSame('not_executed', $rejected['outcome']);
         self::assertSame('target_changed', $rejected['error']);
         self::assertSame(0, $calls);
         self::assertSame('disconnected', $target->fresh()->getRawOriginal('connection_state'));
         $adapter->test($target->fresh());
-        self::assertTrue($operations->execute($owner, 'mcp-demo', 'fixture.write')['ok']);
+        self::assertTrue($operations->execute($owner, 'mcp-demo', 'fixture.write', $arguments)['ok']);
         self::assertSame(1, $calls);
     }
 
-    public function test_uncertain_effect_is_not_replayed_and_is_not_reported_as_a_safe_retry(): void
+    #[DataProvider('ordinaryAndPreciseArguments')]
+    public function test_uncertain_effect_is_not_replayed_and_is_not_reported_as_a_safe_retry(string $arguments): void
     {
         $owner = $this->owner();
         $target = $this->register('none');
@@ -380,7 +387,7 @@ final class GenericMcpTargetTest extends TestCase
             ]], 200, ['Content-Type' => 'application/json']);
         });
         app(GenericMcpTargetAdapter::class)->test($target);
-        $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.write');
+        $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.write', $arguments);
         self::assertFalse($result['ok']);
         self::assertSame('unknown', $result['outcome']);
         self::assertSame('network_failure', $result['error']);
@@ -471,6 +478,69 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame($providerText, $result['result']->content[0]->text);
         self::assertSame(json_encode($data, JSON_THROW_ON_ERROR), json_encode($result['result']->structuredContent, JSON_THROW_ON_ERROR));
         self::assertSame(['complete' => true, 'redacted_values' => 0, 'omitted_members' => 0], $result['projection']);
+    }
+
+    public static function exactArgumentProfiles(): array
+    {
+        return [
+            'modern unmirrored' => [false, false],
+            'modern unaffected string mirror' => [false, true],
+            'legacy HTTP' => [true, false],
+        ];
+    }
+
+    #[DataProvider('exactArgumentProfiles')]
+    public function test_exact_application_numbers_reach_registered_http_peer_without_changing_routing(bool $legacy, bool $mirrored): void
+    {
+        $owner = $this->owner();
+        $endpoint = 'https://peer.example.test/mcp/?tenant=a%2fb&tag=one&tag=two';
+        $target = $this->register(endpoint: $endpoint);
+        $calls = 0;
+        $arguments = '{ "quantity":9223372036854775809,"decimal":0.123456789012345678901,"overflow":1e400,'
+            .'"label":"local-fixture","object":{},"list":[],"escaped":"line\\ntext" }';
+        $schema = ['type' => 'object'];
+        if ($mirrored) {
+            $schema['properties'] = ['label' => ['type' => 'string', 'x-mcp-header' => 'Label']];
+        }
+        Http::fake(function (Request $request) use ($endpoint, $schema, $legacy, $mirrored, $arguments, &$calls) {
+            self::assertSame($endpoint, $request->url());
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-secret-one'));
+            $wire = json_decode($request->body(), false, 512, JSON_THROW_ON_ERROR);
+            if ($legacy && $wire->method === 'server/discover') {
+                return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                    'error' => ['code' => -32601, 'message' => 'Method not found']], 200, ['Content-Type' => 'application/json']);
+            }
+            if ($wire->method === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
+            if ($wire->method === 'tools/call') {
+                $calls++;
+                self::assertSame('fixture.read', $wire->params->name);
+                self::assertSame('2.0', $wire->jsonrpc);
+                self::assertSame(! $legacy, $request->hasHeader('Mcp-Name', 'fixture.read'));
+                self::assertSame($mirrored, $request->hasHeader('Mcp-Param-Label', 'local-fixture'));
+                self::assertStringContainsString('"arguments":'.$arguments, $request->body());
+                self::assertSame('{}', json_encode($wire->params->arguments->object));
+                self::assertSame('[]', json_encode($wire->params->arguments->list));
+                self::assertSame("line\ntext", $wire->params->arguments->escaped);
+            }
+            $result = match ($wire->method) {
+                'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
+                'initialize' => ['protocolVersion' => '2025-11-25', 'capabilities' => (object) [], 'serverInfo' => ['name' => 'fixture', 'version' => '1']],
+                'tools/list' => ['tools' => [['name' => 'fixture.read', 'inputSchema' => $schema]]],
+                'tools/call' => ['content' => [], 'structuredContent' => ['received' => true]],
+            };
+
+            return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                'result' => $legacy ? $result : ['resultType' => 'complete', 'cacheScope' => 'private', 'ttlMs' => 0, ...$result]],
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $result = app(GenericMcpOperations::class)->execute($owner, 'mcp-demo', 'fixture.read', $arguments);
+        self::assertTrue($result['ok'], json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertSame('completed', $result['outcome']);
+        self::assertSame($legacy ? '2025-11-25' : '2026-07-28', $result['protocol']);
+        self::assertSame(1, $calls);
     }
 
     public static function resultFidelityProfiles(): array

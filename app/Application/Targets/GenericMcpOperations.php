@@ -9,6 +9,7 @@ use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpClient;
 use App\Infrastructure\Connectors\GenericMcp\GenericMcpTargetConfig;
+use App\Infrastructure\Mcp\ExactMcpArguments;
 use App\Infrastructure\Mcp\OutboundMcpConnection;
 use App\Infrastructure\Mcp\OutboundMcpFailure;
 use App\Infrastructure\Mcp\OutboundMcpTransport;
@@ -17,6 +18,7 @@ use App\Support\CorrelationId;
 use App\Support\JsonFidelity;
 use App\Support\OperationDiagnostics;
 use Closure;
+use InvalidArgumentException;
 use JsonException;
 use stdClass;
 use Throwable;
@@ -145,7 +147,7 @@ final readonly class GenericMcpOperations
         return $this->run($user, $targetId, GatewayPermission::GenericMcpExecute, 'mcp-tool-call',
             function (OutboundMcpConnection $connection, Closure $guard, Closure $markCall) use ($name, $argumentsJson): array {
                 try {
-                    $arguments = json_decode($argumentsJson, false, self::ARGUMENT_JSON_DEPTH, JSON_THROW_ON_ERROR);
+                    $parsed = ExactMcpArguments::parse($argumentsJson, self::ARGUMENT_JSON_DEPTH);
                 } catch (JsonException $exception) {
                     throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input',
                         'arguments_json could not be decoded within the current JSON decoder profile.', [
@@ -153,10 +155,11 @@ final readonly class GenericMcpOperations
                             'request_not_sent' => true,
                             ...OperationDiagnostics::jsonDecodeContext($exception, self::ARGUMENT_JSON_DEPTH),
                         ], previous: $exception);
+                } catch (InvalidArgumentException $exception) {
+                    throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', $exception->getMessage(), previous: $exception);
                 }
-                if (! $arguments instanceof stdClass) {
-                    throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input', 'arguments_json must contain one JSON object.');
-                }
+                $arguments = $parsed['native'];
+                $exactArguments = $parsed['exact'];
                 $tool = $this->client->find($connection, $guard, $name);
                 $messageJson = null;
                 $message = null;
@@ -166,7 +169,7 @@ final readonly class GenericMcpOperations
                 }, $tool, $arguments, static function (string $json, stdClass $wire) use (&$messageJson, &$message): void {
                     $messageJson = $json;
                     $message = $wire;
-                });
+                }, $exactArguments);
                 $failed = ($result['isError'] ?? false) === true;
                 $projection = $this->projectResult($connection, $result, $messageJson, $message);
 

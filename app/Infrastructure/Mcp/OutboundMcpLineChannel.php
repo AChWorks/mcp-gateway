@@ -46,7 +46,7 @@ final class OutboundMcpLineChannel
      * @param  (Closure(string,stdClass):void)|null  $observeMessage
      */
     public function exchange(ProtocolVersion $protocol, string $method, array $params, int|string|null $id,
-        Closure $beforeDispatch, ?Closure $observeMessage = null): ?stdClass
+        Closure $beforeDispatch, ?Closure $observeMessage = null, ?ExactMcpArguments $exactArguments = null): ?stdClass
     {
         if ($this->retired) {
             throw $this->failure('stdio_channel_unavailable', false, 'transport');
@@ -54,7 +54,7 @@ final class OutboundMcpLineChannel
         $this->assertDeadline(false);
         $this->consumeBufferedNotifications();
         try {
-            $frame = json_encode(OutboundMcpWire::request($protocol, $method, $params, $id), JSON_THROW_ON_ERROR)."\n";
+            $frame = OutboundMcpWire::encodeRequest(OutboundMcpWire::request($protocol, $method, $params, $id), $exactArguments)."\n";
         } catch (JsonException $exception) {
             throw new OutboundMcpFailure('invalid_arguments', 'not_executed', 'input',
                 'Downstream MCP input cannot be encoded as JSON.', ['request_not_sent' => true], previous: $exception);
