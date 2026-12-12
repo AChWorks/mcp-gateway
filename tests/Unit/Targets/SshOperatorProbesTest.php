@@ -61,6 +61,53 @@ final class SshOperatorProbesTest extends TestCase
         ])['status']);
     }
 
+    public function test_native_unit_names_fit_all_operator_commands_without_rewriting_the_identifier(): void
+    {
+        $long = 'fixture@'.str_repeat('a', 255 - strlen('fixture@.service')).'.service';
+        foreach (['fixture.service',
+            substr($long, 0, 192).'.service',
+            substr($long, 0, 193).'.service',
+            substr($long, 0, 246).'.service',
+            $long, 'fixture@daily\x2dbackup.service'] as $service) {
+            self::assertTrue(SshOperatorProbes::serviceNameValid($service), $service);
+            self::assertStringContainsString('systemctl is-active -- '.escapeshellarg($service),
+                SshOperatorProbes::systemScript(['service'], $service));
+            self::assertStringContainsString('--unit='.escapeshellarg($service),
+                SshOperatorProbes::journalScript($service, null, null, null, null, 3));
+        }
+
+        foreach ([$long.'a', '--fixture', 'fixture@daily\x2.service', 'fixture@daily\qbackup.service',
+            'fixture@daily*.service', "fixture\n.service"] as $invalid) {
+            self::assertFalse(SshOperatorProbes::serviceNameValid($invalid), $invalid);
+        }
+    }
+
+    public function test_journal_reports_existing_capture_counters_without_claiming_total_history(): void
+    {
+        $raw = self::raw('completed', 0, '{"__CURSOR":"s=one","MESSAGE":"first"}'."\n");
+        $evidence = [
+            'stdout_bytes' => strlen($raw['stdout']),
+            'stdout_total_bytes' => strlen($raw['stdout']) + 1000,
+            'stdout_truncated' => true,
+            'stderr_bytes' => 0,
+            'stderr_total_bytes' => 0,
+            'stderr_truncated' => false,
+        ];
+        $page = SshOperatorProbes::parseJournal([...$raw, ...$evidence]);
+        self::assertEquals($evidence, $page['capture'] ?? null);
+        self::assertFalse($page['capture_complete']);
+        self::assertTrue($page['projection']['complete']);
+        self::assertSame('s=one', $page['next_cursor']);
+        self::assertSame('captured_page', $page['completeness_scope']);
+        $unknown = SshOperatorProbes::parseJournal([...$raw, ...$evidence, 'status' => 'outcome_unknown']);
+        self::assertEquals($evidence, $unknown['capture']);
+        self::assertFalse($unknown['capture_complete']);
+        self::assertSame('unknown', $unknown['status']);
+        $withoutCounters = SshOperatorProbes::parseJournal($raw);
+        self::assertArrayNotHasKey('stdout_total_bytes', $withoutCounters['capture']);
+        self::assertArrayNotHasKey('stderr_total_bytes', $withoutCounters['capture']);
+    }
+
     public function test_journal_cursor_and_timestamp_are_source_based_not_invented(): void
     {
         $raw = self::raw('completed', 0, '{"__CURSOR":"s=one","__REALTIME_TIMESTAMP":"1763770000123456","MESSAGE":"a","PRIORITY":"5","_SYSTEMD_UNIT":"demo.service"}'."\n"

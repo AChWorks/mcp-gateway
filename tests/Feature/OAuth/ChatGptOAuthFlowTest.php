@@ -1223,6 +1223,9 @@ final class ChatGptOAuthFlowTest extends TestCase
         self::assertSame(['type' => 'string'], $modernSchemas['arvan-api-catalog']['properties']['search']);
         self::assertSame(100, $modernSchemas['arvan-api-catalog']['properties']['limit']['maximum']);
         self::assertSame(['type' => 'string', 'minLength' => 1], $modernSchemas['arvan-api-request']['properties']['path']);
+        foreach (['ssh-system-inspect', 'ssh-logs-query', 'ssh-change-verify'] as $name) {
+            self::assertSame(255, $modernSchemas[$name]['properties']['service']['maxLength']);
+        }
 
         $modernCall = $this->withHeaders([
             ...$mcpHeaders,
@@ -1479,6 +1482,9 @@ final class ChatGptOAuthFlowTest extends TestCase
         $legacySchemas = array_column((array) $tools->json('result.tools'), 'inputSchema', 'name');
         self::assertSame(['type' => 'string'], $legacySchemas['arvan-api-catalog']['properties']['search']);
         self::assertSame(100, $legacySchemas['arvan-api-catalog']['properties']['limit']['maximum']);
+        foreach (['ssh-system-inspect', 'ssh-logs-query', 'ssh-change-verify'] as $name) {
+            self::assertSame($modernSchemas[$name]['properties']['service'], $legacySchemas[$name]['properties']['service']);
+        }
 
         $refreshResponse = $this->post('/oauth/token', [
             'grant_type' => 'refresh_token',

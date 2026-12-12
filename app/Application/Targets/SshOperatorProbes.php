@@ -12,6 +12,9 @@ use InvalidArgumentException;
  */
 final class SshOperatorProbes
 {
+    // systemd.unit(5): the full native unit identifier including suffix.
+    public const SYSTEMD_UNIT_MAX_BYTES = 255;
+
     /** @var array<string,string> */
     private const SYSTEM_SOURCES = [
         'system' => 'uname',
@@ -119,8 +122,11 @@ final class SshOperatorProbes
 
     public static function serviceNameValid(string $service): bool
     {
-        return strlen($service) <= 200
-            && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.@:-]*$/D', $service) === 1;
+        // Keep the existing leading-character and exact-name policy.
+        // systemd-escape emits literal \xHH instance/name tokens. Pass
+        // these unchanged as part of the quoted native unit argument.
+        return strlen($service) <= self::SYSTEMD_UNIT_MAX_BYTES
+            && preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9_.@:-]|\\\\x[0-9A-Fa-f]{2})*$/D', $service) === 1;
     }
 
     public static function hostValid(string $host): bool
@@ -408,6 +414,12 @@ final class SshOperatorProbes
             'next_cursor' => $nextCursor,
             'continuation_may_repeat_entries' => $gap && $entries !== [],
             'capture_complete' => $captureComplete,
+            // Retain the native collector's byte accounting, not inferred
+            // counts from the projected records or a claim about history.
+            'capture' => array_intersect_key($raw, array_flip([
+                'stdout_bytes', 'stdout_total_bytes', 'stdout_truncated',
+                'stderr_bytes', 'stderr_total_bytes', 'stderr_truncated',
+            ])),
             'projection' => ['complete' => $projectionComplete,
                 'omitted_records' => $textAvailable ? $omitted : null,
                 'cursorless_records' => $textAvailable ? $cursorless : null,

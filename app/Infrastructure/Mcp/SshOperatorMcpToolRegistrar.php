@@ -22,11 +22,14 @@ final readonly class SshOperatorMcpToolRegistrar
     {
         $seconds = $this->settings->sshCommandLimits()['max_seconds'];
         $file = $this->settings->sshFileLimits();
-        $maxJournalLines = max(1, intdiv($this->settings->sshCommandOutputLimits()['stdout_bytes'], 64));
+        $stdoutBytes = $this->settings->sshCommandOutputLimits()['stdout_bytes'];
+        $maxJournalLines = max(1, intdiv($stdoutBytes, 64));
         $commandRead = new ToolAnnotations(readOnlyHint: true, destructiveHint: false, openWorldHint: true);
         $commandWrite = new ToolAnnotations(readOnlyHint: false, destructiveHint: true, openWorldHint: true);
         $target = ['type' => 'string', 'minLength' => 1, 'maxLength' => 64];
         $path = ['type' => 'string', 'minLength' => 1];
+        $service = ['type' => 'string', 'minLength' => 1, 'maxLength' => SshOperatorProbes::SYSTEMD_UNIT_MAX_BYTES,
+            'description' => 'Exact systemd unit name, including native escaped spelling; no wildcard or option syntax.'];
         $timeout = ['type' => 'integer', 'minimum' => 1, 'maximum' => $seconds, 'default' => min(10, $seconds)];
 
         $builder
@@ -46,7 +49,7 @@ final readonly class SshOperatorMcpToolRegistrar
                         'sections' => ['type' => 'array', 'items' => [
                             'type' => 'string', 'enum' => SshOperatorProbes::systemSections(),
                         ], 'uniqueItems' => true, 'default' => ['system', 'uptime', 'load', 'cpu', 'memory', 'storage']],
-                        'service' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 200],
+                        'service' => $service,
                         'timeout_seconds' => $timeout,
                     ],
                     'required' => ['target_id'],
@@ -93,20 +96,21 @@ final readonly class SshOperatorMcpToolRegistrar
                     $expected_size, $expected_mtime, $timeout_seconds,
                 ),
                 name: 'ssh-logs-query',
-                description: 'Query bounded journald JSON entries with UTC timestamps, service/time/level filters and native cursor, or bounded SFTP file byte windows with offset, size/mtime and base64. Journal requires ssh.command.run, file mode ssh.file.read. Journal complete refers only to the captured page, not history coverage. Check capture_complete and projection (including native source_omitted_field_count); next_cursor never advances past a projection gap. Native cursor continuity is best-effort across journal rotation; continuation may repeat entries. No log warehouse, continuous tail or assumed per-line file timestamps.',
+                description: 'Query bounded journald JSON entries with UTC timestamps, service/time/level filters and native cursor, or bounded SFTP file byte windows with offset, size/mtime and base64. Journal requires ssh.command.run, file mode ssh.file.read. Journal complete refers only to the captured page, not history coverage. Check capture_complete, observed/retained byte counts in capture, and projection (including native source_omitted_field_count); next_cursor never advances past a projection gap. Native cursor continuity is best-effort across journal rotation; continuation may repeat entries. No log warehouse, continuous tail or assumed per-line file timestamps.',
                 annotations: $commandRead,
                 inputSchema: [
                     'type' => 'object',
                     'properties' => [
                         'target_id' => $target,
                         'source' => ['type' => 'string', 'enum' => ['journal', 'file'], 'default' => 'journal'],
-                        'service' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 200],
+                        'service' => $service,
                         'path' => $path,
                         'since' => ['type' => 'string', 'format' => 'date-time'],
                         'until' => ['type' => 'string', 'format' => 'date-time'],
                         'level' => ['type' => 'string', 'enum' => ['emerg', 'alert', 'crit', 'err', 'warning', 'notice', 'info', 'debug']],
                         'cursor' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 2048],
-                        'lines' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $maxJournalLines, 'default' => min(50, $maxJournalLines)],
+                        'lines' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $maxJournalLines, 'default' => min(50, $maxJournalLines),
+                            'description' => 'Requested journal records in this page, not a history limit. Current stdout capture budget: '.$stdoutBytes.' bytes; actual captured records depend on their size.'],
                         'offset' => ['type' => 'integer', 'minimum' => 0, 'maximum' => SshFileRuntime::MAX_EXACT_OFFSET, 'default' => 0],
                         'length' => ['type' => 'integer', 'minimum' => 1, 'maximum' => $file['read_bytes']],
                         'expected_size' => ['type' => 'integer', 'minimum' => 0],
@@ -162,7 +166,7 @@ final readonly class SshOperatorMcpToolRegistrar
                         'check' => ['type' => 'string', 'enum' => ['file_sha256', 'service_state', 'tcp_open', 'http_status']],
                         'expected' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 200],
                         'path' => $path,
-                        'service' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 200],
+                        'service' => $service,
                         'host' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 253],
                         'port' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 65535],
                         'scheme' => ['type' => 'string', 'enum' => ['http', 'https'], 'default' => 'https'],
