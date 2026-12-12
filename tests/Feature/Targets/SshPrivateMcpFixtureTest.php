@@ -368,15 +368,25 @@ final class SshPrivateMcpFixtureTest extends TestCase
 
         $effects = $this->eventCount('effect');
         $result = $this->executeObserved($this->owner, $target, 'fixture.fidelity', expectForward: $transport === 'http');
-        self::assertTrue($result['ok'], json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertTrue($result['ok'], (string) ($result['error'] ?? ''));
+        self::assertIsString(json_encode($result, JSON_THROW_ON_ERROR));
         self::assertSame('completed', $result['outcome']);
         self::assertFalse($result['projection']['complete']);
         self::assertTrue($result['projection']['numeric_values_as_strings']);
         self::assertTrue($result['projection']['exact_json_available']);
-        self::assertSame('9223372036854775809', $result['result']->structuredContent->quantity);
-        self::assertSame('{"quantity":"9223372036854775809","emptyObject":{},"emptyList":[]}',
-            json_encode($result['result']->structuredContent, JSON_THROW_ON_ERROR));
+        self::assertArrayNotHasKey('json_inspection_incomplete', $result['projection']);
+        $data = $result['result']->structuredContent;
+        self::assertSame('9223372036854775809', $data->quantity);
+        self::assertSame('1'.str_repeat('0', 400), $data->overflow);
+        self::assertSame(42, $data->ordinary);
+        self::assertSame(hash('sha256', str_repeat("line\n", 1_000_000)), hash('sha256', $data->text));
+        self::assertSame('{}', json_encode($data->emptyObject, JSON_THROW_ON_ERROR));
+        self::assertSame([], $data->emptyList);
+        self::assertLessThan((int) config('generic_mcp.response_max_bytes'), strlen($result['result_json']));
         self::assertStringContainsString('"quantity": 9223372036854775809', $result['result_json']);
+        $original = json_decode($result['result_json'], false, 64, JSON_THROW_ON_ERROR);
+        self::assertSame(hash('sha256', $data->text), hash('sha256', $original->structuredContent->text));
+        self::assertTrue(is_infinite($original->structuredContent->overflow));
         self::assertSame($effects + 1, $this->eventCount('effect'));
 
         // The peer's native Python integer is exact. Verify the original

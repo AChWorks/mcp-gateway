@@ -2,6 +2,8 @@
 
 namespace App\Infrastructure\Http\Api;
 
+use App\Support\ValidatedJsonTokens;
+
 /**
  * Exact credential-echo detection for REST response and diagnostic fields.
  * Never changes a wire payload or interprets the provider as an authority.
@@ -162,28 +164,40 @@ final class ApiCredentialEcho
             }
         }
 
-        // Inspect every serialized JSON string token before normalizing to
-        // a PHP array. Associative decoding can coerce numeric property names
-        // to integer keys and discard earlier duplicate properties even
-        // though their original escaped content remains in the raw body.
+        $decoded = json_decode($text, true);
+        $valid = json_last_error() === JSON_ERROR_NONE;
+
+        // Inspect every serialized JSON string token before relying on
+        // associative decoding, which can coerce numeric property names
+        // or discard earlier duplicate properties. The shared byte scanner
+        // cannot exhaust PCRE on large, valid escaped JSON strings.
         if (str_contains($text, '\\')) {
-            $count = preg_match_all('/"(?:\\\\.|[^"\\\\])*"/s', $text, $tokens);
-            if ($count === false) {
-                return true;
-            }
-            foreach ($tokens[0] as $token) {
-                $string = json_decode($token, true);
-                if (json_last_error() === JSON_ERROR_NONE && is_string($string)) {
-                    if (self::containsCredentialEcho($string, $key)
-                        || self::jsonContainsCredentialEcho($string, $key, $depth + 1)) {
+            if ($valid) {
+                $tokens = ValidatedJsonTokens::scan($text);
+                foreach ($tokens as $start => $end) {
+                    if ($text[$start] === '"' && self::quotedTokenContainsCredentialEcho(substr($text, $start, $end - $start), $key, $depth)) {
+                        return true;
+                    }
+                }
+                if (! $tokens->getReturn()) {
+                    return true;
+                }
+            } else {
+                // Opaque, non-JSON provider fields keep the established
+                // conservative fragment inspection and fail-closed policy.
+                $count = preg_match_all('/"(?:\\\\.|[^"\\\\])*"/s', $text, $tokens);
+                if ($count === false) {
+                    return true;
+                }
+                foreach ($tokens[0] as $token) {
+                    if (self::quotedTokenContainsCredentialEcho($token, $key, $depth)) {
                         return true;
                     }
                 }
             }
         }
 
-        $decoded = json_decode($text, true);
-        if (json_last_error() === JSON_ERROR_NONE) {
+        if ($valid) {
             return self::jsonValueContainsCredentialEcho($decoded, $key, $depth + 1);
         }
 
@@ -203,6 +217,15 @@ final class ApiCredentialEcho
         // Malformed/too-deep JSON or an invalid opaque string containing
         // recognizable JSON escape syntax cannot be safely inspected.
         return preg_match('/\\\\(?:u[0-9a-f]{4}|["\\\\\/bfnrt])/i', $text) === 1;
+    }
+
+    private static function quotedTokenContainsCredentialEcho(string $token, string $key, int $depth): bool
+    {
+        $string = json_decode($token, true);
+
+        return json_last_error() === JSON_ERROR_NONE && is_string($string)
+            && (self::containsCredentialEcho($string, $key)
+                || self::jsonContainsCredentialEcho($string, $key, $depth + 1));
     }
 
     private static function jsonValueContainsCredentialEcho(mixed $value, string $key, int $depth): bool

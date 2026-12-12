@@ -24,7 +24,6 @@ use App\Infrastructure\OAuth\OAuthBearerChallenge;
 use App\Models\User;
 use App\Support\CorrelationId;
 use Closure;
-use JsonException;
 use Mcp\Schema\Wire\McpHeader;
 use RuntimeException;
 use stdClass;
@@ -297,31 +296,40 @@ final readonly class GenericMcpClient
      */
     public function schemaProblem(mixed $tool, bool $modern): ?string
     {
+        return $this->checkedSchema($tool, $modern)['problem'];
+    }
+
+    /** @return array{problem:?string,schema:?array<string,mixed>} */
+    private function checkedSchema(mixed $tool, bool $modern): array
+    {
         if (! $tool instanceof stdClass || ! is_string($tool->name ?? null) || $tool->name === ''
             || preg_match('//u', $tool->name) !== 1
             || ! ($tool->inputSchema ?? null) instanceof stdClass
             || ($tool->inputSchema->type ?? null) !== 'object') {
-            return 'invalid_tool_schema';
+            return ['problem' => 'invalid_tool_schema', 'schema' => null];
         }
-        if ($modern) {
-            try {
-                if (McpHeader::checkAnnotations($this->schema($tool)) !== null) {
-                    return 'invalid_header_annotation';
-                }
-            } catch (JsonException) {
-                // A native representation error in one schema is not a
-                // reason to discard the other catalog entries.
-                return 'schema_representation_unavailable';
-            }
+        if (! $modern) {
+            // Legacy calls do not derive HTTP routing metadata from schemas.
+            return ['problem' => null, 'schema' => null];
         }
 
-        return null;
+        // The native decoder already validated the schema. The SDK needs
+        // associative containers for annotation inspection, not a second
+        // JSON serialization. Unrelated numeric constraints must not erase
+        // valid tools or prevent checking their actual header annotations.
+        $schema = array_map(self::nativeSchemaValue(...), get_object_vars($tool->inputSchema));
+
+        return ['problem' => McpHeader::checkAnnotations($schema) === null ? null : 'invalid_header_annotation',
+            'schema' => $schema];
     }
 
-    /** @return array<string,mixed> */
-    private function schema(stdClass $tool): array
+    private static function nativeSchemaValue(mixed $value): mixed
     {
-        return json_decode(json_encode($tool->inputSchema, JSON_THROW_ON_ERROR), true, 64, JSON_THROW_ON_ERROR);
+        if ($value instanceof stdClass) {
+            $value = get_object_vars($value);
+        }
+
+        return is_array($value) ? array_map(self::nativeSchemaValue(...), $value) : $value;
     }
 
     /** @param Closure():void $guard
@@ -369,20 +377,14 @@ final readonly class GenericMcpClient
      */
     public function call(OutboundMcpConnection $connection, Closure $guard, stdClass $tool, stdClass $arguments, ?Closure $observeMessage = null, ?ExactMcpArguments $exactArguments = null): array
     {
-        $problem = $this->schemaProblem($tool, $connection->protocol->isModern());
-        if ($problem !== null) {
+        $checked = $this->checkedSchema($tool, $connection->protocol->isModern());
+        if ($checked['problem'] !== null) {
             throw new OutboundMcpFailure('unsupported_tool_schema', 'not_executed', 'input',
-                $problem === 'schema_representation_unavailable'
-                    ? 'The current SDK cannot represent the selected tool schema.'
-                    : 'The selected downstream tool has an invalid schema or header annotation.',
-                $problem === 'schema_representation_unavailable' ? [
-                    'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission', 'request_not_sent' => true,
-                    'source_error_message' => 'Native schema representation unavailable.',
-                ] : []);
+                'The selected downstream tool has an invalid schema or header annotation.');
         }
         $result = $this->request($connection, $guard, 'tools/call', [
             'name' => $tool->name, 'arguments' => $arguments,
-        ], $this->schema($tool), $observeMessage, $exactArguments);
+        ], $checked['schema'], $observeMessage, $exactArguments);
         $this->transport->assertCompleteToolResult($result, $connection->protocol);
 
         return $result;

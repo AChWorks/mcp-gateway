@@ -216,6 +216,38 @@ final class ApiResponseProjectionTest extends TestCase
         }
     }
 
+    public function test_large_safe_json_uses_exact_evidence_without_erasing_partial_data(): void
+    {
+        $projector = new ApiResponseProjection;
+        $headers = ['Content-Type' => ['application/json']];
+        $text = str_repeat("line\n", 1_000_000);
+        $body = '{"text":'.json_encode($text, JSON_THROW_ON_ERROR).',"number":1e400,"ordinary":42';
+        $wire = $body.'}';
+        $response = new SafeHttpResponse(200, $headers, $wire);
+        foreach ([$projector->project($response, ['unrelated-fixture-key']),
+            $projector->projectBody($response, ['unrelated-fixture-key'], retainPartialBody: false)] as $result) {
+            self::assertSame('text', $result['data_format']);
+            self::assertTrue($result['projection']['complete']);
+            self::assertSame(hash('sha256', $wire), hash('sha256', $result['data']));
+        }
+        // The credential exists only in a discarded duplicate member of the
+        // original text. An ordinary native decode cannot establish disclosure.
+        $response = new SafeHttpResponse(200, $headers,
+            $body.',"label":"fixture-\u006bey","label":"ordinary"}');
+        $partial = $projector->project($response, ['fixture-key']);
+        self::assertSame('json', $partial['data_format']);
+        self::assertFalse($partial['projection']['complete']);
+        self::assertTrue($partial['projection']['duplicate_members_omitted']);
+        self::assertTrue($partial['projection']['numeric_values_as_strings']);
+        self::assertSame('1e400', $partial['data']->number);
+        self::assertSame(42, $partial['data']->ordinary);
+        self::assertSame(hash('sha256', $text), hash('sha256', $partial['data']->text));
+        self::assertSame('ordinary', $partial['data']->label);
+        $whole = $projector->projectBody($response, ['fixture-key'], retainPartialBody: false);
+        self::assertSame('redacted', $whole['data_format']);
+        self::assertSame('[REDACTED]', $whole['data']);
+    }
+
     public function test_duplicate_object_members_retain_exact_safe_wire_without_collapsing_values(): void
     {
         $projector = new ApiResponseProjection;

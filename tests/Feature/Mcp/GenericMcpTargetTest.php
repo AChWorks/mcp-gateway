@@ -491,23 +491,25 @@ final class GenericMcpTargetTest extends TestCase
             'modern unmirrored' => [false, false],
             'modern unaffected string mirror' => [false, true],
             'legacy HTTP' => [true, false],
+            'large multiline arguments' => [false, false, true],
         ];
     }
 
     #[DataProvider('exactArgumentProfiles')]
-    public function test_exact_application_numbers_reach_registered_http_peer_without_changing_routing(bool $legacy, bool $mirrored): void
+    public function test_exact_application_numbers_reach_registered_http_peer_without_changing_routing(bool $legacy, bool $mirrored, bool $large = false): void
     {
         $owner = $this->owner();
         $endpoint = 'https://peer.example.test/mcp/?tenant=a%2fb&tag=one&tag=two';
         $target = $this->register(endpoint: $endpoint);
         $calls = 0;
+        $text = $large ? str_repeat("line\n", 1_000_000) : "line\ntext";
         $arguments = '{ "quantity":9223372036854775809,"decimal":0.123456789012345678901,"overflow":1e400,'
-            .'"label":"local-fixture","object":{},"list":[],"escaped":"line\\ntext" }';
+            .'"label":"local-fixture","object":{},"list":[],"escaped":'.json_encode($text, JSON_THROW_ON_ERROR).' }';
         $schema = ['type' => 'object'];
         if ($mirrored) {
             $schema['properties'] = ['label' => ['type' => 'string', 'x-mcp-header' => 'Label']];
         }
-        Http::fake(function (Request $request) use ($endpoint, $schema, $legacy, $mirrored, $arguments, &$calls) {
+        Http::fake(function (Request $request) use ($endpoint, $schema, $legacy, $mirrored, $arguments, $text, &$calls) {
             self::assertSame($endpoint, $request->url());
             self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-secret-one'));
             $wire = json_decode($request->body(), false, 512, JSON_THROW_ON_ERROR);
@@ -524,10 +526,10 @@ final class GenericMcpTargetTest extends TestCase
                 self::assertSame('2.0', $wire->jsonrpc);
                 self::assertSame(! $legacy, $request->hasHeader('Mcp-Name', 'fixture.read'));
                 self::assertSame($mirrored, $request->hasHeader('Mcp-Param-Label', 'local-fixture'));
-                self::assertStringContainsString('"arguments":'.$arguments, $request->body());
+                self::assertTrue(str_contains($request->body(), '"arguments":'.$arguments), 'The original argument object was transmitted.');
                 self::assertSame('{}', json_encode($wire->params->arguments->object));
                 self::assertSame('[]', json_encode($wire->params->arguments->list));
-                self::assertSame("line\ntext", $wire->params->arguments->escaped);
+                self::assertSame(hash('sha256', $text), hash('sha256', $wire->params->arguments->escaped));
             }
             $result = match ($wire->method) {
                 'server/discover' => ['supportedVersions' => ['2026-07-28'], 'capabilities' => ['tools' => (object) []]],
@@ -546,6 +548,70 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame('completed', $result['outcome']);
         self::assertSame($legacy ? '2025-11-25' : '2026-07-28', $result['protocol']);
         self::assertSame(1, $calls);
+    }
+
+    public static function nativeSchemaProfiles(): array
+    {
+        return [
+            'modern no mirror' => [false, null, true],
+            'modern valid mirror' => [false, '"Label"', true],
+            'modern invalid mirror' => [false, '42', false],
+            'legacy no header obligation' => [true, null, true],
+        ];
+    }
+
+    #[DataProvider('nativeSchemaProfiles')]
+    public function test_native_schema_numeric_representation_does_not_remove_valid_operations(bool $legacy, ?string $annotation, bool $expected): void
+    {
+        $owner = $this->owner();
+        $target = $this->register();
+        $calls = 0;
+        $schema = '{"type":"object","properties":{"quantity":{"type":"number","maximum":1e400},'
+            .'"label":{"type":"string"'.($annotation === null ? '' : ',"x-mcp-header":'.$annotation).'}}}';
+        Http::fake(function (Request $request) use ($legacy, $annotation, $schema, &$calls) {
+            $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
+            if ($legacy && $wire->method === 'server/discover') {
+                return Http::response(['jsonrpc' => '2.0', 'id' => $wire->id,
+                    'error' => ['code' => -32601, 'message' => 'Method not found']], 200, ['Content-Type' => 'application/json']);
+            }
+            if ($wire->method === 'notifications/initialized') {
+                return Http::response('', 202);
+            }
+            if ($wire->method === 'tools/list') {
+                $result = '{"tools":[{"name":"fixture.read","inputSchema":'.$schema.'}]}';
+            } elseif ($wire->method === 'tools/call') {
+                $calls++;
+                self::assertSame('fixture.read', $wire->params->name);
+                self::assertSame(42, $wire->params->arguments->quantity);
+                self::assertSame(! $legacy && $annotation === '"Label"', $request->hasHeader('Mcp-Param-Label', 'fixture'));
+                $result = '{"content":[],"structuredContent":{"received":true}}';
+            } else {
+                $result = match ($wire->method) {
+                    'server/discover' => '{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}',
+                    'initialize' => '{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"fixture","version":"1"}}',
+                };
+            }
+            if (! $legacy) {
+                $result = '{"resultType":"complete","cacheScope":"private","ttlMs":0,'.substr($result, 1);
+            }
+
+            return Http::response('{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"result":'.$result.'}',
+                200, ['Content-Type' => 'application/json']);
+        });
+        app(GenericMcpTargetAdapter::class)->test($target);
+        $operations = app(GenericMcpOperations::class);
+        $catalog = $operations->catalog($owner, 'mcp-demo');
+        self::assertTrue($catalog['ok']);
+        self::assertSame('1e400', $catalog['tools'][0]->inputSchema->properties->quantity->maximum);
+        self::assertSame($expected ? [] : ['invalid_header_annotation'],
+            array_values(array_intersect(array_column($catalog['catalog_issues'], 'reason'), ['invalid_header_annotation', 'schema_representation_unavailable'])));
+        $result = $operations->execute($owner, 'mcp-demo', 'fixture.read', '{"quantity":42,"label":"fixture"}');
+        self::assertSame($expected, $result['ok'], json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertSame($expected ? 'completed' : 'not_executed', $result['outcome']);
+        self::assertSame($expected ? 1 : 0, $calls);
+        if (! $expected) {
+            self::assertSame('unsupported_tool_schema', $result['error']);
+        }
     }
 
     public function test_unrepresentable_required_mirror_is_reported_without_sending_altered_application_data(): void
@@ -588,19 +654,25 @@ final class GenericMcpTargetTest extends TestCase
 
     public static function catalogFidelityProfiles(): array
     {
-        return [[false], [true]];
+        return [
+            'ordinary exact' => [false, false],
+            'ordinary withheld' => [true, false],
+            'large exact' => [false, true],
+            'large withheld' => [true, true],
+        ];
     }
 
     #[DataProvider('catalogFidelityProfiles')]
-    public function test_catalog_and_detail_preserve_usable_metadata_and_safe_exact_selected_evidence(bool $secretEcho): void
+    public function test_catalog_and_detail_preserve_usable_metadata_and_safe_exact_selected_evidence(bool $secretEcho, bool $large): void
     {
         $owner = $this->owner();
         $target = $this->register();
+        $text = $large ? str_repeat("line\n", 1_000_000) : 'ordinary metadata';
         $precise = '{"name":"precise","title":"Precise amounts","description":'
             .($secretEcho ? '"fixture-\\u0073ecret-one"' : '"first description"')
             .',"description":"safe description","inputSchema":{"type":"object","properties":'
             .'{"quantity":{"type":"integer","maximum":9223372036854775809},"decimal":{"type":"number","default":0.123456789012345678901}}},'
-            .'"_meta":{"overflow":1e400,"empty":{},"list":[]}}';
+            .'"_meta":{"overflow":1e400,"empty":{},"list":[],"text":'.json_encode($text, JSON_THROW_ON_ERROR).'}}';
         $overflow = '{"name":"overflow-schema","inputSchema":{"type":"object","properties":{"amount":{"type":"number","maximum":1e400}}}}';
         $normal = '{"name":"normal","description":"distinct sibling marker","inputSchema":{"type":"object"}}';
         $calls = 0;
@@ -614,6 +686,7 @@ final class GenericMcpTargetTest extends TestCase
             } else {
                 self::assertSame('tools/list', $wire->method);
                 $result = '{"tools":['.$normal.',42,'.$precise.','.$overflow.']}';
+                self::assertLessThan((int) config('generic_mcp.response_max_bytes'), strlen($result));
             }
 
             return Http::response('{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"result":'
@@ -630,6 +703,8 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame('9223372036854775809', $list['tools'][2]->inputSchema->properties->quantity->maximum);
         self::assertSame('0.123456789012345678901', $list['tools'][2]->inputSchema->properties->decimal->default);
         self::assertSame('1e400', $list['tools'][2]->_meta->overflow);
+        self::assertSame(hash('sha256', $text), hash('sha256', $list['tools'][2]->_meta->text));
+        self::assertArrayNotHasKey('json_inspection_incomplete', $list['projection']);
         self::assertSame('safe description', $list['tools'][2]->description);
         self::assertSame('1e400', $list['tools'][3]->inputSchema->properties->amount->maximum);
         self::assertFalse($list['projection']['complete']);
@@ -643,9 +718,13 @@ final class GenericMcpTargetTest extends TestCase
             self::assertArrayNotHasKey('tool_json', $byReason[0]);
             self::assertSame('credential_protection', $byReason[0]['projection']['exact_json_unavailable_reason']);
         } else {
-            self::assertSame($precise, $byReason[0]['tool_json']);
+            self::assertSame(hash('sha256', $precise), hash('sha256', $byReason[0]['tool_json']));
         }
-        self::assertContains('schema_representation_unavailable', array_column($list['catalog_issues'], 'reason'));
+        $overflowIssue = array_values(array_filter($list['catalog_issues'], static fn (array $issue): bool => ($issue['name'] ?? null) === 'overflow-schema'));
+        self::assertCount(1, $overflowIssue);
+        self::assertSame('json_fidelity_incomplete', $overflowIssue[0]['reason']);
+        self::assertTrue($overflowIssue[0]['projection']['numeric_values_as_strings']);
+        self::assertSame($overflow, $overflowIssue[0]['tool_json']);
         self::assertStringNotContainsString('fixture-secret-one', json_encode($list, JSON_THROW_ON_ERROR));
         self::assertStringNotContainsString('fixture-\\u0073ecret-one', json_encode($list, JSON_THROW_ON_ERROR));
 
@@ -655,10 +734,12 @@ final class GenericMcpTargetTest extends TestCase
         self::assertFalse($detail['projection']['complete']);
         self::assertSame(! $secretEcho, $detail['projection']['exact_json_available']);
         self::assertEquals($list['tools'][2]->inputSchema, $detail['tool']->inputSchema);
+        self::assertSame(hash('sha256', $text), hash('sha256', $detail['tool']->_meta->text));
+        self::assertArrayNotHasKey('json_inspection_incomplete', $detail['projection']);
         if ($secretEcho) {
             self::assertArrayNotHasKey('tool_json', $detail);
         } else {
-            self::assertSame($precise, $detail['tool_json']);
+            self::assertSame(hash('sha256', $precise), hash('sha256', $detail['tool_json']));
         }
         self::assertStringNotContainsString('distinct sibling marker', json_encode($detail, JSON_THROW_ON_ERROR));
         $discovery = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: 'mcp-demo');
@@ -690,25 +771,31 @@ final class GenericMcpTargetTest extends TestCase
             'HTTP withheld' => [false, true, false],
             'SSE withheld' => [true, true, false],
             'tool error retains outcome' => [false, false, true],
+            'HTTP large multiline result' => [false, false, false, true],
+            'SSE large multiline result' => [true, false, false, true],
+            'HTTP large result with credential echo' => [false, true, false, true],
+            'ambiguous original result' => [false, false, false, false, true],
         ];
     }
 
     #[DataProvider('resultFidelityProfiles')]
-    public function test_lossy_result_retains_exact_data_without_changing_provider_outcome(bool $sse, bool $secretEcho, bool $toolError): void
+    public function test_lossy_result_retains_exact_data_without_changing_provider_outcome(bool $sse, bool $secretEcho, bool $toolError, bool $large = false, bool $ambiguous = false): void
     {
         $owner = $this->owner();
         $target = $this->register();
         $calls = 0;
         $first = $secretEcho ? '"fixture-\\u0073ecret-one"' : '"first"';
+        $text = $large ? str_repeat("line\n", 1_000_000) : 'ordinary';
         $resultJson = '{"resultType":"complete","cacheScope":"private","ttlMs":0,"content":[],"isError":'
             .($toolError ? 'true' : 'false').',"structuredContent":{"quantity":9223372036854775809,'
             .'"decimal":0.123456789012345678901,"overflow":1e400,"label":'.$first.',"label":"second",'
-            .'"result":{"object":{},"list":[]},"normal":42}}';
-        Http::fake(function (Request $request) use (&$calls, $sse, $resultJson) {
+            .'"result":{"object":{},"list":[]},"normal":42,"text":'.json_encode($text, JSON_THROW_ON_ERROR).'}}';
+        Http::fake(function (Request $request) use (&$calls, $sse, $resultJson, $ambiguous) {
             $wire = json_decode($request->body());
             if ($wire->method === 'tools/call') {
                 $calls++;
-                $body = '{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"result":'.$resultJson.',"extension":"outer metadata"}';
+                $body = '{"jsonrpc":"2.0","id":'.json_encode($wire->id).($ambiguous ? ',"result":{}' : '').',"result":'.$resultJson.',"extension":"outer metadata"}';
+                self::assertLessThan((int) config('generic_mcp.response_max_bytes'), strlen($body));
 
                 return Http::response($sse ? 'data: '.$body."\n\n" : $body, 200,
                     ['Content-Type' => $sse ? 'text/event-stream' : 'application/json']);
@@ -731,23 +818,38 @@ final class GenericMcpTargetTest extends TestCase
         }
         self::assertSame(1, $calls);
         self::assertFalse($result['projection']['complete']);
+        self::assertIsString(json_encode($result, JSON_THROW_ON_ERROR));
+        self::assertInstanceOf(\stdClass::class, $result['result']);
+        $data = $result['result']->structuredContent;
+        self::assertSame(hash('sha256', $text), hash('sha256', $data->text));
+        self::assertSame(42, $data->normal);
+        self::assertSame('{"object":{},"list":[]}', json_encode($data->result));
+        if ($ambiguous) {
+            self::assertTrue($result['projection']['json_inspection_incomplete']);
+            self::assertFalse($result['projection']['exact_json_available']);
+            self::assertSame('original_result_unavailable', $result['projection']['exact_json_unavailable_reason']);
+            self::assertSame(1, $result['projection']['unavailable_number_values']);
+            self::assertArrayNotHasKey('structured_result_unavailable', $result['projection']);
+            self::assertNull($data->overflow);
+            self::assertArrayNotHasKey('result_json', $result);
+
+            return;
+        }
+        self::assertArrayNotHasKey('json_inspection_incomplete', $result['projection']);
         self::assertTrue($result['projection']['numeric_values_as_strings']);
         self::assertTrue($result['projection']['duplicate_members_omitted']);
         self::assertSame(! $secretEcho, $result['projection']['exact_json_available']);
-        $data = $result['result']->structuredContent;
         self::assertSame('9223372036854775809', $data->quantity);
         self::assertSame('0.123456789012345678901', $data->decimal);
         self::assertSame('1e400', $data->overflow);
         self::assertSame('second', $data->label);
-        self::assertSame(42, $data->normal);
-        self::assertSame('{"object":{},"list":[]}', json_encode($data->result));
         if ($secretEcho) {
             self::assertArrayNotHasKey('result_json', $result);
             self::assertSame('credential_protection', $result['projection']['exact_json_unavailable_reason']);
             self::assertStringNotContainsString('fixture-secret-one', json_encode($result));
             self::assertStringNotContainsString('\\u0073ecret-one', json_encode($result));
         } else {
-            self::assertSame($resultJson, $result['result_json']);
+            self::assertSame(hash('sha256', $resultJson), hash('sha256', $result['result_json']));
             self::assertStringNotContainsString('outer metadata', $result['result_json']);
         }
     }
@@ -758,23 +860,26 @@ final class GenericMcpTargetTest extends TestCase
             'HTTP JSON' => [false, 200],
             'completed SSE' => [true, 200],
             'HTTP rejection' => [false, 400],
+            'large HTTP error with bounded diagnostics' => [false, 200, true],
         ];
     }
 
     #[DataProvider('rpcErrorFidelityProfiles')]
-    public function test_rpc_error_retains_safe_numeric_evidence_without_changing_outcome(bool $sse, int $status): void
+    public function test_rpc_error_retains_safe_numeric_evidence_without_changing_outcome(bool $sse, int $status, bool $large = false): void
     {
         $owner = $this->owner();
         $target = $this->register();
         $calls = 0;
-        Http::fake(function (Request $request) use (&$calls, $sse, $status) {
+        Http::fake(function (Request $request) use (&$calls, $sse, $status, $large) {
             $wire = json_decode($request->body(), false, 64, JSON_THROW_ON_ERROR);
             if ($wire->method === 'tools/call') {
                 $calls++;
                 $body = '{"jsonrpc":"2.0","id":'.json_encode($wire->id).',"error":'
                     .'{"code":-32000,"message":"Provider error","data":{"measurement":1e400,'
                     .'"quantity":9223372036854775809,"fraction":0.123456789012345678901,'
-                    .'"label":"first","label":"second","ordinary":42,"echo":"fixture-secret-one"}}}';
+                    .'"label":"first","label":"second","ordinary":42,"echo":"fixture-secret-one"'
+                    .($large ? ',"text":'.json_encode(str_repeat("line\n", 1_000_000), JSON_THROW_ON_ERROR) : '').'}}}';
+                self::assertLessThan((int) config('generic_mcp.response_max_bytes'), strlen($body));
 
                 return Http::response($sse ? 'data: '.$body."\n\n" : $body, $status,
                     ['Content-Type' => $sse ? 'text/event-stream' : 'application/json']);
@@ -800,15 +905,24 @@ final class GenericMcpTargetTest extends TestCase
         self::assertSame('Provider error', $diagnostics['source_error_message']);
         self::assertSame(['numeric_values_as_strings' => true, 'duplicate_members_omitted' => true],
             $diagnostics['rpc_error_json_projection']);
-        self::assertSame(['measurement' => '1e400', 'quantity' => '9223372036854775809',
-            'fraction' => '0.123456789012345678901', 'label' => 'second', 'ordinary' => 42, 'echo' => '[redacted]'],
-            $diagnostics['source_error_details']);
+        $expected = ['measurement' => '1e400', 'quantity' => '9223372036854775809',
+            'fraction' => '0.123456789012345678901', 'label' => 'second', 'ordinary' => 42, 'echo' => '[redacted]'];
+        if ($large) {
+            self::assertTrue($diagnostics['source_error_details_truncated']);
+            self::assertArrayNotHasKey('source_error_details', $diagnostics);
+            $excerpt = $diagnostics['source_error_details_excerpt'];
+            self::assertStringStartsWith(substr(json_encode($expected, JSON_THROW_ON_ERROR), 0, -1).',"text":', $excerpt);
+            self::assertLessThanOrEqual((int) config('activity.diagnostic_details_max_bytes'), strlen($excerpt));
+        } else {
+            self::assertSame($expected, $diagnostics['source_error_details']);
+        }
         self::assertStringNotContainsString('fixture-secret-one', json_encode($result, JSON_THROW_ON_ERROR));
         $stored = DB::table('activity_events')
             ->where('correlation_id', $result['diagnostic_reference'])->value('diagnostic_context');
         self::assertIsString($stored);
         $retained = json_decode($stored, true, 512, JSON_THROW_ON_ERROR);
-        self::assertSame($diagnostics['source_error_details'], $retained['source_error_details']);
+        $detailField = $large ? 'source_error_details_excerpt' : 'source_error_details';
+        self::assertSame($diagnostics[$detailField], $retained[$detailField]);
         self::assertSame($diagnostics['rpc_error_json_projection'], $retained['rpc_error_json_projection']);
         self::assertStringNotContainsString('fixture-secret-one', $stored);
     }
