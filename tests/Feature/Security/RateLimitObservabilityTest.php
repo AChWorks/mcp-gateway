@@ -2,9 +2,13 @@
 
 namespace Tests\Feature\Security;
 
+use App\Support\AtomicFileRateLimiter;
 use App\Support\CorrelationId;
+use Illuminate\Cache\FileStore;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Cache\RateLimiting\Unlimited;
+use Illuminate\Cache\Repository;
+use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -67,6 +71,51 @@ final class RateLimitObservabilityTest extends TestCase
             'outcome' => 'failure',
             'error_code' => 'mcp_edge_rate_limited',
         ]);
+    }
+
+    public function test_file_backed_ingress_preserves_burst_and_sustained_admission_across_expiry(): void
+    {
+        $directory = sys_get_temp_dir().'/mcp-edge-rate-window-'.Str::random(16);
+        $filesystem = new Filesystem;
+        $original = RateLimiter::getFacadeRoot();
+        $limiter = new AtomicFileRateLimiter(new Repository(new FileStore($filesystem, $directory)));
+        // Keep the actual named edge definition and response callback. Only
+        // this isolated test uses smaller budgets to prove both windows.
+        $limiter->for('mcp-edge', $original->limiter('mcp-edge'));
+        $limiter->for('mcp', $original->limiter('mcp'));
+        RateLimiter::swap($limiter);
+        config()->set('mcp.rate_limits.edge.burst_per_second', 2);
+        config()->set('mcp.rate_limits.edge.per_minute', 4);
+        $this->freezeSecond();
+
+        try {
+            $payload = ['jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/list'];
+            for ($i = 0; $i < 2; $i++) {
+                $this->postJson('/mcp', $payload)->assertUnauthorized();
+            }
+            $this->postJson('/mcp', $payload)->assertStatus(429)
+                ->assertHeader('Retry-After', '1')
+                ->assertJsonPath('error.data.reason', 'mcp_edge_rate_limited');
+
+            $this->travel(1)->seconds();
+            for ($i = 0; $i < 2; $i++) {
+                $this->postJson('/mcp', $payload)->assertUnauthorized();
+            }
+            $this->postJson('/mcp', $payload)->assertStatus(429);
+            $this->travel(1)->seconds();
+            // The burst has expired, but the independent sustained budget
+            // remains exhausted. An expired burst cannot clear that budget.
+            $this->postJson('/mcp', $payload)->assertStatus(429)
+                ->assertHeader('Retry-After', '58')
+                ->assertJsonPath('error.data.reason', 'mcp_edge_rate_limited');
+
+            $this->travel(58)->seconds();
+            $this->postJson('/mcp', $payload)->assertUnauthorized();
+        } finally {
+            $this->travelBack();
+            RateLimiter::swap($original);
+            $filesystem->deleteDirectory($directory);
+        }
     }
 
     public function test_authenticated_mcp_limiter_allows_bursts_and_keeps_diagnostic_reason(): void

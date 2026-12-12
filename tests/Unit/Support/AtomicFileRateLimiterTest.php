@@ -3,8 +3,12 @@
 namespace Tests\Unit\Support;
 
 use App\Support\AtomicFileRateLimiter;
+use Illuminate\Cache\FileStore;
 use Illuminate\Cache\RateLimiter;
+use Illuminate\Cache\Repository;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Filesystem\Filesystem;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -12,6 +16,67 @@ use Tests\TestCase;
 
 final class AtomicFileRateLimiterTest extends TestCase
 {
+    public function test_file_counter_crossing_expiry_during_read_never_carries_an_old_hit(): void
+    {
+        $directory = sys_get_temp_dir().'/rate-boundary-'.Str::random(16);
+        $this->freezeSecond();
+        $store = new ExpiryBoundaryFileStore(new Filesystem, $directory);
+        $limiter = new AtomicFileRateLimiter(new Repository($store));
+        $key = 'synthetic-counter';
+
+        try {
+            self::assertSame(1, $limiter->hit($key, 1));
+            $store->advanceDuringCounterRead = $key;
+            self::assertSame(1, $limiter->hit($key, 1), 'The next window must not inherit a hit from the expired one.');
+            self::assertNull($store->advanceDuringCounterRead, 'The controlled expiry boundary must actually occur.');
+            self::assertSame(1, $limiter->availableIn($key));
+            self::assertSame(1, $limiter->attempts($key));
+            self::assertSame(2, $limiter->hit($key, 1));
+            self::assertTrue($limiter->tooManyAttempts($key, 2));
+            self::assertNotSame('9999999999', substr((string) file_get_contents($store->path($key)), 0, 10));
+
+            $this->travel(1)->seconds();
+            self::assertSame(0, $limiter->attempts($key));
+            self::assertFalse($limiter->tooManyAttempts($key, 2));
+            self::assertSame(1, $limiter->hit($key, 1));
+        } finally {
+            $this->travelBack();
+            File::deleteDirectory($directory);
+        }
+    }
+
+    public function test_ordinary_file_hits_obey_the_logical_window_despite_physical_expiry_skew(): void
+    {
+        $directory = sys_get_temp_dir().'/rate-window-'.Str::random(16);
+        $this->freezeSecond();
+        $store = new FileStore(new Filesystem, $directory);
+        $limiter = new AtomicFileRateLimiter(new Repository($store));
+        $key = 'synthetic-old-counter';
+
+        try {
+            // A retained legacy count remains chargeable while its logical
+            // timer is live; it must not be carried into the next window.
+            $end = now()->timestamp + 60;
+            self::assertTrue($store->forever($key, 3));
+            self::assertTrue($store->put($key.':timer', $end, 61));
+            $this->travel(23)->seconds();
+            self::assertSame(4, $limiter->hit($key, 60));
+            self::assertSame($end, $store->get($key.':timer'));
+            self::assertSame(37, $limiter->availableIn($key));
+            self::assertTrue($limiter->tooManyAttempts($key, 4));
+            $this->travel(37)->seconds();
+            self::assertSame(0, $limiter->attempts($key));
+            self::assertFalse($limiter->tooManyAttempts($key, 1));
+            self::assertSame(1, $limiter->hit($key, 60));
+            self::assertSame(now()->timestamp + 60, $store->get($key.':timer'));
+            self::assertSame(2, $limiter->hit($key, 60));
+            self::assertTrue($limiter->tooManyAttempts($key, 2));
+        } finally {
+            $this->travelBack();
+            File::deleteDirectory($directory);
+        }
+    }
+
     public function test_concurrent_file_cache_attempts_are_all_accounted_for(): void
     {
         if (! function_exists('pcntl_fork') || ! function_exists('pcntl_waitpid')) {
@@ -305,5 +370,34 @@ final class AtomicFileRateLimiterTest extends TestCase
         self::assertTrue($limiter->tooManyAttempts($key, 2));
         $limiter->clear($key);
         self::assertSame(0, $limiter->attempts($key));
+    }
+}
+
+/** Shift the clock between the real FileStore expiry check and TTL calculation. */
+final class ExpiryBoundaryFileStore extends FileStore
+{
+    public ?string $advanceDuringCounterRead = null;
+
+    private ?string $readingKey = null;
+
+    protected function getPayload($key)
+    {
+        $this->readingKey = $key;
+        try {
+            return parent::getPayload($key);
+        } finally {
+            $this->readingKey = null;
+        }
+    }
+
+    protected function unserialize($value)
+    {
+        $decoded = parent::unserialize($value);
+        if ($this->advanceDuringCounterRead !== null && $this->advanceDuringCounterRead === $this->readingKey) {
+            $this->advanceDuringCounterRead = null;
+            Carbon::setTestNow(Carbon::now()->addSecond());
+        }
+
+        return $decoded;
     }
 }
