@@ -32,13 +32,17 @@ final class OpenApiDocumentReferences
     /** @var array<string,array{unavailable_documents:int,first_failure:array<string,mixed>}> Safe evidence, never reference URLs or bodies. */
     private array $referenceFailures = [];
 
+    /** @var array<string,int> Aggregate evidence from each distinct loaded reference document. */
+    private array $referenceRepresentation = [];
+
     private readonly string $rootUri;
 
     /**
      * @param  array<string,mixed>  $root
-     * @param  Closure(string):mixed  $load  Returns the parsed approved document or null.
+     * @param  Closure(string):mixed  $load  Returns the parsed approved document or its descriptive representation, or null.
+     * @param  array<string,mixed>  $rootRepresentation
      */
-    public function __construct(string $rootUri, array $root, private readonly Closure $load)
+    public function __construct(string $rootUri, array $root, private readonly Closure $load, private readonly array $rootRepresentation = [])
     {
         // Use the URI resolver's identity for the already fetched root.
         $this->rootUri = (string) (new Uri($rootUri))->withFragment('');
@@ -124,7 +128,16 @@ final class OpenApiDocumentReferences
                 }
                 $document = null;
             }
-            if (! is_array($document) && ! is_bool($document)) {
+            if ($document instanceof OpenApiDocumentRepresentation) {
+                if ($document->evidence !== []) {
+                    $this->referenceRepresentation['affected_documents'] = ($this->referenceRepresentation['affected_documents'] ?? 0) + 1;
+                    foreach (array_keys($document->evidence) as $kind) {
+                        $this->referenceRepresentation[$kind] = ($this->referenceRepresentation[$kind] ?? 0) + 1;
+                    }
+                }
+                $document = $document->value;
+            }
+            if (OpenApiDocumentRepresentation::members($document) === null && ! is_bool($document)) {
                 $this->unavailable[$documentUri] = true;
 
                 return null;
@@ -135,27 +148,45 @@ final class OpenApiDocumentReferences
         if ($fragment !== '') {
             foreach (explode('/', substr(rawurldecode($fragment), 1)) as $part) {
                 $part = str_replace(['~1', '~0'], ['/', '~'], $part);
-                if (! is_array($value) || ! array_key_exists($part, $value)) {
+                if (($members = OpenApiDocumentRepresentation::members($value)) === null || ! array_key_exists($part, $members)) {
                     return null;
                 }
-                $value = $value[$part];
+                $value = $members[$part];
             }
         }
         $value = $this->normalize($value, $documentUri, $role);
         // Provide the exact referenced definitions (including recursion) to
         // callers of capability-detail instead of claiming completeness
         // while returning unusable dangling pointers.
-        if (is_array($value) || is_bool($value)) {
+        if (OpenApiDocumentRepresentation::members($value) !== null || is_bool($value)) {
             $this->resolved[$this->referenceKey($uri)] = $value;
         }
 
         return $value;
     }
 
-    /** @return array<string,mixed> */
-    public function resolved(): array
+    /**
+     * @param  list<list<array-key>>  $numericPaths
+     * @return array<string,mixed>
+     */
+    public function resolved(array &$numericPaths = []): array
     {
-        return $this->resolved;
+        return OpenApiDocumentRepresentation::project($this->resolved, $numericPaths);
+    }
+
+    /** Safe document-scoped representation evidence, not executable completeness.
+     * @param  list<list<array-key>>  $resolvedNumericPaths
+     * @return array<string,mixed>
+     */
+    public function documentRepresentation(array $resolvedNumericPaths = []): array
+    {
+        $evidence = [
+            ...($this->rootRepresentation !== [] ? ['root' => $this->rootRepresentation] : []),
+            ...($this->referenceRepresentation !== [] ? ['references' => $this->referenceRepresentation] : []),
+            ...($resolvedNumericPaths !== [] ? ['resolved_references' => OpenApiDocumentRepresentation::numericEvidence($resolvedNumericPaths)] : []),
+        ];
+
+        return $evidence === [] ? [] : ['document_representation' => $evidence];
     }
 
     /** @return array<string,array{unavailable_documents:int,first_failure:array<string,mixed>}> */
@@ -179,7 +210,7 @@ final class OpenApiDocumentReferences
      */
     public static function projectedEvidence(array $result): array
     {
-        return array_intersect_key($result, ['reference_capacity' => true, 'reference_decode' => true, 'reference_inspection' => true]);
+        return array_intersect_key($result, ['reference_capacity' => true, 'reference_decode' => true, 'reference_inspection' => true, 'document_representation' => true]);
     }
 
     /** @param array<string,mixed> $evidence */
@@ -192,11 +223,13 @@ final class OpenApiDocumentReferences
     /** Rebase references at known schema-bearing and OpenAPI locations. */
     private function normalize(mixed $value, string $source, string $role): mixed
     {
-        if (! is_array($value)) {
+        $sourceValue = $value;
+        if (($members = OpenApiDocumentRepresentation::members($value)) === null) {
             return $value;
         }
+        $value = $members;
         if ($role === 'schema' && (array_key_exists('$id', $value) || array_key_exists('id', $value))) {
-            return $value; // Different base scopes are reported as partial.
+            return $sourceValue; // Different base scopes are reported as partial.
         }
         if (is_string($value['$ref'] ?? null)) {
             $uri = self::resolveUri($source, $value['$ref'], $this->rootUri);
@@ -217,7 +250,7 @@ final class OpenApiDocumentReferences
                 // Even "default", "$id", "$ref" and "x-..." may be names.
                 if (in_array($key, ['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies', 'allOf', 'anyOf', 'oneOf', 'prefixItems'], true)) {
                     $part = $this->normalizeChildren($part, $source, 'schema');
-                } elseif ($key === 'items' && is_array($part) && array_is_list($part)) {
+                } elseif ($key === 'items' && ($items = OpenApiDocumentRepresentation::members($part)) !== null && array_is_list($items)) {
                     $part = $this->normalizeChildren($part, $source, 'schema');
                 } elseif (in_array($key, ['items', 'not', 'if', 'then', 'else', 'contains', 'additionalProperties', 'additionalItems',
                     'unevaluatedProperties', 'unevaluatedItems', 'propertyNames', 'contentSchema'], true)) {
@@ -250,20 +283,20 @@ final class OpenApiDocumentReferences
         }
         unset($part);
 
-        return $value;
+        return OpenApiDocumentRepresentation::withMembers($sourceValue, $value);
     }
 
     private function normalizeChildren(mixed $value, string $source, string $role): mixed
     {
-        if (! is_array($value)) {
+        if (($members = OpenApiDocumentRepresentation::members($value)) === null) {
             return $value;
         }
-        foreach ($value as &$child) {
+        foreach ($members as &$child) {
             $child = $this->normalize($child, $source, $role);
         }
         unset($child);
 
-        return $value;
+        return OpenApiDocumentRepresentation::withMembers($value, $members);
     }
 
     /** Do not inject a registered private routing query into projected schemas. */

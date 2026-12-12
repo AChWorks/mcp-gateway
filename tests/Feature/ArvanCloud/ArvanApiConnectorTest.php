@@ -997,6 +997,40 @@ YAML, 200);
         self::assertSame('PATCH', $calls[2]->method());
     }
 
+    public function test_openapi_descriptive_representation_is_shared_with_native_arvan_catalog_and_detail(): void
+    {
+        [$target, $owner] = $this->fixture();
+        $spec = <<<'JSON'
+{"openapi":"3.1.0","paths":{"/domains":{"get":{"operationId":"domains","parameters":[{"name":"count","in":"query","schema":{"type":"integer","default":18446744073709551615,"examples":[{},[]]}}]}}}}
+JSON;
+        Http::fake(function (Request $request) use ($spec) {
+            self::assertStringContainsString('spec.example.test', $request->url());
+            self::assertFalse($request->hasHeader('Authorization'));
+
+            return Http::response($spec, 200, ['Content-Type' => 'application/json']);
+        });
+        $api = app(ArvanApiOperations::class);
+        $catalog = $api->catalog($owner, $target->target_id);
+        self::assertTrue($catalog['ok'], json_encode($catalog));
+        self::assertTrue($catalog['definition_projections'][0]['complete']);
+        $evidence = ['root' => ['numeric_precision_loss_detected' => true]];
+        self::assertSame($evidence, $catalog['document_representation']);
+        self::assertSame([['parameters', 0, 'schema', 'default']], $catalog['definition_projections'][0]['representation']['numeric_paths']);
+        $schema = json_decode(json_encode($catalog, JSON_THROW_ON_ERROR))->operations[0]->parameters[0]->schema;
+        self::assertSame('18446744073709551615', $schema->default);
+        self::assertInstanceOf(\stdClass::class, $schema->examples[0]);
+        self::assertSame([], $schema->examples[1]);
+        $discovery = app(CapabilityDiscovery::class);
+        $summary = $discovery->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($summary['coverage_complete']);
+        self::assertSame($evidence, $summary['coverage'][0]['evidence']['document_representation']);
+        $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'GET', 'path' => '/domains']);
+        self::assertSame($evidence, $detail['document_representation']);
+        self::assertSame(json_encode($catalog['operations'][0]), json_encode($detail['operation']));
+        self::assertTrue($detail['definition_projection']['complete']);
+        self::assertArrayHasKey('invocation', $detail);
+    }
+
     public function test_shared_api_query_budget_accepts_large_requests_and_preserves_explicit_rejection_evidence(): void
     {
         [$target, $owner] = $this->fixture();

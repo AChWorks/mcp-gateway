@@ -24,7 +24,7 @@ final readonly class RestCatalogSource
     /** @param Closure():void $guard
      * @param  list<string>  $apiSecrets
      */
-    public function open(GenericRestTargetConfig $config, ?LocalSocks5Route $relay, Closure $guard, array $apiSecrets = [], ?RestAuthentication $apiAuthentication = null, ?Closure $observeApiResponse = null): OpenApiDocumentReferences
+    public function open(GenericRestTargetConfig $config, ?LocalSocks5Route $relay, Closure $guard, array $apiSecrets = [], ?RestAuthentication $apiAuthentication = null, ?Closure $observeApiResponse = null, bool $descriptive = true): OpenApiDocumentReferences
     {
         $guard();
         $remaining = RestDocumentBundle::capacity();
@@ -124,7 +124,10 @@ final readonly class RestCatalogSource
         }
         $this->assertParsedDocumentInspection($spec, $secrets, $config->spec_url !== null, true);
 
-        return new OpenApiDocumentReferences($root, $spec, function (string $uri) use ($read, $secrets): mixed {
+        $representation = $descriptive ? $this->catalog->describe($raw, $spec, $secrets) : null;
+        $rootValue = $representation->value ?? $spec;
+
+        return new OpenApiDocumentReferences($root, $rootValue, function (string $uri) use ($read, $secrets, $descriptive): mixed {
             $bytes = $read($uri);
             if ($bytes === null) {
                 return null;
@@ -135,7 +138,7 @@ final readonly class RestCatalogSource
                 $this->assertParsedDocumentInspection($parsed, $secrets,
                     OpenApiDocumentReferences::origin($uri) !== RestDocumentBundle::ORIGIN, false);
 
-                return $parsed;
+                return $descriptive ? $this->catalog->describe($bytes, $parsed, $secrets) : $parsed;
             } catch (OpenApiJsonParseFailure $exception) {
                 $remote = OpenApiDocumentReferences::origin($uri) !== RestDocumentBundle::ORIGIN;
                 throw new OutboundRequestException('document_json_decode_failed', $exception->getMessage(), [
@@ -144,7 +147,7 @@ final readonly class RestCatalogSource
             } catch (InvalidArgumentException) {
                 return null;
             }
-        });
+        }, $representation->evidence ?? []);
     }
 
     /**

@@ -33,7 +33,7 @@ final class OpenApiOperationCatalog
     public function parseDocument(string $document): mixed
     {
         try {
-            $result = str_starts_with(ltrim($document), '{')
+            $result = self::isJsonDocument($document)
                 ? json_decode($document, true, self::JSON_DECODE_DEPTH, JSON_THROW_ON_ERROR)
                 : Yaml::parse($document);
         } catch (JsonException $exception) {
@@ -45,10 +45,21 @@ final class OpenApiOperationCatalog
         return $result;
     }
 
+    private static function isJsonDocument(string $document): bool
+    {
+        return str_starts_with(ltrim($document), '{');
+    }
+
+    /** @param list<string> $secrets */
+    public function describe(string $source, mixed $parsed, array $secrets = []): OpenApiDocumentRepresentation
+    {
+        return OpenApiDocumentRepresentation::fromParsed($source, $parsed, self::isJsonDocument($source), self::JSON_DECODE_DEPTH, $secrets);
+    }
+
     /**
      * @param  array<string, mixed>  $spec
      * @param  (Closure(array<string,mixed>):bool)|null  $summaryFilter
-     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>}>,reference_capacity?:array<string,mixed>,reference_decode?:array<string,mixed>,reference_inspection?:array<string,mixed>}
+     * @return array{operations:list<array<string,mixed>>,next_offset:?int,total:int,catalog_projection?:array{complete:bool,issues:array<string,int>},definition_projections?:list<array{complete:?bool,schema_inspected:bool,issues:list<string>,representation?:array<string,mixed>}>,resolved_references?:array<string,mixed>,document_representation?:array<string,mixed>,reference_capacity?:array<string,mixed>,reference_decode?:array<string,mixed>,reference_inspection?:array<string,mixed>}
      */
     public function page(array $spec, int $offset = 0, int $limit = 20, ?string $search = null,
         bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null, ?Closure $summaryFilter = null, bool $withProjection = false, bool $includeWireMetadata = false, ?OpenApiDocumentReferences $references = null): array
@@ -69,11 +80,11 @@ final class OpenApiOperationCatalog
             }
         }
         $definitionsEvidence = [];
-        foreach ($spec['paths'] as $path => $definitions) {
+        foreach ((array) $spec['paths'] as $path => $definitions) {
             if (is_string($path) && str_starts_with($path, 'x-')) {
                 continue;
             }
-            if (! is_string($path) || ! str_starts_with($path, '/') || ! is_array($definitions)) {
+            if (! is_string($path) || ! str_starts_with($path, '/') || ($definitions = OpenApiDocumentRepresentation::members($definitions)) === null) {
                 $catalogIssues['invalid_path_item'] = ($catalogIssues['invalid_path_item'] ?? 0) + 1;
 
                 continue;
@@ -87,7 +98,7 @@ final class OpenApiOperationCatalog
             if (array_key_exists('additionalOperations', $definitions)) {
                 $additional = $definitions['additionalOperations'];
                 unset($definitions['additionalOperations']);
-                if (! $includeWireMetadata || ! is_array($additional)) {
+                if (! $includeWireMetadata || ($additional = OpenApiDocumentRepresentation::members($additional)) === null) {
                     $pathIssues[] = 'unsupported_additional_operations';
                 } else {
                     foreach ($additional as $method => $definition) {
@@ -111,7 +122,7 @@ final class OpenApiOperationCatalog
                     || in_array($method, ['parameters', 'servers', 'summary', 'description'], true)) {
                     continue;
                 }
-                if (! is_array($operation)) {
+                if (($operation = OpenApiDocumentRepresentation::members($operation)) === null) {
                     $catalogIssues['invalid_operation'] = ($catalogIssues['invalid_operation'] ?? 0) + 1;
 
                     continue;
@@ -122,7 +133,7 @@ final class OpenApiOperationCatalog
                 }
                 $summary = is_string($operation['summary'] ?? null) ? $operation['summary'] : '';
                 $operationId = is_string($operation['operationId'] ?? null) ? $operation['operationId'] : '';
-                $tags = array_values(array_filter((array) ($operation['tags'] ?? []), 'is_string'));
+                $tags = array_values(array_filter((array) OpenApiDocumentRepresentation::native($operation['tags'] ?? []), 'is_string'));
                 if ($search !== null && $search !== ''
                     && mb_stripos($path.' '.$method.' '.$summary.' '.$operationId.' '.implode(' ', $tags), $search, 0, 'UTF-8') === false) {
                     continue;
@@ -152,12 +163,20 @@ final class OpenApiOperationCatalog
                     ? $references->normalizeRootDefinition($definitions, $operation)
                     : [$definitions, $operation];
                 $definition = $this->definition($spec, $definitionPath, $definitionOperation, $summaryOnly, $withProjection, $pathIssues, $includeWireMetadata, $references);
-                $items[] = $summaryOnly ? $identity : [...$identity, ...$definition['fields']];
+                $numericPaths = [];
+                $fields = OpenApiDocumentRepresentation::project($definition['fields'], $numericPaths);
+                $items[] = $summaryOnly ? $identity : [...$identity, ...$fields];
                 if ($withProjection) {
-                    $definitionsEvidence[] = $definition['projection'];
+                    $definitionsEvidence[] = [
+                        ...$definition['projection'],
+                        ...($numericPaths !== [] ? ['representation' => OpenApiDocumentRepresentation::numericEvidence($numericPaths)] : []),
+                    ];
                 }
             }
         }
+
+        $resolvedNumericPaths = [];
+        $resolved = $references !== null && ! $summaryOnly ? $references->resolved($resolvedNumericPaths) : null;
 
         return [
             'operations' => $items,
@@ -165,8 +184,9 @@ final class OpenApiOperationCatalog
             'total' => $total,
             ...($withProjection ? ['catalog_projection' => ['complete' => $catalogIssues === [], 'issues' => $catalogIssues],
                 'definition_projections' => $definitionsEvidence] : []),
-            ...($references !== null && ! $summaryOnly ? ['resolved_references' => $references->resolved()] : []),
+            ...($resolved !== null ? ['resolved_references' => $resolved] : []),
             ...($references?->referenceEvidence() ?? []),
+            ...($references?->documentRepresentation($resolvedNumericPaths) ?? []),
         ];
     }
 
@@ -189,7 +209,7 @@ final class OpenApiOperationCatalog
             unset($item['$ref']);
             $layers[] = $item;
             $next = $this->localReference($spec, $ref, $references, 'path');
-            if (! is_string($ref) || ! is_array($next) || isset($seen[$ref])) {
+            if (! is_string($ref) || ($next = OpenApiDocumentRepresentation::members($next)) === null || isset($seen[$ref])) {
                 $issues[] = 'unresolved_path_item';
                 $item = [];
 
@@ -200,7 +220,8 @@ final class OpenApiOperationCatalog
         }
         foreach (array_reverse($layers) as $layer) {
             foreach ($layer as $key => $value) {
-                if (array_key_exists($key, $item) && $item[$key] !== $value) {
+                if (array_key_exists($key, $item) && $item[$key] !== $value
+                    && OpenApiDocumentRepresentation::native($item[$key]) !== OpenApiDocumentRepresentation::native($value)) {
                     $issues[] = 'conflicting_path_item';
                 }
                 $item[$key] = $value;
@@ -230,12 +251,12 @@ final class OpenApiOperationCatalog
         // invented identities or erase evidence of malformed definitions.
         $resolvedEntries = [];
         foreach ([$path, $operation] as $source) {
-            if (array_key_exists('parameters', $source) && ! is_array($source['parameters'])) {
+            if (array_key_exists('parameters', $source) && OpenApiDocumentRepresentation::members($source['parameters']) === null) {
                 $issues[] = 'invalid_parameters';
             }
             $sourceIdentities = [];
-            foreach (is_array($source['parameters'] ?? null) ? $source['parameters'] : [] as $parameter) {
-                if (! is_array($parameter)) {
+            foreach (OpenApiDocumentRepresentation::members($source['parameters'] ?? null) ?? [] as $parameter) {
+                if (($parameter = OpenApiDocumentRepresentation::members($parameter)) === null) {
                     $issues[] = 'invalid_parameter';
 
                     continue;
@@ -263,18 +284,20 @@ final class OpenApiOperationCatalog
                     // The legacy native parameter shape cannot represent
                     // content-based parameters completely.
                     $issues[] = 'unsupported_parameter_content';
-                } elseif (! is_array($resolved['content']) || count($resolved['content']) !== 1) {
+                } elseif (OpenApiDocumentRepresentation::members($resolved['content']) === null || count((array) $resolved['content']) !== 1) {
                     $issues[] = 'invalid_parameter_content';
                 } elseif (! $summaryOnly) {
-                    foreach ($resolved['content'] as $media => $definition) {
-                        if (! is_array($definition)) {
+                    $content = (array) $resolved['content'];
+                    foreach ($content as $media => $definition) {
+                        if (OpenApiDocumentRepresentation::members($definition) === null) {
                             $issues[] = 'invalid_parameter_content';
 
                             continue;
                         }
-                        $resolved['content'][$media] = $this->mediaDefinition($spec, $definition, $withProjection,
+                        $content[$media] = $this->mediaDefinition($spec, $definition, $withProjection,
                             $schemaSeen, $issues, $references, resolveMedia: true, inlineSchema: false);
                     }
+                    $resolved['content'] = OpenApiDocumentRepresentation::withMembers($resolved['content'], $content);
                 }
             }
             if (! $summaryOnly) {
@@ -297,38 +320,42 @@ final class OpenApiOperationCatalog
                     $resolved['collectionFormat'] = 'csv';
                 }
                 $parameters[] = [
-                    'name' => $resolved['name'] ?? null,
-                    'in' => $resolved['in'] ?? null,
-                    'required' => $resolved['required'] ?? false,
+                    'name' => OpenApiDocumentRepresentation::native($resolved['name'] ?? null),
+                    'in' => OpenApiDocumentRepresentation::native($resolved['in'] ?? null),
+                    'required' => OpenApiDocumentRepresentation::native($resolved['required'] ?? false),
                     'schema' => $schema,
-                    ...($includeWireMetadata ? array_intersect_key($resolved, array_flip([
-                        'style', 'explode', 'allowReserved', 'allowEmptyValue', 'collectionFormat',
-                        'content', 'description', 'deprecated',
-                    ])) : []),
+                    ...($includeWireMetadata ? [
+                        ...OpenApiDocumentRepresentation::native(array_intersect_key($resolved, array_flip([
+                            'style', 'explode', 'allowReserved', 'allowEmptyValue', 'collectionFormat',
+                        ]))),
+                        ...array_intersect_key($resolved, array_flip(['content', 'description', 'deprecated'])),
+                    ] : []),
                 ];
             }
         }
-        if (array_key_exists('requestBody', $operation) && ! is_array($operation['requestBody'])) {
+        if (array_key_exists('requestBody', $operation) && OpenApiDocumentRepresentation::members($operation['requestBody']) === null) {
             $issues[] = 'invalid_request_body';
         }
-        $body = $this->resolve($spec, (array) ($operation['requestBody'] ?? []), $complete, $references, 'body');
-        if (! $complete || (array_key_exists('requestBody', $operation) && ! is_array($body['content'] ?? null))) {
+        $bodyValue = $operation['requestBody'] ?? [];
+        $body = $this->resolve($spec, OpenApiDocumentRepresentation::members($bodyValue) ?? (array) OpenApiDocumentRepresentation::native($bodyValue), $complete, $references, 'body');
+        if (! $complete || (array_key_exists('requestBody', $operation) && OpenApiDocumentRepresentation::members($body['content'] ?? null) === null)) {
             $issues[] = 'unresolved_request_body';
         }
         if (! $summaryOnly) {
             if ($body === [] && isset($spec['swagger'])) {
                 $body = $this->swagger2RequestBody($spec, $operation, $resolvedEntries);
             }
-            if (is_array($body['content'] ?? null)) {
-                foreach ($body['content'] as $media => $definition) {
-                    if (! is_array($definition)) {
+            if (($content = OpenApiDocumentRepresentation::members($body['content'] ?? null)) !== null) {
+                foreach ($content as $media => $definition) {
+                    if (OpenApiDocumentRepresentation::members($definition) === null) {
                         $issues[] = 'invalid_request_body';
 
                         continue;
                     }
-                    $body['content'][$media] = $this->mediaDefinition($spec, $definition, $withProjection,
+                    $content[$media] = $this->mediaDefinition($spec, $definition, $withProjection,
                         $schemaSeen, $issues, $references, resolveMedia: $includeWireMetadata, inlineSchema: true);
                 }
+                $body['content'] = OpenApiDocumentRepresentation::withMembers($body['content'], $content);
             }
         }
         $issues = array_values(array_unique($issues));
@@ -336,13 +363,13 @@ final class OpenApiOperationCatalog
         return ['fields' => $summaryOnly ? [] : [
             'parameters' => $parameters,
             'request_body' => $body !== [] ? [
-                'required' => $body['required'] ?? false,
+                'required' => OpenApiDocumentRepresentation::native($body['required'] ?? false),
                 'content' => $body['content'] ?? null,
             ] : null,
             ...($includeWireMetadata ? [
                 'specification_version' => $spec['openapi'] ?? $spec['swagger'] ?? null,
                 'security' => $operation['security'] ?? $spec['security'] ?? [],
-                'security_schemes' => $spec['components']['securitySchemes'] ?? $spec['securityDefinitions'] ?? [],
+                'security_schemes' => (OpenApiDocumentRepresentation::members($spec['components'] ?? null) ?? [])['securitySchemes'] ?? $spec['securityDefinitions'] ?? [],
                 'servers' => $operation['servers'] ?? $path['servers'] ?? $spec['servers'] ?? [],
             ] : []),
         ], 'projection' => [
@@ -359,20 +386,22 @@ final class OpenApiOperationCatalog
      * complete empty media definition. Legacy projection retains its shape.
      *
      * @param  array<string,mixed>  $spec
-     * @param  array<string,mixed>  $definition
+     * @param  array<string,mixed>|\stdClass  $definition
      * @param  array<string,bool>  $schemaSeen
      * @param  list<string>  $issues
      * @return array<string,mixed>
      */
-    private function mediaDefinition(array $spec, array $definition, bool $withProjection, array &$schemaSeen, array &$issues,
-        ?OpenApiDocumentReferences $references, bool $resolveMedia, bool $inlineSchema): array
+    private function mediaDefinition(array $spec, array|\stdClass $definition, bool $withProjection, array &$schemaSeen, array &$issues,
+        ?OpenApiDocumentReferences $references, bool $resolveMedia, bool $inlineSchema): array|\stdClass
     {
+        $sourceDefinition = $definition;
+        $definition = (array) $definition;
         if ($resolveMedia) {
-            $definition = $this->resolve($spec, $definition, $complete, $references, 'media');
+            $definition = $this->resolve($spec, $definition, $complete, $references, 'media', $sourceDefinition);
             if (! $complete) {
                 $issues[] = 'unresolved_media_type_reference';
 
-                return $definition;
+                return OpenApiDocumentRepresentation::withMembers($sourceDefinition, $definition);
             }
         }
         foreach ($resolveMedia ? ['schema', 'itemSchema'] : ['schema'] as $key) {
@@ -382,14 +411,14 @@ final class OpenApiOperationCatalog
             if ($withProjection && ! $this->schemaReferencesComplete($spec, $definition[$key], $schemaSeen, references: $references)) {
                 $issues[] = 'unresolved_schema_reference';
             }
-            if ($inlineSchema && is_array($definition[$key])) {
+            if ($inlineSchema && OpenApiDocumentRepresentation::members($definition[$key]) !== null) {
                 // Preserve recursive reference structure and schema siblings;
                 // do not flatten an entire schema graph.
                 $definition[$key] = $this->resolveSchema($spec, $definition[$key], $references);
             }
         }
 
-        return $definition;
+        return OpenApiDocumentRepresentation::withMembers($sourceDefinition, $definition);
     }
 
     /** @param list<string> $tags
@@ -433,9 +462,9 @@ final class OpenApiOperationCatalog
                 $formProperties[$name] = [
                     'type' => 'string',
                     ...($isFile ? ['format' => 'binary'] : (is_string($entry['type'] ?? null) ? ['type' => $entry['type']] : [])),
-                    ...(! empty($entry['description']) ? ['description' => $entry['description']] : []),
+                    ...(OpenApiDocumentRepresentation::native($entry['description'] ?? null) ? ['description' => $entry['description']] : []),
                 ];
-                if ($entry['required'] ?? false) {
+                if (OpenApiDocumentRepresentation::native($entry['required'] ?? false)) {
                     $required[] = $name;
                 }
             }
@@ -453,7 +482,7 @@ final class OpenApiOperationCatalog
             : ($body['schema'] ?? ['type' => $body['type'] ?? 'object']);
 
         return [
-            'required' => $required !== [] || ($body['required'] ?? false),
+            'required' => $required !== [] || OpenApiDocumentRepresentation::native($body['required'] ?? false),
             'content' => array_fill_keys($media, ['schema' => $schema]),
         ];
     }
@@ -471,10 +500,10 @@ final class OpenApiOperationCatalog
         $value = $spec;
         foreach ($parts as $part) {
             $part = str_replace(['~1', '~0'], ['/', '~'], $part);
-            if (! is_array($value) || ! array_key_exists($part, $value)) {
+            if (($members = OpenApiDocumentRepresentation::members($value)) === null || ! array_key_exists($part, $members)) {
                 return null;
             }
-            $value = $value[$part];
+            $value = $members[$part];
         }
 
         return $value;
@@ -491,20 +520,21 @@ final class OpenApiOperationCatalog
      *
      * @return array<string,mixed>
      */
-    private function resolve(array $spec, array $entry, ?bool &$complete = null, ?OpenApiDocumentReferences $references = null, string $role = 'parameter'): array
+    private function resolve(array $spec, array $entry, ?bool &$complete = null, ?OpenApiDocumentReferences $references = null, string $role = 'parameter', mixed &$sourceValue = null): array
     {
         $complete = true;
         $seen = [];
         while (array_key_exists('$ref', $entry)) {
             $ref = $entry['$ref'];
             $value = $this->localReference($spec, $ref, $references, $role);
-            if (! is_string($ref) || ! is_array($value) || isset($seen[$ref])) {
+            if (! is_string($ref) || ($members = OpenApiDocumentRepresentation::members($value)) === null || isset($seen[$ref])) {
                 $complete = false;
 
                 return $entry;
             }
             $seen[$ref] = true;
-            $entry = $value;
+            $sourceValue = $value;
+            $entry = $members;
         }
 
         return $entry;
@@ -515,16 +545,16 @@ final class OpenApiOperationCatalog
      * A schema may be recursive, boolean, or have meaningful ref siblings.
      *
      * @param  array<string,mixed>  $spec
-     * @param  array<string,mixed>  $schema
-     * @return array<string,mixed>|bool
+     * @param  array<string,mixed>|\stdClass  $schema
+     * @return array<string,mixed>|\stdClass|bool
      */
-    private function resolveSchema(array $spec, array $schema, ?OpenApiDocumentReferences $references): array|bool
+    private function resolveSchema(array $spec, array|\stdClass $schema, ?OpenApiDocumentReferences $references): array|\stdClass|bool
     {
         $seen = [];
-        while (count($schema) === 1 && array_key_exists('$ref', $schema)) {
-            $ref = $schema['$ref'];
+        while (count($members = (array) $schema) === 1 && array_key_exists('$ref', $members)) {
+            $ref = $members['$ref'];
             $value = $this->localReference($spec, $ref, $references, 'schema');
-            if (! is_string($ref) || (! is_array($value) && ! is_bool($value)) || isset($seen[$ref])) {
+            if (! is_string($ref) || (OpenApiDocumentRepresentation::members($value) === null && ! is_bool($value)) || isset($seen[$ref])) {
                 return $schema;
             }
             if (is_bool($value)) {
@@ -551,7 +581,7 @@ final class OpenApiOperationCatalog
         if (is_bool($schema)) {
             return true;
         }
-        if (! is_array($schema)) {
+        if (($schema = OpenApiDocumentRepresentation::members($schema)) === null) {
             return false;
         }
         $documentBase = $documentBase && ! array_key_exists('$id', $schema) && ! array_key_exists('id', $schema);
@@ -561,7 +591,7 @@ final class OpenApiOperationCatalog
         }
         if (array_key_exists('$ref', $schema)) {
             $ref = $schema['$ref'];
-            if (! is_string($ref) || (! is_array($value = $this->localReference($spec, $ref, $references, 'schema')) && ! is_bool($value))) {
+            if (! is_string($ref) || (OpenApiDocumentRepresentation::members($value = $this->localReference($spec, $ref, $references, 'schema')) === null && ! is_bool($value))) {
                 return false;
             }
             if (! isset($seen[$ref])) {
@@ -574,8 +604,8 @@ final class OpenApiOperationCatalog
             }
         }
         foreach (['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas'] as $key) {
-            if (is_array($schema[$key] ?? null)) {
-                foreach ($schema[$key] as $child) {
+            if (($children = OpenApiDocumentRepresentation::members($schema[$key] ?? null)) !== null) {
+                foreach ($children as $child) {
                     if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                         return false;
                     }
@@ -583,8 +613,8 @@ final class OpenApiOperationCatalog
             }
         }
         foreach (['allOf', 'anyOf', 'oneOf', 'prefixItems'] as $key) {
-            if (is_array($schema[$key] ?? null)) {
-                foreach ($schema[$key] as $child) {
+            if (($children = OpenApiDocumentRepresentation::members($schema[$key] ?? null)) !== null) {
+                foreach ($children as $child) {
                     if (! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                         return false;
                     }
@@ -597,8 +627,8 @@ final class OpenApiOperationCatalog
                 continue;
             }
             $child = $schema[$key];
-            if ($key === 'items' && is_array($child) && $child !== [] && array_is_list($child)) {
-                foreach ($child as $item) {
+            if ($key === 'items' && ($items = OpenApiDocumentRepresentation::members($child)) !== null && $items !== [] && array_is_list($items)) {
+                foreach ($items as $item) {
                     if (! $this->schemaReferencesComplete($spec, $item, $seen, $documentBase, $references)) {
                         return false;
                     }
@@ -607,8 +637,8 @@ final class OpenApiOperationCatalog
                 return false;
             }
         }
-        foreach ((array) ($schema['dependencies'] ?? []) as $child) {
-            if ((is_bool($child) || (is_array($child) && ! array_is_list($child)))
+        foreach (OpenApiDocumentRepresentation::members($schema['dependencies'] ?? null) ?? (array) OpenApiDocumentRepresentation::native($schema['dependencies'] ?? []) as $child) {
+            if ((is_bool($child) || (($members = OpenApiDocumentRepresentation::members($child)) !== null && ! array_is_list($members)))
                 && ! $this->schemaReferencesComplete($spec, $child, $seen, $documentBase, $references)) {
                 return false;
             }
