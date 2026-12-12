@@ -120,12 +120,13 @@ paths:
           in: query
           schema:
             default: {}
-            examples: [[], {}, {0: value}]
+            examples: [[], {}, {0: value}, 0.123456789012345678901, 18446744073709551615, "18446744073709551615"]
 YAML;
         $reader = new OpenApiOperationCatalog;
         $native = $reader->parse($source);
         $representation = $reader->describe($source, $native);
-        self::assertSame([], $representation->evidence);
+        self::assertSame(['yaml_scalar_fidelity_unverified' => true], $representation->evidence);
+        self::assertSame($native, OpenApiDocumentRepresentation::native($representation->value));
         $page = $reader->page($representation->value, withProjection: true);
         $schema = json_decode(json_encode($page, JSON_THROW_ON_ERROR))->operations[0]->parameters[0]->schema;
         self::assertTrue($page['definition_projections'][0]['complete']);
@@ -133,6 +134,11 @@ YAML;
         self::assertSame([], $schema->examples[0]);
         self::assertInstanceOf(\stdClass::class, $schema->examples[1]);
         self::assertSame('value', $schema->examples[2]->{'0'});
+        // Retain the supported YAML parser's native scalars. Neither a
+        // rounded number nor an unverified numeric-looking string is exact evidence.
+        self::assertSame($native['paths']['/fixture']['get']['parameters'][0]['schema']['examples'][3], $schema->examples[3]);
+        self::assertSame($native['paths']['/fixture']['get']['parameters'][0]['schema']['examples'][4], $schema->examples[4]);
+        self::assertSame('18446744073709551615', $schema->examples[5]);
         self::assertArrayNotHasKey('representation', $page['definition_projections'][0]);
     }
 
@@ -163,7 +169,7 @@ YAML;
         $reader = new OpenApiOperationCatalog;
         $native = $reader->parseDocument($source);
         $representation = $reader->describe($source, $native);
-        self::assertSame([], $representation->evidence);
+        self::assertSame(['yaml_scalar_fidelity_unverified' => true], $representation->evidence);
         self::assertSame($native, OpenApiDocumentRepresentation::native($representation->value));
         $paths = [];
         $projected = OpenApiDocumentRepresentation::project($representation->value, $paths);
@@ -194,7 +200,7 @@ YAML;
         self::assertTrue($page['definition_projections'][0]['complete']);
         $json = 'https://spec.example.test/json#/0';
         $yaml = 'https://spec.example.test/yaml#/0';
-        self::assertSame(['affected_documents' => 1, 'numeric_precision_loss_detected' => 1], $page['document_representation']['references']);
+        self::assertSame(['affected_documents' => 2, 'numeric_precision_loss_detected' => 1, 'yaml_scalar_fidelity_unverified' => 1], $page['document_representation']['references']);
         self::assertSame([[$json, 'default']], $page['document_representation']['resolved_references']['numeric_paths']);
         self::assertSame('0.123456789012345678901', $page['resolved_references'][$json]['default']);
         self::assertSame(0.125, $page['resolved_references'][$yaml]['default']);
@@ -219,7 +225,7 @@ YAML;
         // Exercise the recognition boundary independently of the YAML
         // parser's own (version-dependent) native nesting boundary.
         $representation = OpenApiDocumentRepresentation::fromParsed($source, $native, false, 3);
-        self::assertSame(['inspection_incomplete' => true], $representation->evidence);
+        self::assertSame(['yaml_scalar_fidelity_unverified' => true, 'inspection_incomplete' => true], $representation->evidence);
         self::assertInstanceOf(\stdClass::class, $representation->value[0][0][0]);
         self::assertSame($native, OpenApiDocumentRepresentation::native($representation->value));
     }

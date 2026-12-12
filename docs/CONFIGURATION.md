@@ -211,17 +211,25 @@ projection are reported independently in `document_representation.root` and
 counts for distinct loaded reference documents; they do not establish that
 every selected definition is lossy. A native-only fallback retains existing
 available data without claiming typed inspection completed. YAML restores map
-shape through its native parser option. Array-root reference documents
-admitted through the native YAML parser are separately recognized as JSON
+shape through its native parser option and reports
+`yaml_scalar_fidelity_unverified: true` for a root using that descriptive
+parser, or the count of distinct such referenced documents. This includes
+YAML documents without detected loss: the parser does not expose original
+scalar tokens and may round decimals or represent large integers as strings.
+`affected_documents` counts referenced documents with any representation
+evidence, not necessarily confirmed scalar loss. Do not treat this marker
+as a failed schema or an exact numeric path; use the provider's JSON
+description when available and exact numeric metadata is required. Array-root
+reference documents admitted through the native YAML parser are separately recognized as JSON
 only by successful decoding within the existing JSON depth; their numeric
 metadata uses the JSON source types while control values remain native.
 If format inspection reaches that depth boundary, the available YAML shape
 is retained with incomplete-inspection evidence. Exact JSON number-token
 inspection is not a claim of exact YAML scalar parsing. Definition completeness
 still means the existing definition/reference availability, not lossless
-representation or provider authorization. Specification-assisted assembly uses the existing native
-control representation. No new rejection, provider request, credential
-forwarding, document byte budget or decoder-depth change is introduced by
+representation or provider authorization. Specification-assisted assembly uses
+the existing native control representation. No new rejection, provider request,
+credential forwarding, document byte budget or decoder-depth change is introduced by
 description projection.
 
 ### Gateway-to-WP AI Bridge identity, OAuth and I/O

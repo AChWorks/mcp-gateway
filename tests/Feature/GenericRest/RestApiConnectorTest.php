@@ -903,6 +903,80 @@ JSON;
         self::assertCount(9, $calls);
     }
 
+    public function test_yaml_scalar_fidelity_scope_is_disclosed_without_changing_native_dispatch(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/root.yaml']);
+        $root = <<<'YAML'
+openapi: 3.1.0
+paths:
+  /items:
+    get:
+      operationId: items
+      parameters:
+        - $ref: 'parameters.yaml#/Amount'
+        - $ref: 'parameters.yaml#/Limit'
+        - $ref: 'parameters.json#/Ratio'
+YAML;
+        $child = <<<'YAML'
+Amount:
+  name: amount
+  in: query
+  schema: {type: number, default: 0.123456789012345678901, examples: [{}, []]}
+Limit:
+  name: limit
+  in: query
+  schema: {type: integer, default: 18446744073709551615}
+YAML;
+        $json = '{"Ratio":{"name":"ratio","in":"query","schema":{"type":"number","default":0.123456789012345678901}}}';
+        $calls = [];
+        Http::fake(function (Request $request) use ($root, $child, $json, &$calls) {
+            $calls[] = $request->url();
+
+            return match ($request->url()) {
+                'https://spec.example.test/root.yaml' => Http::response($root),
+                'https://spec.example.test/parameters.yaml' => Http::response($child),
+                'https://spec.example.test/parameters.json' => Http::response($json),
+                'https://api.example.test/v1/items?amount=1.25&limit=2&ratio=0.125' => Http::response(['ok' => true]),
+                default => Http::response([], 404),
+            };
+        });
+        $ops = app(RestApiOperations::class);
+        $page = $ops->catalog($owner, $target->target_id);
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertTrue($page['catalog_projection']['complete']);
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        $evidence = $page['document_representation'] ?? [];
+        self::assertSame(['yaml_scalar_fidelity_unverified' => true], $evidence['root'] ?? null);
+        self::assertSame(['affected_documents' => 2, 'yaml_scalar_fidelity_unverified' => 1,
+            'numeric_precision_loss_detected' => 1], $evidence['references']);
+        self::assertSame([['parameters', 2, 'schema', 'default']], $page['definition_projections'][0]['representation']['numeric_paths']);
+        self::assertSame([['https://spec.example.test/parameters.json#/Ratio', 'schema', 'default']], $evidence['resolved_references']['numeric_paths']);
+        $params = $page['operations'][0]['parameters'];
+        $native = $ops->catalog($owner, $target->target_id, descriptive: false);
+        self::assertArrayNotHasKey('document_representation', $native);
+        self::assertSame($native['operations'][0]['parameters'][0]['schema']['default'], $params[0]['schema']['default']);
+        self::assertSame($native['operations'][0]['parameters'][1]['schema']['default'], $params[1]['schema']['default']);
+        self::assertInstanceOf(\stdClass::class, $params[0]['schema']['examples'][0]);
+        self::assertSame([], $params[0]['schema']['examples'][1]);
+        self::assertSame('0.123456789012345678901', $params[2]['schema']['default']);
+        $discovery = app(CapabilityDiscovery::class);
+        $summary = $discovery->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($summary['coverage_complete']);
+        self::assertSame($evidence['root'], $summary['coverage'][0]['evidence']['document_representation']['root']);
+        self::assertSame($evidence['references'], $summary['coverage'][0]['evidence']['document_representation']['references']);
+        $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'GET', 'path' => '/items']);
+        self::assertTrue($detail['definition_projection']['complete']);
+        self::assertSame($evidence, $detail['document_representation']);
+        self::assertSame(json_encode($page['operations'][0]), json_encode($detail['operation']));
+        self::assertArrayHasKey('invocation', $detail);
+        self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/items', [
+            'parameters' => ['query' => ['amount' => 1.25, 'limit' => 2, 'ratio' => 0.125]],
+        ])['ok']);
+        self::assertSame('https://api.example.test/v1/items?amount=1.25&limit=2&ratio=0.125', end($calls));
+        self::assertCount(16, $calls);
+    }
+
     public static function descriptiveReferenceDocuments(): array
     {
         $tag = '{"name":"tag","in":"query","schema":{"type":"number","default":0.123456789012345678901,"example":{}}}';
