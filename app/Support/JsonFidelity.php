@@ -47,6 +47,53 @@ final class JsonFidelity
     }
 
     /**
+     * Project validated JSON originally decoded into associative arrays.
+     * Restore object shape and exact numeric tokens in one typed decode.
+     * An exact native round trip already proves both shapes and values.
+     *
+     * @return array{value:mixed,inspection_complete:bool,round_trips:bool,numeric_values_as_strings:bool,duplicate_members_omitted:bool}
+     */
+    public static function inspectAssociative(string $json, mixed $native, int $depth): array
+    {
+        $roundTrips = json_encode($native) === $json;
+        $numberStrings = false;
+        $duplicateMembers = false;
+        $complete = true;
+        $value = $native;
+        if (! $roundTrips) {
+            // Count separators explicitly only when a string escape could
+            // change their textual count. The typed decode restores map
+            // shape, so ordinary colon counts can then detect lost members.
+            $wireMembers = stripos($json, '\\u003a') !== false ? 0 : null;
+            $numericJson = self::inspectJsonTokens($json, $numberStrings, $wireMembers, true);
+            if ($numericJson === null) {
+                $complete = false;
+            } else {
+                $typed = json_decode($numericJson, false, $depth, JSON_BIGINT_AS_STRING);
+                if (json_last_error() === JSON_ERROR_NONE) {
+                    $value = $typed;
+                    if ($wireMembers !== null) {
+                        $duplicateMembers = $wireMembers > self::objectMemberCount($typed);
+                    } else {
+                        $encoded = json_encode($typed);
+                        if ($encoded === false) {
+                            $complete = false;
+                        } else {
+                            $duplicateMembers = substr_count($numericJson, ':') > substr_count($encoded, ':');
+                        }
+                    }
+                } else {
+                    $complete = false;
+                }
+            }
+        }
+
+        return ['value' => $value, 'inspection_complete' => $complete,
+            'round_trips' => $roundTrips, 'numeric_values_as_strings' => $numberStrings,
+            'duplicate_members_omitted' => $duplicateMembers];
+    }
+
+    /**
      * Recover the exact object-valued member of an already validated root
      * object. Only used on a lossy representation; do not guess which
      * original member to return if that root name appears more than once.

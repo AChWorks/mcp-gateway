@@ -198,6 +198,27 @@ Ordinary API operations have no additional fixed Gateway byte ceiling on the enc
 
 Catalog paging/filtering happens after reading the registered source and is not a substitute for source-document capacity. Local Arvan catalog search accepts Unicode text without a separate 255-character filter ceiling; ordinary request and document budgets still apply. Catalog root failures report safe size evidence rather than generic unavailability when a size boundary is known. Generic REST keeps usable definitions when references exceed the document budget, marks affected coverage/definitions incomplete, and exposes `reference_capacity` (distinct unavailable documents and the first observed failure). For `document_graph_budget_exhausted`, `limit_bytes` is the remaining decoded-document budget, not the maximum total API dataset size; `observed_bytes` is present only when known. At zero remaining bytes, no unnecessary reference fetch is made. A JSON document decoder failure retains its native parser code and actual depth boundary when observed under `error.diagnostics.representation_failure`. Generic REST reports `reference_decode` separately from byte capacity, with the count of distinct unavailable referenced documents and the first safe failure. Usable definitions, incomplete coverage and spec-assisted API non-dispatch evidence remain distinct; no document bytes or private reference URLs are added to diagnostics. REST separately reports protective document withholding and native parsed-document serialization failure. A root error retains safe stage and dispatch evidence; partial catalog results expose the distinct unavailable-document count and first failure in `reference_inspection`. Catalog and Activity callers receive the same protective-withholding reason for both credential overlap and incomplete inspection; the protected host log retains the first observed cause by diagnostic reference without matched material, credential identity, document bytes or matcher detail. Incomplete inspection does not establish credential absence. No change to decoder depth, authorized origins, transport resource limits, or credentials.
 
+Catalog description projection preserves JSON and YAML map/list shape
+(including empty objects and numeric object keys). JSON numbers whose native
+numeric representation loses precision are returned as exact decimal token
+strings in selected descriptive values; the corresponding
+`definition_projection.representation.numeric_paths` identifies each such
+value by a list of keys/indices relative to that operation. The
+`document_representation.resolved_references.numeric_paths` paths are relative
+to the returned reference map. Actual JSON strings are not marked as numbers.
+Document-scoped numeric loss, duplicate-member omission and unavailable typed
+projection are reported independently in `document_representation.root` and
+counts for distinct loaded reference documents; they do not establish that
+every selected definition is lossy. A native-only fallback retains existing
+available data without claiming typed inspection completed. YAML restores map
+shape through its native parser option; exact JSON number-token inspection is
+not a claim of exact YAML scalar parsing. Definition completeness still means
+the existing definition/reference availability, not lossless representation or
+provider authorization. Specification-assisted assembly uses the existing native
+control representation. No new rejection, provider request, credential
+forwarding, document byte budget or decoder-depth change is introduced by
+description projection.
+
 ### Gateway-to-WP AI Bridge identity, OAuth and I/O
 
 | Key | Sample default | Effect / operator note |

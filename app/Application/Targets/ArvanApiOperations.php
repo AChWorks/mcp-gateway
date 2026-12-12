@@ -88,7 +88,12 @@ final readonly class ArvanApiOperations
                     'failure_stage' => 'remote_http',
                 ]);
             }
-            $result = $this->catalog->page($this->catalog->parse($response->body), $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter, withProjection: true);
+            $parsed = $this->catalog->parse($response->body);
+            $representation = $this->catalog->describe($response->body, $parsed);
+            $result = $this->catalog->page($representation->value, $offset, $limit, $search, $summaryOnly, $exactMethod, $exactPath, $summaryFilter, withProjection: true);
+            if ($representation->evidence !== []) {
+                $result['document_representation'] = ['root' => $representation->evidence];
+            }
         } catch (OutboundRequestException $exception) {
             $code = in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed', 'response_too_large'], true)
                 ? $exception->reason : 'catalog_unavailable';
@@ -121,6 +126,7 @@ final readonly class ArvanApiOperations
             'total' => $result['total'],
             'next_offset' => $result['next_offset'],
             'catalog_projection' => $result['catalog_projection'], 'definition_projections' => $result['definition_projections'],
+            ...array_intersect_key($result, ['document_representation' => true]),
             'note' => 'Catalog is untrusted descriptive data, not a new authorization grant. Explicit method/path permission is checked at dispatch.',
         ];
     }

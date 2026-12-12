@@ -149,7 +149,8 @@ class RoutingTest(unittest.TestCase):
                 self.assertFalse(p["ssh_job"])
                 self.assertFalse(p["reverse_e2e"])
                 self.assertEqual(path.rsplit("/", 1)[-1] in (
-                    "ApiCredentialEcho.php", "OpenApiOperationCatalog.php", "OpenApiDocumentReferences.php"),
+                    "ApiCredentialEcho.php", "OpenApiOperationCatalog.php", "OpenApiDocumentReferences.php",
+                    "OpenApiDocumentRepresentation.php", "OpenApiDocumentNumber.php"),
                     p["package"])
                 self.assertNotIn("tests/Feature/Mcp/SshJobMcpTest.php", p["tests"])
                 rest_only = path.rsplit("/", 1)[-1] in (
@@ -370,6 +371,10 @@ class RoutingTest(unittest.TestCase):
             "app/Infrastructure/Connectors/GenericRest/RestDocumentBundle.php",
             "app/Infrastructure/Http/Api/OpenApiOperationCatalog.php",
             "app/Infrastructure/Http/Api/OpenApiDocumentReferences.php",
+            "app/Infrastructure/Http/Api/OpenApiDocumentRepresentation.php",
+            "app/Infrastructure/Http/Api/OpenApiDocumentNumber.php",
+            "app/Support/JsonFidelity.php",
+            "app/Support/ValidatedJsonTokens.php",
             "app/Infrastructure/Http/Api/ApiCredentialEcho.php",
             "app/Infrastructure/Connectors/GenericRest/GenericRestTargetConfig.php",
             "app/Infrastructure/Connectors/GenericRest/GenericRestTargetVault.php",

@@ -23,6 +23,27 @@ final class JsonFidelityTest extends TestCase
             json_encode($projected['value'], JSON_THROW_ON_ERROR));
     }
 
+    public function test_associative_projection_reuses_native_round_trip_and_restores_typed_loss(): void
+    {
+        $exact = '{"ordinary":[1,2],"label":"sample"}';
+        $native = json_decode($exact, true, 64, JSON_THROW_ON_ERROR);
+        $result = JsonFidelity::inspectAssociative($exact, $native, 64);
+        self::assertSame($native, $result['value']);
+        self::assertTrue($result['round_trips']);
+        self::assertTrue($result['inspection_complete']);
+
+        $source = '{"map":{},"list":[],"numericKeys":{"0":"zero"},"big":9223372036854775809,"fraction":0.123456789012345678901,"label":"first","label":"last","escaped":"\u003a"}';
+        $native = json_decode($source, true, 64, JSON_THROW_ON_ERROR);
+        $result = JsonFidelity::inspectAssociative($source, $native, 64);
+        $reference = JsonFidelity::inspect($source, json_decode($source, false, 64, JSON_THROW_ON_ERROR));
+        self::assertSame(array_diff_key($reference, ['value' => true]), array_diff_key($result, ['value' => true]));
+        self::assertSame(json_encode($reference['value'], JSON_THROW_ON_ERROR), json_encode($result['value'], JSON_THROW_ON_ERROR));
+        self::assertSame('9223372036854775809', $result['value']->big);
+        self::assertSame('0.123456789012345678901', $result['value']->fraction);
+        self::assertSame('{"0":"zero"}', json_encode($result['value']->numericKeys, JSON_THROW_ON_ERROR));
+        self::assertTrue($result['duplicate_members_omitted']);
+    }
+
     public function test_large_valid_multiline_json_retains_tokens_and_exact_result(): void
     {
         $text = str_repeat("line\n", 1_000_000).'\\"quote: 12345678901234567890';

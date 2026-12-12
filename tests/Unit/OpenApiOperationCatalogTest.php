@@ -76,6 +76,75 @@ YAML;
         self::assertSame($parsed, $catalog->parse($json));
     }
 
+    public function test_json_descriptive_view_preserves_number_lexemes_and_container_shapes_without_changing_native_readiness(): void
+    {
+        $source = <<<'JSON'
+{"openapi":"3.1.0","paths":{"/fixture":{"get":{"parameters":[{"name":"value","in":"query","schema":{"type":"integer","default":18446744073709551615,"minimum":0.123456789012345678901,"enum":[3,1.25,"18446744073709551615"],"examples":[{},[],{"0":"zero","1":{}}]}},{"name":"empty","in":"query","schema":{}}],"requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Empty"}},"text/plain":{}}}}}},"components":{"schemas":{"Empty":{}}}}
+JSON;
+        $reader = new OpenApiOperationCatalog;
+        $native = $reader->parse($source);
+        $representation = $reader->describe($source, $native);
+        $page = $reader->page($representation->value, withProjection: true, includeWireMetadata: true);
+        $original = $reader->page($native, withProjection: true, includeWireMetadata: true);
+        self::assertSame($original['catalog_projection'], $page['catalog_projection']);
+        self::assertSame($original['definition_projections'][0], array_diff_key($page['definition_projections'][0], ['representation' => true]));
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        self::assertSame(['numeric_precision_loss_detected' => true], $representation->evidence);
+        $wire = json_decode(json_encode($page, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        $schema = $wire->operations[0]->parameters[0]->schema;
+        self::assertSame('18446744073709551615', $schema->default);
+        self::assertSame('0.123456789012345678901', $schema->minimum);
+        self::assertSame([3, 1.25, '18446744073709551615'], $schema->enum);
+        self::assertInstanceOf(\stdClass::class, $schema->examples[0]);
+        self::assertSame([], $schema->examples[1]);
+        self::assertSame('zero', $schema->examples[2]->{'0'});
+        self::assertInstanceOf(\stdClass::class, $schema->examples[2]->{'1'});
+        self::assertInstanceOf(\stdClass::class, $wire->operations[0]->parameters[1]->schema);
+        self::assertInstanceOf(\stdClass::class, $wire->operations[0]->request_body->content->{'application/json'}->schema);
+        self::assertInstanceOf(\stdClass::class, $wire->operations[0]->request_body->content->{'text/plain'});
+        self::assertSame(['numeric_values_as_strings' => true, 'numeric_paths' => [
+            ['parameters', 0, 'schema', 'default'], ['parameters', 0, 'schema', 'minimum'],
+        ]], $page['definition_projections'][0]['representation']);
+    }
+
+    public function test_yaml_descriptive_view_preserves_map_shape_using_native_parser_option(): void
+    {
+        $source = <<<'YAML'
+openapi: 3.1.0
+paths:
+  /fixture:
+    get:
+      parameters:
+        - name: filter
+          in: query
+          schema:
+            default: {}
+            examples: [[], {}, {0: value}]
+YAML;
+        $reader = new OpenApiOperationCatalog;
+        $native = $reader->parse($source);
+        $representation = $reader->describe($source, $native);
+        self::assertSame([], $representation->evidence);
+        $page = $reader->page($representation->value, withProjection: true);
+        $schema = json_decode(json_encode($page, JSON_THROW_ON_ERROR))->operations[0]->parameters[0]->schema;
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        self::assertInstanceOf(\stdClass::class, $schema->default);
+        self::assertSame([], $schema->examples[0]);
+        self::assertInstanceOf(\stdClass::class, $schema->examples[1]);
+        self::assertSame('value', $schema->examples[2]->{'0'});
+        self::assertArrayNotHasKey('representation', $page['definition_projections'][0]);
+    }
+
+    public function test_document_duplicate_member_evidence_does_not_change_native_selected_metadata(): void
+    {
+        $source = '{"openapi":"3.1.0","paths":{"/fixture":{"get":{"parameters":[{"name":"value","in":"query","schema":{"example":1,"example":2}}]}}}}';
+        $reader = new OpenApiOperationCatalog;
+        $native = $reader->parse($source);
+        $representation = $reader->describe($source, $native);
+        self::assertSame(['duplicate_members_omitted' => true], $representation->evidence);
+        self::assertSame($reader->page($native, withProjection: true), $reader->page($representation->value, withProjection: true));
+    }
+
     public function test_openapi3_multipart_schema_references_expose_actual_field_names(): void
     {
         $source = <<<'YAML'

@@ -803,6 +803,85 @@ final class RestApiConnectorTest extends TestCase
         Http::assertSent(fn (Request $r) => $r->url() === $longUrl);
     }
 
+    public function test_openapi_descriptive_fidelity_across_root_references_discovery_and_native_request(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://spec.example.test/api.json']);
+        $root = <<<'JSON'
+{"openapi":"3.1.0","paths":{"/items":{"get":{"operationId":"items","parameters":[{"name":"count","in":"query","schema":{"type":"integer","default":18446744073709551615,"examples":[{},[]]}},{"$ref":"parameters.json#/Tag"},{"$ref":"parameters.json#/Filter"}]}}}}
+JSON;
+        $child = <<<'JSON'
+{"Tag":{"name":"tag","in":"query","schema":{"type":"number","default":0.123456789012345678901,"example":{}}},"Filter":{"name":"filter","in":"query","schema":{"type":"object","default":{"0":"zero"}}}}
+JSON;
+        $calls = [];
+        Http::fake(function (Request $request) use ($root, $child, &$calls) {
+            $calls[] = $request->url();
+
+            return match ($request->url()) {
+                'https://spec.example.test/api.json' => Http::response($root, 200, ['Content-Type' => 'application/json']),
+                'https://spec.example.test/parameters.json' => Http::response($child, 200, ['Content-Type' => 'application/json']),
+                'https://api.example.test/v1/items?count=7&tag=1.25' => Http::response(['ok' => true]),
+                default => Http::response([], 404),
+            };
+        });
+        $ops = app(RestApiOperations::class);
+        $page = $ops->catalog($owner, $target->target_id);
+        self::assertTrue($page['ok'], json_encode($page));
+        self::assertTrue($page['definition_projections'][0]['complete']);
+        self::assertSame([
+            ['parameters', 0, 'schema', 'default'], ['parameters', 1, 'schema', 'default'],
+        ], $page['definition_projections'][0]['representation']['numeric_paths']);
+        $evidence = $page['document_representation'];
+        self::assertSame(['numeric_precision_loss_detected' => true], $evidence['root']);
+        self::assertSame(['affected_documents' => 1, 'numeric_precision_loss_detected' => 1], $evidence['references']);
+        $reference = 'https://spec.example.test/parameters.json#/Tag';
+        self::assertSame([[$reference, 'schema', 'default']], $evidence['resolved_references']['numeric_paths']);
+        $wire = json_decode(json_encode($page, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        $parameters = $wire->operations[0]->parameters;
+        self::assertSame('18446744073709551615', $parameters[0]->schema->default);
+        self::assertInstanceOf(\stdClass::class, $parameters[0]->schema->examples[0]);
+        self::assertSame([], $parameters[0]->schema->examples[1]);
+        self::assertSame('0.123456789012345678901', $parameters[1]->schema->default);
+        self::assertInstanceOf(\stdClass::class, $parameters[1]->schema->example);
+        self::assertSame('zero', $parameters[2]->schema->default->{'0'});
+        self::assertSame('0.123456789012345678901', $wire->resolved_references->{$reference}->schema->default);
+        self::assertSame(['https://spec.example.test/api.json', 'https://spec.example.test/parameters.json'], $calls);
+
+        $discovery = app(CapabilityDiscovery::class);
+        $summary = $discovery->discover($owner, 'operations', targetId: $target->target_id);
+        self::assertTrue($summary['coverage_complete']);
+        self::assertSame($evidence['root'], $summary['coverage'][0]['evidence']['document_representation']['root']);
+        $detail = $discovery->detail($owner, $target->target_id, ['kind' => 'http', 'method' => 'GET', 'path' => '/items']);
+        self::assertTrue($detail['definition_projection']['complete']);
+        self::assertSame($evidence, $detail['document_representation']);
+        self::assertSame(json_encode($page['operations'][0]), json_encode($detail['operation']));
+        self::assertArrayHasKey('invocation', $detail);
+
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/items', [
+            'parameters' => ['query' => ['count' => 7, 'tag' => 1.25]],
+        ]);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertSame('https://api.example.test/v1/items?count=7&tag=1.25', end($calls));
+        self::assertCount(9, $calls);
+    }
+
+    public function test_authenticated_local_description_preserves_safe_typed_metadata(): void
+    {
+        $source = '{"openapi":"3.1.0","paths":{"/items":{"get":{"parameters":[{"name":"value","in":"query","schema":{"default":0.123456789012345678901,"examples":[{},[]]}}]}}}}';
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-catalog-secret',
+            'rest_spec_source' => 'upload', 'rest_spec_file' => UploadedFile::fake()->createWithContent('openapi.json', $source)]);
+        $result = app(RestApiOperations::class)->catalog($owner, $target->target_id);
+        self::assertTrue($result['ok'], json_encode($result));
+        self::assertTrue($result['definition_projections'][0]['complete']);
+        self::assertSame([['parameters', 0, 'schema', 'default']], $result['definition_projections'][0]['representation']['numeric_paths']);
+        $schema = json_decode(json_encode($result, JSON_THROW_ON_ERROR))->operations[0]->parameters[0]->schema;
+        self::assertSame('0.123456789012345678901', $schema->default);
+        self::assertInstanceOf(\stdClass::class, $schema->examples[0]);
+        self::assertSame([], $schema->examples[1]);
+        self::assertStringNotContainsString('fixture-catalog-secret', json_encode($result, JSON_THROW_ON_ERROR));
+        Http::assertNothingSent();
+    }
+
     public function test_swagger_and_openapi_query_defaults_preserve_exact_wire_bytes(): void
     {
         [$target, $owner] = $this->fixture(['rest_spec_source' => 'url',

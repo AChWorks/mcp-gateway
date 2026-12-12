@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Infrastructure\Mcp;
 
+use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Mcp\GatewayToolResultHandler;
 use Mcp\Capability\Registry;
 use Mcp\Capability\Registry\ReferenceHandler;
@@ -54,6 +55,25 @@ final class GatewayToolResultHandlerTest extends TestCase
             json_encode(json_decode($candidate->content[0]->text, false, 512, JSON_THROW_ON_ERROR)));
         self::assertSame($providerText, json_decode($candidate->content[0]->text)->result->content[0]->text);
         self::assertLessThan(strlen(json_encode($baseline)), strlen(json_encode($candidate)));
+    }
+
+    #[DataProvider('protocols')]
+    public function test_openapi_descriptive_values_survive_actual_sdk_structured_and_text_mirrors(string $protocol): void
+    {
+        $source = '{"openapi":"3.1.0","paths":{"/fixture":{"get":{"parameters":[{"name":"value","in":"query","schema":{"default":18446744073709551615,"examples":[{},[],{"0":"zero"}]}}]}}}}';
+        $reader = new OpenApiOperationCatalog;
+        $representation = $reader->describe($source, $reader->parse($source));
+        $envelope = ['ok' => true, ...$reader->page($representation->value, withProjection: true)];
+        [, $result] = $this->compare(static fn () => $envelope, $protocol);
+        $wire = json_decode(json_encode($result, JSON_THROW_ON_ERROR), false, 512, JSON_THROW_ON_ERROR);
+        $text = json_decode($result->content[0]->text, false, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(json_encode($text), json_encode($wire->structuredContent));
+        $schema = $text->operations[0]->parameters[0]->schema;
+        self::assertSame('18446744073709551615', $schema->default);
+        self::assertInstanceOf(\stdClass::class, $schema->examples[0]);
+        self::assertSame([], $schema->examples[1]);
+        self::assertSame('zero', $schema->examples[2]->{'0'});
+        self::assertSame([['parameters', 0, 'schema', 'default']], $envelope['definition_projections'][0]['representation']['numeric_paths']);
     }
 
     #[DataProvider('protocols')]

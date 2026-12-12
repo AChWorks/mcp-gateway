@@ -51,7 +51,7 @@ final readonly class RestApiOperations
     /** @return array<string,mixed> */
     public function catalog(User $user, string $targetId, int $offset = 0, int $limit = 20,
         bool $summaryOnly = false, ?string $exactMethod = null, ?string $exactPath = null,
-        ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null): array
+        ?Closure $discoveryGuard = null, ?Closure $summaryFilter = null, bool $descriptive = true): array
     {
         $operation = 'rest-api-catalog';
         $permission = GatewayPermission::RestApiInspect;
@@ -108,7 +108,7 @@ final readonly class RestApiOperations
                     // Catalog admission is independent of API authentication.
                 }
             }
-            $references = $this->catalogSource->open($config, $route, $guard, $secrets, $apiAuthentication, $observeApiResponse);
+            $references = $this->catalogSource->open($config, $route, $guard, $secrets, $apiAuthentication, $observeApiResponse, $descriptive);
             $page = $this->catalog->page($references->root(), $offset, $limit, summaryOnly: $summaryOnly, exactMethod: $exactMethod,
                 exactPath: $exactPath, summaryFilter: $summaryFilter, withProjection: true, includeWireMetadata: true, references: $references);
             $guard();
@@ -200,7 +200,7 @@ final readonly class RestApiOperations
             $cookies = (array) ($arguments['cookies'] ?? []);
             $specAssisted = array_key_exists('parameters', $arguments) && $arguments['parameters'] !== null;
             if ($specAssisted) {
-                $result = $this->catalog($user, $targetId, limit: 1, exactMethod: $method, exactPath: $path);
+                $result = $this->catalog($user, $targetId, limit: 1, exactMethod: $method, exactPath: $path, descriptive: false);
                 if (($result['ok'] ?? false) !== true || ($result['total'] ?? 0) !== 1
                     || ($result['definition_projections'][0]['complete'] ?? false) !== true) {
                     $failure = $this->failed($operation, $target, 'operation_definition_unavailable', [
