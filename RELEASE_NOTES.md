@@ -1,3 +1,18 @@
+# MCP Gateway v3.6.0
+
+**Stable v3.6.0 — Preserve data fidelity, native operation evidence and connector capacity.**
+
+- **Generic REST and ArvanCloud:** preserve admitted operation query parameters and HEAD semantics, remove redundant fixed query/path/search ceilings, and expose applicable operation capacity and descriptive-document completeness. Existing destination, access, ingress, timeout and resource controls remain. An optional deployment-specific `GATEWAY_API_QUERY_MAX_BYTES` setting is available; it adds no query ceiling when unset.
+- **MCP and JSON fidelity:** preserve exact numeric tokens and safe original JSON evidence when native decoding or projection would lose information; distinguish numeric/duplicate-member loss, partial results, matched RPC errors, decoder failures and provider outcomes. Credential withholding and existing authorization remain intact; ambiguous or unsupported representations retain their documented fallback behavior.
+- **OpenAPI:** preserve map/list identity, typed numeric evidence, and separate root/reference completeness through REST and ArvanCloud discovery. Explicitly report unverified YAML scalar fidelity where the native parser cannot establish exact scalar spelling. No new parser or claim of universally lossless YAML reconstruction.
+- **SSH operator diagnostics:** align native systemd unit identity validation with the 255-byte boundary and supported escaped spelling. Report journal capture, observed/retained bytes, omitted native fields, partial results and best-effort cursor continuity truthfully.
+- **Efficiency:** avoid projecting unselected Generic MCP catalog entries; exact detail retains required original-entry and whole-page alignment evidence. Representative isolated lossy selective/detail workloads reduced incremental peak allocation by approximately 19% with matching output fingerprints. This does not establish a universal latency, provider, client or production-capacity improvement.
+- **Qualification:** the independently reviewed and integrated [Gateway source audit #423](https://github.com/AChWorks/mcp-gateway/issues/423) and its owning PRs provide the exact regression, installed fixture and CI evidence. No new dependency, database migration, required configuration or connector re-enrollment relative to v3.5.2. Actual external capacity, installed acceptance and operational field verification remain separately tracked in [#154](https://github.com/AChWorks/mcp-gateway/issues/154), [#330](https://github.com/AChWorks/mcp-gateway/issues/330) and [#328](https://github.com/AChWorks/mcp-gateway/issues/328).
+
+### Installation and update
+
+Use the official checksummed deployment ZIP or separate browser Update ZIP once published. The rolling direct-update window is v3.5.0, v3.5.1 and v3.5.2, subject to exact release-package qualification. Retain independently restorable database, code, configuration and signing-key backups. Publication and upload do not install the update.
+
 # MCP Gateway v3.5.2
 
 **Stable v3.5.2 — Preserve registered endpoint and OpenAPI routing compatibility.**
