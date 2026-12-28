@@ -8,6 +8,34 @@ use PHPUnit\Framework\TestCase;
 
 final class SshSocketDeadlineTest extends TestCase
 {
+    public function test_identification_switches_wrapper_mode_without_resetting_the_socket_deadline(): void
+    {
+        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        self::assertIsArray($sockets);
+        [$raw, $peer] = $sockets;
+        $stream = SshSocketDeadline::wrap($raw, hrtime(true) + 250_000_000, 1);
+        try {
+            self::assertTrue(stream_set_blocking($stream, false));
+            fwrite($peer, 'SSH-2.0-');
+            self::assertSame('SSH-2.0-', fgets($stream, 255));
+            self::assertFalse(feof($stream));
+            fwrite($peer, "fixture\r\n");
+            self::assertSame("fixture\r\n", fgets($stream, 255));
+            self::assertTrue(stream_set_blocking($stream, true));
+            self::assertFalse(stream_get_meta_data($raw)['blocked']);
+            self::assertTrue(stream_set_timeout($stream, 5));
+            try {
+                fread($stream, 1);
+                self::fail('Restored blocking mode must wait only until the original deadline.');
+            } catch (SshTargetConnectionException $e) {
+                self::assertSame('transfer_timed_out', $e->reason);
+            }
+        } finally {
+            fclose($stream);
+            fclose($peer);
+        }
+    }
+
     public function test_transparent_socket_read_and_write_are_bounded_by_the_same_monotonic_deadline(): void
     {
         $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);

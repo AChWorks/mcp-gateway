@@ -7,7 +7,7 @@ use App\Application\Targets\SshTargetConnectionException;
 /**
  * Deadline-aware view of an already connected, peer-verified TCP socket.
  *
- * phpseclib reads identification with stream_select + stream_get_line, then
+ * phpseclib reads identification with stream_select + nonblocking fgets, then
  * private binary packet reads. PHP cannot select a filtered TCP stream.
  * Cast only to the original socket for select; every actual read/write uses
  * that same socket and the immutable monotonic deadline. No proxy process,
@@ -30,6 +30,8 @@ final class SshSocketDeadline
     private int $deadlineNs;
 
     private int $timeoutNs;
+
+    private bool $blocking = true;
 
     /** @param resource $socket
      * @return resource
@@ -110,9 +112,17 @@ final class SshSocketDeadline
         return $castAs === STREAM_CAST_FOR_SELECT ? $this->socket : false;
     }
 
-    public function stream_set_option(int $option, int $arg1, int $arg2): bool
+    public function stream_set_option(int $option, int $arg1, ?int $arg2): bool
     {
-        if ($option !== STREAM_OPTION_READ_TIMEOUT) {
+        // PHP passes null for the unused second argument of stream_set_blocking.
+        // Only change whether this wrapper waits. The underlying descriptor
+        // must remain nonblocking so no syscall can outlive the deadline.
+        if ($option === STREAM_OPTION_BLOCKING) {
+            $this->blocking = (bool) $arg1;
+
+            return true;
+        }
+        if ($option !== STREAM_OPTION_READ_TIMEOUT || $arg2 === null) {
             return false;
         }
         // Keep the library's shorter waits, but never extend the absolute
@@ -135,7 +145,7 @@ final class SshSocketDeadline
             if ($data === false || $data !== '' || feof($this->socket)) {
                 return $data;
             }
-        } while ($this->wait(true, $until));
+        } while ($this->blocking && $this->wait(true, $until));
 
         return '';
     }
@@ -153,7 +163,7 @@ final class SshSocketDeadline
             if ($count === false || $count > 0 || feof($this->socket)) {
                 return $count;
             }
-        } while ($this->wait(false, $until));
+        } while ($this->blocking && $this->wait(false, $until));
 
         return 0;
     }
