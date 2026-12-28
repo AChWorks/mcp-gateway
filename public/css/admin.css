@@ -718,6 +718,16 @@ fieldset {
     min-width: 0;
 }
 
+.field-control-actions.inline-copy {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.inline-copy > input {
+    min-width: 0;
+    font-family: monospace;
+}
+
 .field-control-actions > .action-row {
     margin-block-start: 0;
 }

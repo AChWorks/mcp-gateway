@@ -70,10 +70,26 @@ final readonly class RequireMcpAccessToken
 
     private function authenticate(Request $request, string &$stage): ?Response
     {
+        $http = $this->bridge->request($request);
+        $header = $http->getHeaderLine('Authorization');
         try {
-            $validated = $this->servers->resourceServer()->validateAuthenticatedRequest(
-                $this->bridge->request($request),
-            );
+            if (preg_match('/\A(?i:Bearer) (mcp_[A-Za-z0-9_-]{43})\z/', $header, $matches)) {
+                $id = hash('sha256', $matches[1]);
+                $owner = $this->tokens->personalIdentity($id);
+                if ($owner === null) {
+                    return $this->rejected($request, 401, 'invalid_token');
+                }
+                // dispatchAuthorizationId verifies both stored scopes and the live grant below.
+                $validated = $http->withAttribute('oauth_client_id', 'personal')
+                    ->withAttribute('oauth_access_token_id', $id)
+                    ->withAttribute('oauth_user_id', $owner['user'])
+                    ->withAttribute('oauth_scopes', $owner['scopes']);
+            } else {
+                $validated = $this->servers->resourceServer()->validateAuthenticatedRequest($http);
+                if ($validated->getAttribute('oauth_client_id') === 'personal') {
+                    return $this->rejected($request, 401, 'invalid_token');
+                }
+            }
         } catch (OAuthServerException $exception) {
             $observed = $request->attributes->get(OAuthClientAuthDiagnostic::ATTRIBUTE);
             if (! is_array($observed)) {

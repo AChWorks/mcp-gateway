@@ -7,11 +7,9 @@ use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\OAuth\League\Repositories\AccessTokenRepository;
 use App\Support\CorrelationId;
 use Carbon\CarbonImmutable;
-use Firebase\JWT\JWT;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use League\OAuth2\Server\CryptKey;
 
 final readonly class PersonalTokens
 {
@@ -41,31 +39,21 @@ final readonly class PersonalTokens
             ->orderByDesc('created_at')->get(['id', 'personal_label', 'expires_at']);
     }
 
-    /** @return array{bearer:string,reference:string} */
+    /** @return array{bearer:string,reference:string,expiresAt:?string} */
     public function issue(int $userId, string $label, PersonalTokenLifetime $lifetime): array
     {
         return DB::transaction(function () use ($userId, $label, $lifetime): array {
             $scope = (string) config('oauth.scope');
             $this->grants->approve($userId, 'personal', (string) config('oauth.resource'), [$scope]);
-            $id = bin2hex(random_bytes(40));
+            $bearer = 'mcp_'.rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+            $id = hash('sha256', $bearer);
             $start = CarbonImmutable::now('UTC');
             $expires = $lifetime->expiry($start);
             $this->tokens->persistPersonal($id, $userId, $scope, $label, $expires);
 
-            // League's issuer requires an expiry. Sign personal credentials with
-            // the same key and claims, omitting exp only for an explicit Never.
-            $claims = [
-                'aud' => ['personal'], 'jti' => $id, 'sub' => (string) $userId,
-                'iat' => $start->timestamp, 'nbf' => $start->timestamp, 'scopes' => [$scope],
-            ];
-            if ($expires !== null) {
-                $claims['exp'] = $expires->timestamp;
-            }
-            $key = new CryptKey((string) config('oauth.keys.private'));
-            $bearer = JWT::encode($claims, $key->getKeyContents(), 'RS256');
             $this->record($userId, 'personal-token-created');
 
-            return ['bearer' => $bearer, 'reference' => substr($id, 0, 12)];
+            return ['bearer' => $bearer, 'reference' => substr($id, 0, 12), 'expiresAt' => $expires?->format('Y-m-d H:i:s T')];
         });
     }
 

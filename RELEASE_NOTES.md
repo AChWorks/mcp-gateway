@@ -1,3 +1,15 @@
+# MCP Gateway v3.8.0
+
+**Stable v3.8.0 — Short personal MCP tokens**
+
+- **Personal tokens issued before this update stop working.** Create replacements in **Connection information → Personal MCP tokens** and update those clients. Existing OAuth connections are unaffected.
+- The new 47-character token appears once beside a Copy button. The page shows the client name, reference and expiry. If the browser blocks copying, copy the selected value manually. Only a digest of the secret is stored.
+- The release process now qualifies direct upgrades from the immediately preceding Stable only. Previously published releases retain their own upgrade paths.
+
+### Installation and update
+
+Use the deployment ZIP for a fresh installation or update directly from v3.7.1. For older installations, apply compatible intermediate updates first. Back up the database, application, keys and configuration together. The migration retires previous personal credentials. No new server settings are required.
+
 # MCP Gateway v3.7.1
 
 **Stable v3.7.1 — Choose a lifetime for personal MCP tokens**

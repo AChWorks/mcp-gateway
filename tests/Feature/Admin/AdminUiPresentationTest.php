@@ -1886,6 +1886,13 @@ final class AdminUiPresentationTest extends TestCase
         self::assertStringContainsString('[data-generic-mcp-enrollment-password][hidden]', $css);
     }
 
+    public function test_created_token_has_a_single_readonly_copy_control(): void
+    {
+        $this->withViewErrors([])->view('admin.token-created', ['label' => 'Desktop', 'reference' => 'abc123', 'bearer' => 'fixture', 'expiresAt' => '2030-01-01 12:00:00 UTC'])
+            ->assertSee('Desktop')->assertSee('2030-01-01 12:00:00 UTC')->assertSee('<input id="bearer" type="text" readonly', false)
+            ->assertSee('data-copy-token')->assertSee('data-copy-status-for="bearer"', false)->assertDontSee('<textarea', false);
+    }
+
     public function test_connection_personal_token_controls_follow_ai_access(): void
     {
         $user = $this->owner();
