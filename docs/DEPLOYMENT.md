@@ -24,7 +24,7 @@ GitHub releases own public release identity. Production deployment remains an op
 
 ## Rolling browser-update support window
 
-The initial stable **v3.0.0** was a fresh install. A subsequent v3 Release, starting with v3.0.1, carries a separate, verified browser Update ZIP. Direct updates are tested from the **up to three latest preceding published v3 stable releases** (the exact previous stable baselines are pinned per Release). The tagged Release's `bin/released-baselines.txt` and official artifacts/checksums define the supported window. Never infer that an untested older version is supported just because the updater accepts a newer version number.
+The initial stable **v3.0.0** was a fresh install. A subsequent v3 Release, starting with v3.0.1, carries a separate, verified browser Update ZIP. New releases test direct updates from **the immediately preceding published v3 Stable**. If you skipped releases, install each compatible intermediate update and check for updates again. Previously published releases retain their advertised upgrade paths. The tagged Release's `bin/released-baselines.txt` and official artifacts/checksums define the supported window. Never infer that an untested older version is supported just because the updater accepts a newer version number.
 
 For an installed v3, follow the Release's `/update/` procedure after independently backing up the database, `.env`, keys, storage and code. Verify both the upgraded runtime and stored Target/OAuth/permission state. If a required earlier update hop is not validated, plan and test the sequence instead of skipping blindly.
 

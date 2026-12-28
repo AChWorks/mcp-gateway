@@ -246,8 +246,8 @@ jobs:
 
           ## Supported direct upgrade window
 
-          Direct browser updates are verified from the most recent up to three actual
-          preceding stable releases in the same major version. Older or different-major
+          Direct browser updates are verified only from the immediately preceding
+          stable release in the same major version. Older or different-major
           installations need a verified supported intermediate upgrade or a separately
           approved backup-and-migration path.
 
