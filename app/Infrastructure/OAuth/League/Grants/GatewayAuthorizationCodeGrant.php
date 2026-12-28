@@ -66,6 +66,15 @@ final class GatewayAuthorizationCodeGrant extends AuthCodeGrant
         return $this->getClientEntityOrFail($clientId, $request);
     }
 
+    protected function validateRedirectUri(string $redirectUri, ClientEntityInterface $client, ServerRequestInterface $request): void
+    {
+        // League normally ignores the loopback port. Use the exact approved
+        // callback here, including the port shown on the consent page.
+        if (! in_array($redirectUri, (array) $client->getRedirectUri(), true)) {
+            throw OAuthServerException::invalidClient($request);
+        }
+    }
+
     public function validateAuthorizationRequest(ServerRequestInterface $request): AuthorizationRequestInterface
     {
         $query = $request->getQueryParams();

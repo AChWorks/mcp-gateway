@@ -10,6 +10,7 @@ use App\Http\Controllers\Admin\DiscoveryController;
 use App\Http\Controllers\Admin\GenericMcpOAuthController;
 use App\Http\Controllers\Admin\OAuthClientAuthorizationsController;
 use App\Http\Controllers\Admin\OperationalSettingsController;
+use App\Http\Controllers\Admin\PersonalTokenController;
 use App\Http\Controllers\Admin\RestOAuthController;
 use App\Http\Controllers\Admin\SshBrowserFileController;
 use App\Http\Controllers\Admin\SshManagedReverseController;
@@ -192,7 +193,11 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
     Route::put('/operations', [OperationalSettingsController::class, 'update'])
         ->name('operations.update');
     Route::get('/activity', ActivityController::class)->name('activity');
-    Route::view('/connection', 'admin.connection')
+    Route::post('/connection/tokens', [PersonalTokenController::class, 'store'])
+        ->middleware('can:gateway.connection.view')->name('tokens.store');
+    Route::delete('/connection/tokens/{id}', [PersonalTokenController::class, 'destroy'])
+        ->middleware('can:gateway.connection.view')->name('tokens.destroy');
+    Route::get('/connection', [PersonalTokenController::class, 'index'])
         ->middleware('can:gateway.connection.view')
         ->name('connection');
     Route::post('/logout', [AuthenticatedSessionController::class, 'destroy'])->name('logout');

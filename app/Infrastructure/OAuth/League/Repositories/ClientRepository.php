@@ -18,7 +18,7 @@ final readonly class ClientRepository implements ClientRepositoryInterface
     public function getClientEntity(string $clientIdentifier): ?ClientEntityInterface
     {
         $profile = $this->profiles->active($clientIdentifier);
-        if ($profile === null) {
+        if ($profile === null || $profile['strategy'] === 'personal') {
             return null;
         }
 
@@ -27,6 +27,7 @@ final readonly class ClientRepository implements ClientRepositoryInterface
         return new ClientEntity(
             identifier: $clientIdentifier,
             name: $isChatGpt ? $this->metadata->clientName() : $profile['display_name'],
+            confidential: $profile['strategy'] !== 'none',
             redirectUris: $isChatGpt ? $this->metadata->redirectUris() : $profile['redirect_uris'],
         );
     }

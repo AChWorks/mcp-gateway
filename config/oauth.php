@@ -25,6 +25,7 @@ return [
     ],
 
     // Explicitly approved client applications; never accept arbitrary client metadata URLs.
+    'registered_clients' => env('OAUTH_REGISTERED_CLIENTS', '{}'),
     'client_profiles' => [
         'chatgpt' => [
             'client_id' => 'https://chatgpt.com/oauth/client.json',

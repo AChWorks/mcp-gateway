@@ -24,6 +24,15 @@ final class ClientProfileRegistry
             throw new RuntimeException('OAuth client profile allowlist is missing.');
         }
 
+        $registered = RegisteredClients::profiles();
+        $registered['personal'] = [
+            'client_id' => 'personal', 'display_name' => 'Personal MCP tokens',
+            'strategy' => 'personal', 'enabled' => true,
+        ];
+        if (array_intersect_key($raw, $registered)) {
+            throw new RuntimeException('Duplicate OAuth client profile key.');
+        }
+        $raw += $registered;
         $profiles = [];
         $ids = [];
         foreach ($raw as $key => $value) {
@@ -34,9 +43,9 @@ final class ClientProfileRegistry
             $clientId = $value['client_id'] ?? null;
             $strategy = $value['strategy'] ?? null;
             $name = $value['display_name'] ?? null;
-            if (! is_string($clientId) || strlen($clientId) > 255 || ! $this->safeClientId($clientId)
+            if (! is_string($clientId) || strlen($clientId) > 255 || (! isset($registered[$key]) && ! $this->safeClientId($clientId))
                 || ! is_string($name) || trim($name) === '' || mb_strlen($name) > 160
-                || ! in_array($strategy, ['cimd_private_key_jwt', 'pinned_private_key_jwt'], true)
+                || (! isset($registered[$key]) && ! in_array($strategy, ['cimd_private_key_jwt', 'pinned_private_key_jwt'], true))
                 || ! is_bool($value['enabled'] ?? null)) {
                 throw new RuntimeException('OAuth client profile identity or authentication contract is invalid.');
             }
@@ -111,7 +120,7 @@ final class ClientProfileRegistry
                         throw new RuntimeException('Pinned OAuth client signing key must be a valid RSA/RS256 public key of at least 2048 bits.');
                     }
                 }
-            } elseif ($key !== 'chatgpt' || $clientId !== (string) config('oauth.client.id')) {
+            } elseif (! isset($registered[$key]) && ($key !== 'chatgpt' || $clientId !== (string) config('oauth.client.id'))) {
                 // Until another CIMD implementation has been security-reviewed, the
                 // original fixed ChatGPT metadata/JWKS path is the only remote fetcher.
                 throw new RuntimeException('Unreviewed remote OAuth client metadata source.');

@@ -39,4 +39,43 @@
     </dl>
 
 </section>
+
+@if ($canIssue || $personalTokens->isNotEmpty())
+<section class="panel panel-wide" aria-labelledby="personal-title">
+    <h2 id="personal-title">{{ __('Personal MCP tokens') }}</h2>
+    <p class="muted reading-width">{{ __('Use a separate token for each trusted client that cannot sign in with OAuth. Anyone with a token can use your current AI permissions until it expires or you revoke it.') }}</p>
+    @if ($canIssue)
+        <form class="form-stack" method="post" action="{{ route('admin.tokens.store') }}">
+            @csrf
+            <div class="form-grid">
+                <div class="field">
+                    <label for="label">{{ __('Client name') }}</label>
+                    <input id="label" name="label" type="text" required maxlength="100" value="{{ old('label') }}" autocomplete="off" @error('label') aria-invalid="true" aria-describedby="label-error" @enderror>
+                    @error('label')<p class="field-error" id="label-error" role="alert">{{ $message }}</p>@enderror
+                </div>
+                <div class="field">
+                    <label for="expires_at">{{ __('Expires at (:zone)', ['zone' => config('app.timezone')]) }}</label>
+                    <input id="expires_at" name="expires_at" type="datetime-local" required value="{{ old('expires_at') }}" max="2038-01-19T03:14" @error('expires_at') aria-invalid="true" aria-describedby="expiry-error" @enderror>
+                    @error('expires_at')<p class="field-error" id="expiry-error" role="alert">{{ $message }}</p>@enderror
+                </div>
+            </div>
+            @include('admin.partials.token-password', ['fieldId' => 'new-token'])
+            <div><button type="submit" class="button">{{ __('Create token') }}</button></div>
+        </form>
+    @endif
+    @forelse ($personalTokens as $token)
+        <details class="target-help-details" @if (old('form_id') === $token->id) open @endif>
+            <summary><bdi>{{ $token->personal_label }}</bdi> · {{ __('Expires :date', ['date' => $token->expires_at.' '.config('app.timezone')]) }}</summary>
+            <form method="post" class="form-stack" action="{{ route('admin.tokens.destroy', $token->id) }}">
+                @csrf
+                @method('DELETE')
+                @include('admin.partials.token-password', ['fieldId' => $token->id])
+                <div><button class="button button-danger" type="submit">{{ __('Revoke token') }}</button></div>
+            </form>
+        </details>
+    @empty
+        <p class="muted">{{ __('No personal tokens yet.') }}</p>
+    @endforelse
+</section>
+@endif
 @endsection

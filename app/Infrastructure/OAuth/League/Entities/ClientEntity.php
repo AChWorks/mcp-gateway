@@ -11,6 +11,7 @@ final readonly class ClientEntity implements ClientEntityInterface
         private string $identifier,
         private string $name,
         private array $redirectUris,
+        private bool $confidential = true,
     ) {}
 
     public function getIdentifier(): string
@@ -31,7 +32,7 @@ final readonly class ClientEntity implements ClientEntityInterface
 
     public function isConfidential(): bool
     {
-        return true;
+        return $this->confidential;
     }
 
     public function supportsGrantType(string $grantType): bool

@@ -2,6 +2,8 @@
 
 **Audience:** the Gateway deployment operator and developers working on client authentication. Client profiles identify a **reviewed authenticated application**, not an AI provider account, a connected Target or an execution permission. The exact local Gateway user's role, Target scope and downstream principal continue to govern every operation.
 
+See [standard client setup](STANDARD-MCP-CLIENTS.md) for configurable public and confidential clients and personal tokens. Public client IDs identify a registration and do not authenticate an application.
+
 ## Client identity and protocol trust
 
 The client-facing MCP edge implements an exact protected resource and OAuth authorization-server relationship:
