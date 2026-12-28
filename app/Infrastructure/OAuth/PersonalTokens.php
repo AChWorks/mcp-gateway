@@ -28,7 +28,7 @@ final readonly class PersonalTokens
             ->where('user_id', $userId)->whereNotNull('personal_label')->whereNull('revoked_at');
     }
 
-    /** @return Collection<int,object> */
+    /** @return Collection<int,\stdClass> */
     public function current(int $userId, ?int $generation): Collection
     {
         if ($generation === null) {
