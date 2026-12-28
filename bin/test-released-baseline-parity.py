@@ -35,7 +35,7 @@ def package_version_key(value: str) -> tuple[int, int, int, int, int]:
     return (*version_key(core), 0 if prerelease else 1, int(number) if prerelease else 0)
 
 
-def previous_stables(notes: str, candidate: str, limit: int = 3) -> tuple[str, ...]:
+def previous_stables(notes: str, candidate: str) -> tuple[str, ...]:
     headings = re.findall(r"(?m)^# MCP Gateway v([^\r\n]*)$", notes)
     if len(headings) < 2 or headings[0] != candidate:
         raise ValueError("Release notes must identify candidate VERSION and its preceding stable releases")
@@ -43,24 +43,18 @@ def previous_stables(notes: str, candidate: str, limit: int = 3) -> tuple[str, .
     if any(current <= older for current, older in zip(keys, keys[1:])):
         raise ValueError("Release-note versions must be unique and strictly descending")
     # Direct browser upgrades must never select a different major family.
-    # The first update has one prior stable; the verified window grows to three.
-    major = keys[0][0]
-    selected = [v for v, k in zip(headings[1:], keys[1:])
-                if k[3] == 1 and k[0] == major][:limit]
-    minimum = 1
-    if len(selected) < minimum:
-        raise ValueError(f"Release notes do not identify the required same-major stable baselines: {minimum}")
-    return tuple(reversed(selected))
+    for version, key in zip(headings[1:], keys[1:]):
+        if key[0] == keys[0][0] and key[3] == 1:
+            return (version,)
+    raise ValueError("No preceding same-major stable release found")
 
 
 def read_manifest(root: Path = ROOT) -> tuple[str, ...]:
     lines = (root / MANIFEST).read_text(encoding="utf-8").splitlines()
     versions = tuple(line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#"))
-    if not 1 <= len(versions) <= 3:
-        raise ValueError(f"{MANIFEST}: require one to three same-major stable baselines; found {len(versions)}")
-    keys = [version_key(version) for version in versions]
-    if any(a >= b for a, b in zip(keys, keys[1:])):
-        raise ValueError(f"{MANIFEST}: duplicated or nonascending release baselines")
+    if len(versions) != 1:
+        raise ValueError(f"{MANIFEST}: expected exactly one previous stable release; found {len(versions)}")
+    version_key(versions[0])
     return versions
 
 

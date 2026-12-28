@@ -15,8 +15,8 @@ jobs:
   upgrade-from-released-baselines:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    # Run every checked same-major published stable source (up to three) for browser update and
-    # corruption-safe backup recovery; older releases are unsupported.
+    # Test the preceding same-major Stable for browser updates and
+    # corruption-safe backup recovery.
     timeout-minutes: 12
 
     services:
@@ -107,7 +107,7 @@ jobs:
           mkdir -p dist/baseline
           mapfile -t versions < <(python3 bin/test-released-baseline-parity.py --list)
           expected_count="$(python3 bin/test-released-baseline-parity.py --count)"
-          [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Rolling three-release baseline selection failed" >&2; exit 1; }
+          [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Previous stable selection failed" >&2; exit 1; }
           for version in "${versions[@]}"; do
             gh release download "v$version" \
               --pattern "mcp-gateway-v$version.zip*" \
@@ -130,7 +130,7 @@ jobs:
         run: |
           mapfile -t versions < <(python3 bin/test-released-baseline-parity.py --list)
           expected_count="$(python3 bin/test-released-baseline-parity.py --count)"
-          [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Rolling three-release baseline selection failed" >&2; exit 1; }
+          [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Previous stable selection failed" >&2; exit 1; }
           for version in "${versions[@]}"; do
             bash bin/test-update-package.sh \
               dist/mcp-gateway-update-ci.zip \
@@ -154,7 +154,7 @@ jobs:
         run: |
           mapfile -t versions < <(python3 bin/test-released-baseline-parity.py --list)
           expected_count="$(python3 bin/test-released-baseline-parity.py --count)"
-          [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Rolling three-release baseline selection failed" >&2; exit 1; }
+          [[ ${#versions[@]} -eq "$expected_count" ]] || { echo "Previous stable selection failed" >&2; exit 1; }
           for version in "${versions[@]}"; do
             bash bin/test-update-backup-integrity.sh \
               dist/mcp-gateway-update-ci.zip \

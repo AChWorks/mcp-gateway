@@ -24,7 +24,7 @@ class BaselineTest(unittest.TestCase):
             notes("3.0.5", "3.0.4", "3.0.3", "3.0.2", "3.0.1"), encoding="utf-8")
         p = root / GUARD.MANIFEST
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("3.0.2\n3.0.3\n3.0.4\n", encoding="utf-8")
+        p.write_text("3.0.4\n", encoding="utf-8")
         for wf in GUARD.WORKFLOWS:
             p = root / wf
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -51,10 +51,10 @@ class BaselineTest(unittest.TestCase):
             notes("3.0.1", "3.0.0"), "3.0.1",
         ))
 
-    def test_previous_three_stable_releases_ignores_rc_notes(self):
+    def test_previous_stable_skips_rc_notes(self):
         candidate = "3.0.5-rc.2"
         n = notes(candidate, "3.0.5-rc.1", "3.0.4", "3.0.3", "3.0.2", "3.0.1")
-        self.assertEqual(("3.0.2", "3.0.3", "3.0.4"), GUARD.previous_stables(n, candidate))
+        self.assertEqual(("3.0.4",), GUARD.previous_stables(n, candidate))
 
     def test_invalid_release_notes_are_rejected(self):
         for candidate, prior in [
@@ -62,14 +62,18 @@ class BaselineTest(unittest.TestCase):
             ("3.0.5", ["3.0.4", "3.0.4", "3.0.2"]),  # Duplicate.
             ("3.0.5", ["3.0.3", "3.0.4", "3.0.2"]),  # Wrong order.
             ("3.0.5-rc.01", ["3.0.4", "3.0.3", "3.0.2"]),  # Invalid RC.
-            ("3.0.5", ["3.0.4", "3.0.3", "3.0.2-rc.01"]),  # No third stable.
+            ("3.0.5", ["3.0.4", "3.0.3", "3.0.2-rc.01"]),  # Invalid prior RC.
         ]:
             with self.subTest(candidate=candidate, prior=prior), self.assertRaises(ValueError):
                 GUARD.previous_stables(notes(candidate, *prior), candidate)
 
+    def test_previous_major_is_not_a_baseline(self):
+        with self.assertRaises(ValueError):
+            GUARD.previous_stables(notes("4.0.0", "4.0.0-rc.1", "3.9.9"), "4.0.0")
+
     def test_wrong_or_dropped_manifests_fail(self):
         for versions in [
-            "", "3.0.4", "3.0.3 3.0.4", "3.0.1 3.0.3 3.0.4",
+            "", "3.0.3", "3.0.4-rc.1", "3.0.3 3.0.4", "3.0.1 3.0.3 3.0.4",
             "3.0.2 3.0.3 3.0.3", "3.0.4 3.0.3 3.0.2",
             "3.0.2 3.0.3 3.0.5", "3.0.2 3.0.3 3.0.4 3.0.1",
             "3.0.2 3.0.3 3.0.4-rc.1",
@@ -96,7 +100,7 @@ class BaselineTest(unittest.TestCase):
             # With all other files unchanged, the same parity gate must fail
             # if a preceding stable heading is omitted or incorrectly ordered.
             for changed in (
-                original.replace("# MCP Gateway v3.0.3\n", ""),
+                original.replace("# MCP Gateway v3.0.4\n", ""),
                 original.replace(
                     "# MCP Gateway v3.0.4\n\nFixture notes.\n",
                     "# MCP Gateway v3.0.3\n\nFixture notes.\n",
