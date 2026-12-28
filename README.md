@@ -6,7 +6,7 @@ Each Target uses its own downstream identity and permissions. A visible Tool or 
 
 > **v3 is the initial supported product line.** Install only an officially [published Release](https://github.com/AChWorks/mcp-gateway/releases), not a GitHub source archive. New installations use an empty database and the deployment ZIP; existing v3 installations use the separate, SHA-256-verified Update ZIP from a subsequent published Release. [VERSION](VERSION), GitHub Release, and the actually installed host can differ. See [acceptance Issue #330](https://github.com/AChWorks/mcp-gateway/issues/330) and [deployment/upgrade guidance](docs/DEPLOYMENT.md).
 
-**Find what you need:** [Install](#install-a-published-release) · [Connect Targets](#connect-a-target) · [Connect ChatGPT](#connect-an-mcp-client) · [Tool inventory](#mcp-tools) · [Operations and recovery](#updates-and-recovery) · [Documentation map](docs/PROJECT-MAP.md).
+**Find what you need:** [Install](#install-a-published-release) · [Connect Targets](#connect-a-target) · [Connect an MCP client](#connect-an-mcp-client) · [Tool inventory](#mcp-tools) · [Operations and recovery](#updates-and-recovery) · [Documentation map](docs/PROJECT-MAP.md).
 
 ## What it supports
 
@@ -86,6 +86,8 @@ Add a **Generic REST API** Target with the registered HTTPS base and supported s
 1. From **Admin → Connection**, copy `https://gateway.example.com/mcp`.
 2. Register the endpoint in a compatible MCP client and complete **Gateway OAuth sign-in and consent** with a user whose **AI access** is enabled.
 3. Call `targets-list` and `target-context` to choose an authorized Target; then use the supported Tools.
+
+**Other remote MCP clients** can use [pre-registered OAuth or a personal Bearer token](docs/STANDARD-MCP-CLIENTS.md). To create or revoke your own token, use **Connection information → Personal MCP tokens**.
 
 **ChatGPT client profiles:** fixed CIMD/`private_key_jwt` and separately opt-in DCR/`client_secret_post` connections are distinct identities. DCR registration is OFF by default; enabling it does not grant a Target or migrate existing consent. See [OAuth registration and reconnect](docs/OAUTH-CLIENT-REGISTRATION.md) and [client-profile diagnostics](docs/CLIENT-PROFILE-RUNBOOK.md).
 

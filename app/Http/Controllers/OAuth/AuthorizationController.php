@@ -10,6 +10,7 @@ use App\Infrastructure\OAuth\OAuthClientMetadataUnavailable;
 use App\Infrastructure\OAuth\OAuthHttpBridge;
 use App\Infrastructure\OAuth\OAuthScopePolicy;
 use App\Infrastructure\OAuth\OAuthServerManager;
+use App\Infrastructure\OAuth\RegisteredClients;
 use App\Support\CorrelationId;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -160,7 +161,7 @@ final readonly class AuthorizationController
     {
         $formAction = "'self'";
         if ($authorizedRedirectUri !== null) {
-            $redirectOrigin = $this->httpsOrigin($authorizedRedirectUri);
+            $redirectOrigin = $this->callbackOrigin($authorizedRedirectUri);
             if ($redirectOrigin !== null) {
                 $formAction .= ' '.$redirectOrigin;
             }
@@ -175,17 +176,17 @@ final readonly class AuthorizationController
         return $response;
     }
 
-    private function httpsOrigin(string $url): ?string
+    private function callbackOrigin(string $url): ?string
     {
         $parts = parse_url($url);
         if (! is_array($parts)
-            || ($parts['scheme'] ?? null) !== 'https'
+            || (($parts['scheme'] ?? null) !== 'https' && ! RegisteredClients::loopback($url))
             || ! is_string($parts['host'] ?? null)
             || $parts['host'] === '') {
             return null;
         }
 
-        $origin = 'https://'.$parts['host'];
+        $origin = $parts['scheme'].'://'.$parts['host'];
         if (isset($parts['port'])) {
             $origin .= ':'.$parts['port'];
         }

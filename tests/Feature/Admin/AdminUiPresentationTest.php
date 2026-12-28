@@ -1886,6 +1886,15 @@ final class AdminUiPresentationTest extends TestCase
         self::assertStringContainsString('[data-generic-mcp-enrollment-password][hidden]', $css);
     }
 
+    public function test_connection_personal_token_controls_follow_ai_access(): void
+    {
+        $user = $this->owner();
+        $user->update(['ai_access_enabled' => true]);
+        $this->actingAs($user)->get('/admin/connection')->assertOk()->assertSee('Personal MCP tokens')->assertSee('for="expires_at"', false)->assertSee('data-admin-requires-intent', false)->assertSee('Create token');
+        $user->update(['ai_access_enabled' => false]);
+        $this->get('/admin/connection')->assertOk()->assertDontSee('Create token');
+    }
+
     private function owner(): User
     {
         return User::query()->create([

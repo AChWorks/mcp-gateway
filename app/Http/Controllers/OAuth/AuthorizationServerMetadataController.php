@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\OAuth;
 
+use App\Infrastructure\OAuth\RegisteredClients;
 use Illuminate\Http\JsonResponse;
 
 final class AuthorizationServerMetadataController
@@ -12,6 +13,13 @@ final class AuthorizationServerMetadataController
 
         $dcrEnabled = (bool) config('oauth.dcr.registration_enabled');
 
+        $methods = ['private_key_jwt', 'client_secret_post'];
+        foreach (RegisteredClients::profiles() as $profile) {
+            if (! in_array($profile['strategy'], $methods, true)) {
+                $methods[] = $profile['strategy'];
+            }
+        }
+
         return response()->json([
             'issuer' => $issuer,
             'authorization_endpoint' => $issuer.'/oauth/authorize',
@@ -21,9 +29,9 @@ final class AuthorizationServerMetadataController
             'response_types_supported' => ['code'],
             'scopes_supported' => array_values((array) config('oauth.scopes')),
             'code_challenge_methods_supported' => ['S256'],
-            'token_endpoint_auth_methods_supported' => ['private_key_jwt', 'client_secret_post'],
+            'token_endpoint_auth_methods_supported' => $methods,
             'token_endpoint_auth_signing_alg_values_supported' => ['RS256'],
-            'revocation_endpoint_auth_methods_supported' => ['private_key_jwt', 'client_secret_post'],
+            'revocation_endpoint_auth_methods_supported' => $methods,
             'revocation_endpoint_auth_signing_alg_values_supported' => ['RS256'],
             'client_id_metadata_document_supported' => (bool) config('oauth.dcr.cimd_advertise'),
             ...($dcrEnabled ? ['registration_endpoint' => $issuer.'/oauth/register'] : []),

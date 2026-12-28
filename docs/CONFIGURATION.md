@@ -133,6 +133,7 @@ The response header `X-Gateway-Diagnostic-State` describes sampled routine evide
 | `OAUTH_REMOTE_CONNECT_TIMEOUT_SECONDS` | `2` seconds | Outbound OAuth metadata connection timeout |
 | `OAUTH_REMOTE_REQUEST_TIMEOUT_SECONDS` | `5` seconds | Outbound OAuth metadata request timeout |
 | `OAUTH_REMOTE_MAX_RESPONSE_BYTES` | `65536` bytes (64 KiB) | Maximum permitted remote OAuth metadata response |
+| `OAUTH_REGISTERED_CLIENTS` | `{}` | JSON map of [pre-registered MCP clients](STANDARD-MCP-CLIENTS.md). Use a separate key per client and only digests of high-entropy secrets. |
 | `OAUTH_DCR_REGISTRATION_ENABLED` | false | Opt-in **anonymous** ChatGPT DCR onboarding; registration itself grants no user/Target access. Safeguards are **5 incoming registration requests/minute/source IP**, **15 successfully committed new registrations/hour Gateway-wide**, and **1024 unretired identities by default (Owner-adjustable separately)**. Only under capacity pressure may a new, positively never-authorized identity aged at least 24 hours be auto-retired; ever-authorized or unknown-history identities are protected. Owner-only explicit lifecycle commands remain separate. Disabling public registration does not revoke existing clients. |
 | `OAUTH_CHATGPT_CIMD_ADVERTISE` | true | Offer CIMD on discovery to new connections; false favors DCR when remote ChatGPT CIMD/JWKS unavailable, without revoking existing CIMD clients. |
 | `OAUTH_AUTH_CODE_TTL_SECONDS` | `600` seconds | Short-lived one-time authorization code |
