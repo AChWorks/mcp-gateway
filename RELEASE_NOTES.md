@@ -1,3 +1,14 @@
+# MCP Gateway v3.7.1
+
+**Stable v3.7.1 — Choose a lifetime for personal MCP tokens**
+
+- In **Connection information → Personal MCP tokens**, choose a duration instead of entering a UTC date. Months and years use calendar boundaries.
+- **Never** removes automatic expiry. Revoke the token when you stop using the client. Account permissions, AI access and grant revocation still apply. See the [client setup guide](https://github.com/AChWorks/mcp-gateway/blob/v3.7.1/docs/STANDARD-MCP-CLIENTS.md).
+
+### Installation and update
+
+Use the deployment ZIP for a fresh installation or the Owner updater from v3.6.0, v3.6.1 or v3.7.0. Keep a verified backup of the database, application, configuration and keys before updating. The migration allows a missing expiry for personal tokens. Standard OAuth tokens still require an expiry. No new server settings are required.
+
 # MCP Gateway v3.7.0
 
 **Stable v3.7.0 — Connect standard remote MCP clients**
