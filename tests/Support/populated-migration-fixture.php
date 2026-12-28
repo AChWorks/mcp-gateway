@@ -843,6 +843,17 @@ foreach ($data['targets'] as $id => $expected) {
 }
 foreach ($data['rows'] as $table => $before) {
     $after = fixtureRows($table);
+    if ($table === 'oauth_access_tokens' && $before !== [] && ! array_key_exists('personal_label', $before[0])
+        && Schema::hasColumn('oauth_access_tokens', 'personal_label')) {
+        // Preserve every legacy row and field. No existing OAuth access
+        // token may become a user-managed personal token on upgrade.
+        foreach ($after as &$accessToken) {
+            requireFixture(array_key_exists('personal_label', $accessToken) && $accessToken['personal_label'] === null,
+                'An existing OAuth access token acquired a personal label.');
+            unset($accessToken['personal_label']);
+        }
+        unset($accessToken);
+    }
     if ($table === 'ssh_command_jobs' && $before !== [] && ! array_key_exists('capture_limit_bytes', $before[0])
         && Schema::hasColumn('ssh_command_jobs', 'capture_limit_bytes')) {
         // The only permitted new persisted value is the exact historical
