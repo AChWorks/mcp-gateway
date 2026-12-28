@@ -1,3 +1,15 @@
+# MCP Gateway v3.7.0
+
+**Stable v3.7.0 — Connect standard remote MCP clients**
+
+- Register public or confidential OAuth clients on the existing `/mcp` endpoint. The Gateway supports PKCE S256, exact callbacks and the `none`, `client_secret_basic` and `client_secret_post` methods. Existing ChatGPT connections keep their registration and grants.
+- For trusted clients that accept a Bearer token, open **Connection information → Personal MCP tokens**. Choose a name and UTC expiry, confirm your password and copy the token once. Use its reference to revoke it independently. Each token follows your current AI and Target permissions, including any write access.
+- See [client setup and compatibility](https://github.com/AChWorks/mcp-gateway/blob/v3.7.0/docs/STANDARD-MCP-CLIENTS.md). Tests covered the protocols with simulated clients. Individual commercial applications still require live verification.
+
+### Installation and update
+
+Use the deployment ZIP for a fresh database or the permanent Owner updater from v3.5.2, v3.6.0 or v3.6.1. Keep a verified backup of the database, application, keys and configuration together. The migration adds a personal token profile and a nullable label. Existing tokens remain unchanged. No new environment setting is required for existing clients.
+
 # MCP Gateway v3.6.1
 
 **Stable v3.6.1 — Refined Owner software updater presentation.**

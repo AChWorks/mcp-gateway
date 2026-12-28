@@ -84,10 +84,10 @@ Add a **Generic REST API** Target with the registered HTTPS base and supported s
 ## Connect an MCP client
 
 1. From **Admin → Connection**, copy `https://gateway.example.com/mcp`.
-2. Register the endpoint in a compatible MCP client and complete **Gateway OAuth sign-in and consent** with a user whose **AI access** is enabled.
+2. Add the endpoint to a compatible client. Use OAuth sign-in and consent or a personal Bearer token from a Gateway account with **AI access** enabled.
 3. Call `targets-list` and `target-context` to choose an authorized Target; then use the supported Tools.
 
-**Other remote MCP clients** can use [pre-registered OAuth or a personal Bearer token](docs/STANDARD-MCP-CLIENTS.md). To create or revoke your own token, use **Connection information → Personal MCP tokens**.
+See [client configuration and compatibility](docs/STANDARD-MCP-CLIENTS.md) for OAuth registration and Bearer setup. Create or revoke your own token in **Connection information → Personal MCP tokens**.
 
 **ChatGPT client profiles:** fixed CIMD/`private_key_jwt` and separately opt-in DCR/`client_secret_post` connections are distinct identities. DCR registration is OFF by default; enabling it does not grant a Target or migrate existing consent. See [OAuth registration and reconnect](docs/OAUTH-CLIENT-REGISTRATION.md) and [client-profile diagnostics](docs/CLIENT-PROFILE-RUNBOOK.md).
 
