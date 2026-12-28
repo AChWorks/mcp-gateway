@@ -7,7 +7,7 @@
     <div>
         <div class="eyebrow">{{ __('Security') }}</div>
         <h1>{{ __('Approved AI client applications') }}</h1>
-        <p class="muted reading-width">{{ __('Profiles identify authenticated MCP applications, not individual AI accounts. Client labels never grant Target permissions.') }}</p>
+        <p class="muted reading-width">{{ __('Profiles describe how clients connect. Public clients (none) and personal tokens rely on user authorization without proving the application’s identity. Client labels never grant Target permissions.') }}</p>
     </div>
 </div>
 

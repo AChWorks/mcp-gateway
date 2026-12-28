@@ -65,7 +65,7 @@
     @endif
     @forelse ($personalTokens as $token)
         <details class="target-help-details" @if (old('form_id') === $token->id) open @endif>
-            <summary><bdi>{{ $token->personal_label }}</bdi> · {{ __('Expires :date', ['date' => $token->expires_at.' '.config('app.timezone')]) }}</summary>
+            <summary><bdi>{{ $token->personal_label }}</bdi> · <code dir="ltr">{{ substr($token->id, 0, 12) }}</code> · {{ __('Expires :date', ['date' => $token->expires_at.' '.config('app.timezone')]) }}</summary>
             <form method="post" class="form-stack" action="{{ route('admin.tokens.destroy', $token->id) }}">
                 @csrf
                 @method('DELETE')

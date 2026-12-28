@@ -81,10 +81,18 @@ final class RegisteredClientsTest extends TestCase
         $this->actingAs($user);
         $this->post($url, [...$input, 'current_password' => 'wrong'])->assertSessionHasErrors('current_password');
         $this->post($url, [...$input, 'expires_at' => now()->subDay()->format('Y-m-d\TH:i')])->assertSessionHasErrors('expires_at');
-        $first = $this->post($url, $input)->assertOk()->assertSee('Bearer token')->viewData('bearer');
+        $created = $this->post($url, $input)->assertOk()->assertSee('Bearer token');
+        self::assertStringContainsString('no-store', (string) $created->headers->get('Cache-Control'));
+        $first = $created->viewData('bearer');
+        $ref = $created->viewData('reference');
+        $created->assertSee($ref);
         $id = DB::table('oauth_access_tokens')->value('id');
-        $second = $this->post($url, [...$input, 'label' => 'Laptop'])->assertOk()->viewData('bearer');
-        $this->get('/admin/connection')->assertOk()->assertSee('Desktop client')->assertDontSee($first)->assertDontSee($second);
+        $replacement = $this->post($url, $input)->assertOk();
+        $second = $replacement->viewData('bearer');
+        $next = $replacement->viewData('reference');
+        self::assertNotSame($ref, $next);
+        $replacement->assertSee($next)->assertDontSee($first);
+        $this->get('/admin/connection')->assertOk()->assertSee('Desktop client')->assertSee('<code dir="ltr">'.$ref.'</code>', false)->assertSee('<code dir="ltr">'.$next.'</code>', false)->assertDontSee($first)->assertDontSee($second);
         $this->actingAs($other)->get('/admin/connection')->assertDontSee('Desktop client');
         $this->delete($url.'/'.$id, $input)->assertNotFound();
         $this->actingAs($user);
@@ -96,8 +104,14 @@ final class RegisteredClientsTest extends TestCase
         $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$second])->assertUnauthorized();
         $this->post($url, $input)->assertForbidden();
         $user->update(['ai_access_enabled' => true]);
-        DB::table('oauth_access_tokens')->update(['expires_at' => now()->subMinute()]);
+        $registry = app(ClientProfileRegistry::class);
+        $registry->disable('personal');
+        $registry->enable('personal');
+        $this->get('/admin/connection')->assertDontSee($next);
         $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$second])->assertUnauthorized();
+        $third = $this->post($url, $input)->assertOk()->viewData('bearer');
+        DB::table('oauth_access_tokens')->update(['expires_at' => now()->subMinute()]);
+        $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$third])->assertUnauthorized();
         self::assertNull(app(ClientRepository::class)->getClientEntity('personal'));
     }
 
@@ -118,6 +132,7 @@ final class RegisteredClientsTest extends TestCase
         ]);
         self::assertContains('targets-list', array_column($request('tools/list', [])->assertOk()->json('result.tools'), 'name'));
         $request('tools/call', ['name' => 'targets-list', 'arguments' => (object) []])->assertOk()->assertJsonPath('result.structuredContent.ok', true);
+        $request('tools/call', ['name' => 'target-context', 'arguments' => ['target_id' => 'unassigned-target']])->assertOk()->assertJsonPath('result.structuredContent.error.code', 'target_not_found');
         $this->flushHeaders();
     }
 

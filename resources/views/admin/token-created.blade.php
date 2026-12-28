@@ -3,6 +3,7 @@
 @section('content')
 <section class="panel panel-wide" aria-labelledby="created-title">
     <h1 id="created-title">{{ __('Token created for :client', ['client' => $label]) }}</h1>
+    <p class="muted">{{ __('Token reference') }} <code dir="ltr">{{ $reference }}</code></p>
     <div class="form-stack">
         <div class="field">
             <label for="bearer">{{ __('Bearer token') }}</label>

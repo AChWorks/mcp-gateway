@@ -29,16 +29,23 @@ final readonly class PersonalTokens
     }
 
     /** @return Collection<int,object> */
-    public function current(int $userId)
+    public function current(int $userId, ?int $generation): Collection
     {
+        if ($generation === null) {
+            return new Collection;
+        }
+
         return $this->owned($userId)->where('expires_at', '>', now())
-            ->whereIn('authorization_id', DB::table('oauth_authorizations')->select('id')->whereNull('revoked_at'))
+            ->whereIn('authorization_id', DB::table('oauth_authorizations')->select('id')
+                ->where('client_profile_key', 'personal')->where('client_profile_generation', $generation)
+                ->whereNull('revoked_at'))
             ->orderByDesc('created_at')->get(['id', 'personal_label', 'expires_at']);
     }
 
-    public function issue(int $userId, string $label, DateTimeImmutable $expires): string
+    /** @return array{bearer:string,reference:string} */
+    public function issue(int $userId, string $label, DateTimeImmutable $expires): array
     {
-        return DB::transaction(function () use ($userId, $label, $expires): string {
+        return DB::transaction(function () use ($userId, $label, $expires): array {
             $scope = (string) config('oauth.scope');
             $this->grants->approve($userId, 'personal', (string) config('oauth.resource'), [$scope]);
             $token = $this->tokens->getNewToken(new ClientEntity('personal', 'Personal MCP tokens', []), [new ScopeEntity($scope)], (string) $userId);
@@ -49,7 +56,7 @@ final readonly class PersonalTokens
             DB::table('oauth_access_tokens')->where('id', $token->getIdentifier())->update(['personal_label' => $label]);
             $this->record($userId, 'personal-token-created');
 
-            return $token->toString();
+            return ['bearer' => $token->toString(), 'reference' => substr($token->getIdentifier(), 0, 12)];
         });
     }
 
@@ -63,6 +70,6 @@ final readonly class PersonalTokens
 
     private function record(int $userId, string $operation): void
     {
-        $this->activity->recordRequired(CorrelationId::current(), $operation, 'success', attribution: ActivityAttribution::humanClientControl($userId,'personal','personal'));
+        $this->activity->recordRequired(CorrelationId::current(), $operation, 'success', attribution: ActivityAttribution::humanClientControl($userId, 'personal', 'personal'));
     }
 }

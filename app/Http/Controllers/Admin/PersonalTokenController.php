@@ -25,9 +25,11 @@ final readonly class PersonalTokenController
         $user = $request->user();
         abort_unless($user instanceof User, 403);
 
+        $profile = $this->profiles->active('personal');
+
         return view('admin.connection', [
-            'personalTokens' => $this->tokens->current((int) $user->getKey()),
-            'canIssue' => $user->ai_access_enabled && $this->profiles->active('personal') !== null,
+            'personalTokens' => $this->tokens->current((int) $user->getKey(), $profile['generation'] ?? null),
+            'canIssue' => $user->ai_access_enabled && $profile !== null,
         ]);
     }
 
@@ -41,7 +43,7 @@ final readonly class PersonalTokenController
         ]);
         $token = $this->tokens->issue((int) $user->getKey(), $data['label'], new DateTimeImmutable($data['expires_at']));
 
-        return response()->view('admin.token-created', ['bearer' => $token, 'label' => $data['label']])
+        return response()->view('admin.token-created', [...$token, 'label' => $data['label']])
             ->header('Cache-Control', 'private, no-store')->header('Referrer-Policy', 'no-referrer');
     }
 

@@ -14,7 +14,7 @@ These are inbound connections. A local stdio-only client needs its own transport
 
 ## Personal Bearer access
 
-Use this option only for a trusted client without native OAuth. In **Connection information → Personal MCP tokens**, enter a recognizable client name, expiry in UTC and your current password. Copy the token immediately. Paste the raw value in a Bearer field or set `Authorization: Bearer <value>`. Never put it in a URL or check a client configuration containing it into Git.
+Use this option only for a trusted client without native OAuth. In **Connection information → Personal MCP tokens**, enter a recognizable client name, expiry in UTC and your current password. Copy the token immediately. Match the displayed reference when replacing tokens with the same name. Paste the raw value in a Bearer field or set `Authorization: Bearer <value>`. Never put it in a URL or check a client configuration containing it into Git.
 
 Each signed token uses the account's live AI access and Target permissions and can perform writes if you can. Use a dedicated least-privilege account for narrower access. Only the identifier, label, expiry and existing grant records are stored. There is no refresh token. Create a replacement before expiry, verify it with `targets-list`, then expand the old entry and revoke it with your password. Revocation affects that token alone. Owner revocation of the shared personal grant affects all personal tokens for that user. Disabling AI access blocks use while disabled. Revoke compromised tokens permanently.
 
