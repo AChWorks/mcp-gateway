@@ -9,6 +9,7 @@ use App\Infrastructure\OAuth\League\Repositories\ClientRepository;
 use App\Infrastructure\OAuth\PersonalTokenLifetime;
 use App\Models\User;
 use Carbon\CarbonImmutable;
+use Firebase\JWT\JWT;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -67,6 +68,7 @@ final class RegisteredClientsTest extends TestCase
         $rotation = [...$credentials, 'grant_type' => 'refresh_token', 'refresh_token' => $issued->json('refresh_token'), 'resource' => config('oauth.resource')];
         $token = $this->post('/oauth/token', $rotation, $headers)->assertOk()->json('access_token');
         $this->post('/oauth/token', $rotation, $headers)->assertStatus(400);
+        (require database_path('migrations/0001_01_01_000023_retire_personal_jwts.php'))->up();
         $this->exerciseBearer($token);
         DB::table('oauth_access_tokens')->update(['expires_at' => null]);
         $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$token])->assertUnauthorized();
@@ -105,8 +107,14 @@ final class RegisteredClientsTest extends TestCase
         self::assertStringContainsString('no-store', (string) $created->headers->get('Cache-Control'));
         $first = $created->viewData('bearer');
         $ref = $created->viewData('reference');
-        $created->assertSee($ref);
+        $created->assertSee($ref)->assertSee('Never expires');
+        self::assertMatchesRegularExpression('/^mcp_[A-Za-z0-9_-]{43}$/D', $first);
+        self::assertSame(1, substr_count($created->getContent(), $first));
         $id = DB::table('oauth_access_tokens')->value('id');
+        self::assertSame(hash('sha256', $first), $id);
+        foreach ([$id, $first.'x', substr($first, 0, -1), 'mcp_'.str_repeat('a', 43)] as $invalid) {
+            $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$invalid])->assertUnauthorized();
+        }
         $this->assertDatabaseHas('oauth_access_tokens', ['id' => $id, 'expires_at' => null]);
         $this->get('/admin/connection')->assertSee('Never expires');
         $replacement = $this->post($url, $input)->assertOk();
@@ -118,6 +126,14 @@ final class RegisteredClientsTest extends TestCase
         $this->actingAs($other)->get('/admin/connection')->assertDontSee('Desktop client');
         $this->delete($url.'/'.$id, $input)->assertNotFound();
         $this->actingAs($user);
+        $legacy = bin2hex(random_bytes(40));
+        $row = (array) DB::table('oauth_access_tokens')->where('id', $id)->first();
+        DB::table('oauth_access_tokens')->insert([...$row, 'id' => $legacy]);
+        $jwt = JWT::encode(['aud' => ['personal'], 'jti' => $legacy, 'sub' => (string) $user->id,
+            'scopes' => [config('oauth.scope')]], file_get_contents(config('oauth.keys.private')), 'RS256');
+        $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$jwt])->assertUnauthorized();
+        (require database_path('migrations/0001_01_01_000023_retire_personal_jwts.php'))->up();
+        self::assertNotNull(DB::table('oauth_access_tokens')->where('id', $legacy)->value('revoked_at'));
         $this->exerciseBearer($first);
         $this->delete($url.'/'.$id, $input)->assertRedirectContains('/admin/connection');
         $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$first])->assertUnauthorized();

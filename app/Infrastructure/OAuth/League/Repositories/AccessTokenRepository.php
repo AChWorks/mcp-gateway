@@ -95,6 +95,20 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
             ->update(['revoked_at' => now(), 'updated_at' => now()]);
     }
 
+    /** @return array{user:int,scopes:array<mixed>}|null */
+    public function personalIdentity(string $id): ?array
+    {
+        $row = $this->findToken($id);
+        if ($row === null || $row->client_id !== 'personal' || $row->personal_label === null
+            || $this->tokenRejectionReason($row) !== null) {
+            return null;
+        }
+
+        $scopes = json_decode((string) $row->scopes, true);
+
+        return is_array($scopes) ? ['user' => (int) $row->user_id, 'scopes' => $scopes] : null;
+    }
+
     public function isAccessTokenRevoked(string $tokenId): bool
     {
         $reason = $this->tokenRejectionReason($this->findToken($tokenId));

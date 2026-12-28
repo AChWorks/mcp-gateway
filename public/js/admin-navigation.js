@@ -356,24 +356,23 @@
         destination.focus({ preventScroll: true });
     });
 
-    // Generated OpenSSH setup commands are public-key and host-local installer
-    // commands, never private credentials. Native textarea selection remains
-    // available when the clipboard API is blocked or JavaScript is disabled.
+    // Copy only on a trusted click. Keep native selection available on failure.
     document.addEventListener('click', async event => {
-        const button = event.target.closest?.('[data-copy-command]');
+        const button = event.target.closest?.('[data-copy-command], [data-copy-token]');
         if (!button || !event.isTrusted) return;
-        const id = button.dataset.copyCommand;
+        const token = button.hasAttribute('data-copy-token');
+        const id = token ? 'bearer' : button.dataset.copyCommand;
         const control = document.getElementById(id);
-        if (!(control instanceof HTMLTextAreaElement) || !control.readOnly) return;
+        if (!(control instanceof (token ? HTMLInputElement : HTMLTextAreaElement)) || !control.readOnly) return;
         const status = Array.from(document.querySelectorAll('[data-copy-status-for]'))
             .find(node => node.dataset.copyStatusFor === id);
         try {
             await navigator.clipboard.writeText(control.value);
-            if (status) status.textContent = 'Command copied.';
+            if (status) status.textContent = button.dataset.copied || 'Command copied.';
         } catch {
             control.focus();
             control.select();
-            if (status) status.textContent = 'Select and copy this command manually.';
+            if (status) status.textContent = button.dataset.manual || 'Select and copy this command manually.';
         }
     });
 
