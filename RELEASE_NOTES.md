@@ -3,6 +3,7 @@
 **Stable v3.7.0 — Connect standard remote MCP clients**
 
 - Updated locked dependencies to address security advisories in HTTP handling, SSH, Markdown, date processing and environment parsing. No additional packages or operator configuration are required.
+- The SSH transport supports the updated library’s nonblocking identification reads while preserving the original transfer deadline for SFTP and staged commands.
 - Register public or confidential OAuth clients on the existing `/mcp` endpoint. The Gateway supports PKCE S256, exact callbacks and the `none`, `client_secret_basic` and `client_secret_post` methods. Existing ChatGPT connections keep their registration and grants.
 - For trusted clients that accept a Bearer token, open **Connection information → Personal MCP tokens**. Choose a name and UTC expiry, confirm your password and copy the token once. Use its reference to revoke it independently. Each token follows your current AI and Target permissions, including any write access.
 - See [client setup and compatibility](https://github.com/AChWorks/mcp-gateway/blob/v3.7.0/docs/STANDARD-MCP-CLIENTS.md). Tests covered the protocols with simulated clients. Individual commercial applications still require live verification.

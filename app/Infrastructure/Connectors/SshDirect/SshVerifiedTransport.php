@@ -203,7 +203,7 @@ final readonly class SshVerifiedTransport
             if ($deadlineNs !== null) {
                 $socket = SshSocketDeadline::wrap($socket, $deadlineNs, $handshakeSeconds);
             } else {
-                // Identification uses stream_get_line before the SDK's
+                // Identification reads precede the SDK's
                 // binary-packet timeout handling. Do not let an inherited
                 // SOCKS timeout or PHP's shorter default truncate a selected
                 // standalone handshake budget.
