@@ -214,7 +214,12 @@ final readonly class SshVerifiedTransport
                 $ssh = $requireSftp
                     ? new SshSubsystemOnlySftp($socket, $dialPort, $handshakeSeconds)
                     : new SSH2($socket, $dialPort, $handshakeSeconds);
-                $ssh->setTimeout($handshakeSeconds);
+                // Only the deadline-wrapped socket can enforce a fractional
+                // budget. During identification the SDK otherwise selects
+                // directly on the raw descriptor with a rounded-up timeout.
+                // Let the wrapper own every handshake wait, then restore
+                // the SDK timeout before login. Standalone sockets keep it.
+                $ssh->setTimeout($deadlineNs === null ? $handshakeSeconds : 0);
                 if ($ssh instanceof SshSubsystemOnlySftp && $deadlineNs !== null) {
                     $ssh->startOperationDeadline($deadlineNs);
                 }
