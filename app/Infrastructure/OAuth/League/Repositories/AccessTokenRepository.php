@@ -44,10 +44,21 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
             throw new \RuntimeException('Access token is missing its user identifier.');
         }
 
-        $scopes = $this->scopeIdentifiers($accessTokenEntity->getScopes());
+        $this->persist($accessTokenEntity->getIdentifier(), $accessTokenEntity->getClient()->getIdentifier(),
+            $userIdentifier, $this->scopeIdentifiers($accessTokenEntity->getScopes()), $accessTokenEntity->getExpiryDateTime());
+    }
+
+    public function persistPersonal(string $id, int $userId, string $scope, string $label, ?\DateTimeImmutable $expires): void
+    {
+        $this->persist($id, 'personal', (string) $userId, [$scope], $expires, $label);
+    }
+
+    /** @param list<string> $scopes */
+    private function persist(string $id, string $clientId, string $userIdentifier, array $scopes, ?\DateTimeImmutable $expires, ?string $label = null): void
+    {
         $resource = (string) config('oauth.resource');
         $authorizationId = $this->authorizations->activeId(
-            $accessTokenEntity->getClient()->getIdentifier(),
+            $clientId,
             $userIdentifier,
             $resource,
             $scopes,
@@ -55,13 +66,14 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
 
         try {
             DB::table('oauth_access_tokens')->insert([
-                'id' => $accessTokenEntity->getIdentifier(),
+                'id' => $id,
                 'authorization_id' => $authorizationId,
-                'client_id' => $accessTokenEntity->getClient()->getIdentifier(),
+                'client_id' => $clientId,
                 'user_id' => (int) $userIdentifier,
                 'resource' => $resource,
                 'scopes' => json_encode($scopes, JSON_THROW_ON_ERROR),
-                'expires_at' => $accessTokenEntity->getExpiryDateTime(),
+                'expires_at' => $expires,
+                'personal_label' => $label,
                 'revoked_at' => null,
                 'created_at' => now(),
                 'updated_at' => now(),
@@ -149,6 +161,7 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
                 'tokens.resource',
                 'tokens.scopes',
                 'tokens.expires_at',
+                'tokens.personal_label',
                 'tokens.revoked_at',
                 'authorizations.user_id as authorization_user_id',
                 'authorizations.client_id as authorization_client_id',
@@ -185,7 +198,8 @@ final readonly class AccessTokenRepository implements AccessTokenRepositoryInter
                 $row->client_profile_generation === null ? null : (int) $row->client_profile_generation,
             ) => 'token_profile_unavailable',
             (string) $row->resource !== (string) config('oauth.resource') => 'token_resource_mismatch',
-            ! now()->lt($row->expires_at) => 'token_expired',
+            $row->expires_at === null && ($row->client_id !== 'personal' || $row->personal_label === null) => 'token_expired',
+            $row->expires_at !== null && now()->gte($row->expires_at) => 'token_expired',
             default => null,
         };
     }
