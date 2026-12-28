@@ -16,6 +16,8 @@ final class SshVerifiedTransportDeadlineTest extends TestCase
     public static function stalledPeers(): array
     {
         return [
+            'silent identification' => ['', false],
+            'silent identification SFTP' => ['', true],
             'partial identification' => ['SSH-2.0-fixture', false],
             'partial identification SFTP' => ['SSH-2.0-fixture', true],
             'partial KEX packet' => ["SSH-2.0-fixture\r\n\0\0\0", false],
@@ -40,7 +42,9 @@ final class SshVerifiedTransportDeadlineTest extends TestCase
                 // A partial identification/packet arrives late enough that
                 // an independent timeout per read would exceed the budget.
                 usleep(300_000);
-                @fwrite($peer, $wire);
+                if ($wire !== '') {
+                    @fwrite($peer, $wire);
+                }
                 usleep(1_500_000);
                 fclose($peer);
             }
