@@ -6,7 +6,9 @@ use App\Domain\Access\GatewayRole;
 use App\Domain\Access\TargetScopeMode;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\League\Repositories\ClientRepository;
+use App\Infrastructure\OAuth\PersonalTokenLifetime;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
@@ -66,8 +68,25 @@ final class RegisteredClientsTest extends TestCase
         $token = $this->post('/oauth/token', $rotation, $headers)->assertOk()->json('access_token');
         $this->post('/oauth/token', $rotation, $headers)->assertStatus(400);
         $this->exerciseBearer($token);
+        DB::table('oauth_access_tokens')->update(['expires_at' => null]);
+        $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$token])->assertUnauthorized();
+        DB::table('oauth_access_tokens')->update(['expires_at' => now()->addMinute()]);
         $this->post('/oauth/revoke', [...$credentials, 'token' => $token], $headers)->assertOk();
         $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$token])->assertUnauthorized();
+    }
+
+    public function test_personal_lifetimes_use_calendar_boundaries(): void
+    {
+        $start = CarbonImmutable::parse('2028-01-31 22:00:00 UTC');
+        $actual = [];
+        foreach (PersonalTokenLifetime::cases() as $duration) {
+            $actual[$duration->value] = $duration->expiry($start)?->format('Y-m-d H:i');
+        }
+        self::assertSame([
+            '3h' => '2028-02-01 01:00', '1d' => '2028-02-01 22:00', '3d' => '2028-02-03 22:00',
+            '7d' => '2028-02-07 22:00', '1m' => '2028-02-29 22:00', '3m' => '2028-04-30 22:00',
+            '6m' => '2028-07-31 22:00', '1y' => '2029-01-31 22:00', 'never' => null,
+        ], $actual);
     }
 
     public function test_personal_tokens_are_one_time_user_bound_independently_revocable_and_follow_ai_access(): void
@@ -77,16 +96,19 @@ final class RegisteredClientsTest extends TestCase
         $user = $operator('first');
         $other = $operator('second');
         $url = '/admin/connection/tokens';
-        $input = ['current_password' => 'fixture-only', 'label' => 'Desktop client', 'expires_at' => now()->addDay()->format('Y-m-d\TH:i')];
+        $input = ['current_password' => 'fixture-only', 'label' => 'Desktop client', 'lifetime' => '1d'];
         $this->actingAs($user);
         $this->post($url, [...$input, 'current_password' => 'wrong'])->assertSessionHasErrors('current_password');
-        $this->post($url, [...$input, 'expires_at' => now()->subDay()->format('Y-m-d\TH:i')])->assertSessionHasErrors('expires_at');
-        $created = $this->post($url, $input)->assertOk()->assertSee('Bearer token');
+        $this->post($url, [...$input, 'lifetime' => '2d'])->assertSessionHasErrors('lifetime');
+        $this->post($url, [...$input, 'lifetime' => null])->assertSessionHasErrors('lifetime');
+        $created = $this->post($url, [...$input, 'lifetime' => 'never'])->assertOk()->assertSee('Bearer token');
         self::assertStringContainsString('no-store', (string) $created->headers->get('Cache-Control'));
         $first = $created->viewData('bearer');
         $ref = $created->viewData('reference');
         $created->assertSee($ref);
         $id = DB::table('oauth_access_tokens')->value('id');
+        $this->assertDatabaseHas('oauth_access_tokens', ['id' => $id, 'expires_at' => null]);
+        $this->get('/admin/connection')->assertSee('Never expires');
         $replacement = $this->post($url, $input)->assertOk();
         $second = $replacement->viewData('bearer');
         $next = $replacement->viewData('reference');

@@ -1890,7 +1890,7 @@ final class AdminUiPresentationTest extends TestCase
     {
         $user = $this->owner();
         $user->update(['ai_access_enabled' => true]);
-        $this->actingAs($user)->get('/admin/connection')->assertOk()->assertSee('Personal MCP tokens')->assertSee('for="expires_at"', false)->assertSee('data-admin-requires-intent', false)->assertSee('Create token');
+        $this->actingAs($user)->get('/admin/connection')->assertOk()->assertSee('Personal MCP tokens')->assertSee('for="lifetime"', false)->assertSeeInOrder(['3 hours', '1 day', '3 days', '7 days', '1 month', '3 months', '6 months', '1 year', 'Never'])->assertDontSee('datetime-local')->assertSee('data-admin-requires-intent', false)->assertSee('Create token');
         $user->update(['ai_access_enabled' => false]);
         $this->get('/admin/connection')->assertOk()->assertDontSee('Create token');
     }

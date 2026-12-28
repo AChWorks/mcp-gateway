@@ -54,9 +54,14 @@
                     @error('label')<p class="field-error" id="label-error" role="alert">{{ $message }}</p>@enderror
                 </div>
                 <div class="field">
-                    <label for="expires_at">{{ __('Expires at (:zone)', ['zone' => config('app.timezone')]) }}</label>
-                    <input id="expires_at" name="expires_at" type="datetime-local" required value="{{ old('expires_at') }}" max="2038-01-19T03:14" @error('expires_at') aria-invalid="true" aria-describedby="expiry-error" @enderror>
-                    @error('expires_at')<p class="field-error" id="expiry-error" role="alert">{{ $message }}</p>@enderror
+                    <label for="lifetime">{{ __('Expires in') }}</label>
+                    <select id="lifetime" name="lifetime" required @error('lifetime') aria-invalid="true" aria-describedby="expiry-error" @enderror>
+                        <option value="" disabled @selected(! old('lifetime'))>{{ __('Select duration') }}</option>
+                        @foreach ($lifetimes as $lifetime)
+                            <option value="{{ $lifetime->value }}" @selected(old('lifetime') === $lifetime->value)>{{ $lifetime->label() }}</option>
+                        @endforeach
+                    </select>
+                    @error('lifetime')<p class="field-error" id="expiry-error" role="alert">{{ $message }}</p>@enderror
                 </div>
             </div>
             @include('admin.partials.token-password', ['fieldId' => 'new-token'])
@@ -65,7 +70,7 @@
     @endif
     @forelse ($personalTokens as $token)
         <details class="target-help-details" @if (old('form_id') === $token->id) open @endif>
-            <summary><bdi>{{ $token->personal_label }}</bdi> · <code dir="ltr">{{ substr($token->id, 0, 12) }}</code> · {{ __('Expires :date', ['date' => $token->expires_at.' '.config('app.timezone')]) }}</summary>
+            <summary><bdi>{{ $token->personal_label }}</bdi> · <code dir="ltr">{{ substr($token->id, 0, 12) }}</code> · {{ $token->expires_at === null ? __('Never expires') : __('Expires :date', ['date' => $token->expires_at.' '.config('app.timezone')]) }}</summary>
             <form method="post" class="form-stack" action="{{ route('admin.tokens.destroy', $token->id) }}">
                 @csrf
                 @method('DELETE')
