@@ -61,6 +61,9 @@ final class TargetBatchWordpressFakeFixtureTest extends TestCase
         $provider = app(WordpressBridgeInfoBatchProvider::class);
         config()->set('bridge.http.request_timeout_seconds', 5);
         self::assertSame(70, $provider->remoteTimeoutSeconds([]));
+        config()->set('bridge.http.refresh_timeout_seconds', 300);
+        self::assertSame(365, $provider->remoteTimeoutSeconds([]));
+        config()->set('bridge.http.refresh_timeout_seconds', 0);
         config()->set('bridge.http.request_timeout_seconds', 30);
         self::assertSame(195, $provider->remoteTimeoutSeconds([]));
 

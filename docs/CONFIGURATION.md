@@ -243,6 +243,7 @@ description projection.
 | `BRIDGE_OAUTH_FLOW_TTL_SECONDS` | `600` seconds | WordPress Target authorization flow state lifetime |
 | `BRIDGE_REMOTE_CONNECT_TIMEOUT_SECONDS` | `2` seconds | Outbound WP AI Bridge connection timeout |
 | `BRIDGE_REMOTE_REQUEST_TIMEOUT_SECONDS` | `5` seconds | Outbound WP AI Bridge request timeout |
+| `BRIDGE_REFRESH_TIMEOUT_SECONDS` | `0` | New WordPress refreshes only. Zero inherits request timeout. Positive values through 3600 seconds respect the connect timeout floor. Persisted per rotation. |
 | `GATEWAY_HTTP_BUFFERED_MAX_BYTES` | `8388608` bytes (8 MiB) | Deployment-wide decoded body budget for ordinary buffered HTTP and native MCP responses. Effective per-operation budget is the smaller of this value and the requested operation budget. Tune against measured JSON shape, concurrent workers and PHP memory; independent of streamed files. Nonpositive values retain the default. |
 | `BRIDGE_REMOTE_MAX_RESPONSE_BYTES` | `65536` bytes (64 KiB) | Bounded regular Bridge metadata/OAuth response size |
 | `BRIDGE_REMOTE_READONLY_TOOL_MAX_RESPONSE_BYTES` | `262144` bytes (256 KiB) | Larger read-only Bridge MCP tool budget, still subject to the deployment-wide buffered budget |

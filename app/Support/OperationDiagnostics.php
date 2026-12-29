@@ -638,7 +638,7 @@ final class OperationDiagnostics
                 ? __('SSH host-key/login verification could not be confirmed. Gateway verification evidence may be incomplete; this check did not request a remote command or credential revocation.')
                 : __('Gateway could not confirm durable completion. The remote operation may already have executed.'),
             'refresh_unavailable' => __('WordPress credential renewal is temporarily unavailable. Remote authorization has not necessarily been lost.'),
-            'refresh_ambiguous', 'refresh_pending' => __('The outcome of a remote token rotation is uncertain; automatic replay is unsafe.'),
+            'refresh_ambiguous', 'refresh_pending' => __('WordPress token renewal is unconfirmed. Only a matching recovery operation may settle it.'),
             'credential_unavailable' => __('The stored credential could not be opened with the current Gateway encryption configuration.'),
             'missing_credential', 'reconnect_required' => __('This Target has no currently usable authorization.'),
             'authentication_failed', 'credential_invalid' => __('SSH login authentication failed or the stored login credential is invalid.'),
@@ -775,7 +775,7 @@ final class OperationDiagnostics
                 : __('Reload Target Details to inspect the durable intent phase and use only the action offered there. Do not blindly resubmit remote operations.'),
             'revocation_conflict' => __('Reload current Target details and reconcile the existing pending operation before another attempt.'),
             'refresh_unavailable' => __('Check the Gateway signing configuration and remote HTTPS reachability, then retry after the defined backoff.'),
-            'refresh_ambiguous', 'refresh_pending' => __('Do not rotate the old token again. Follow the documented Owner-only remote-revocation and recovery procedure.'),
+            'refresh_ambiguous', 'refresh_pending' => __('Do not rotate the old token manually. Allow identified recovery to settle. If unresolved, follow the Owner-only remote-revocation and recovery procedure.'),
             'credential_unavailable' => __('Restore the correct Gateway encryption key or safely reauthorize according to the recovery procedure.'),
             'missing_credential', 'reconnect_required' => __('Complete the explicit authorization workflow for this Target.'),
             'authentication_failed', 'credential_invalid' => __('Review the SSH username and login secret in the Target configuration; verify the server host-key pin independently.'),

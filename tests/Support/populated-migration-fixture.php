@@ -843,6 +843,18 @@ foreach ($data['targets'] as $id => $expected) {
 }
 foreach ($data['rows'] as $table => $before) {
     $after = fixtureRows($table);
+    if ($table === 'wp_ai_bridge_refresh_intents' && $before !== [] && ! array_key_exists('wp_operation_id', $before[0])
+        && Schema::hasColumn('downstream_oauth_refresh_intents', 'wp_operation_id')) {
+        // A legacy intent must never gain identified recovery authority or fabricated scan evidence.
+        foreach ($after as &$intent) {
+            foreach (['wp_operation_id', 'wp_checked_at'] as $column) {
+                requireFixture(array_key_exists($column, $intent) && $intent[$column] === null,
+                    'An existing WordPress refresh acquired unexpected recovery state.');
+                unset($intent[$column]);
+            }
+        }
+        unset($intent);
+    }
     if ($table === 'oauth_access_tokens' && $before !== [] && ! array_key_exists('personal_label', $before[0])
         && Schema::hasColumn('oauth_access_tokens', 'personal_label')) {
         // Preserve every legacy row and field. No existing OAuth access

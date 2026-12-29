@@ -54,9 +54,9 @@ final readonly class WordpressBridgeInfoBatchProvider implements TargetBatchOper
         // second worker declare a legitimate slow read outcome_unknown while
         // its first worker was still running. The shared Worker adds the
         // separately configured crash/DB margin to this provider budget.
-        $requestSeconds = $this->settings->httpTimeoutsSeconds()['request'];
+        $network = $this->settings->httpTimeoutsSeconds();
 
-        return 5 * $requestSeconds + 45;
+        return 4 * $network['request'] + $this->settings->refreshTimeoutSeconds($network) + 45;
     }
 
     public function execute(User $user, Target $target, array $arguments, Closure $beforeRemoteEffect, bool $requiresAiAccess, Closure $admitRemoteEffect, ActivityAttribution $attribution): array

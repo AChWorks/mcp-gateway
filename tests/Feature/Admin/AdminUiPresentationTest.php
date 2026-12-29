@@ -331,6 +331,7 @@ final class AdminUiPresentationTest extends TestCase
         self::assertStringContainsString('class="panel panel-wide"', $source);
         self::assertStringContainsString('class="page-heading"', $result);
         self::assertStringContainsString('role="alert"', $result);
+        self::assertStringContainsString('WordPress token renewal is unconfirmed', $result);
         self::assertStringContainsString('{{ $response }}', $result);
         self::assertStringContainsString('operation-result-preview', $result);
         $css = file_get_contents(public_path('css/admin.css'));

@@ -281,18 +281,24 @@ code="$(request -c "$tmp/owner.cookies" -b "$tmp/owner.cookies" -o "$tmp/owner.h
 grep -F 'does not match its official SHA256 checksum' "$tmp/owner.html" >/dev/null
 csrf="$(csrf_from "$tmp/owner.html")"
 wait_online_phase() {
-  local observed=""
+  local observed="" lock="$site/storage/app/private/online-update.lock"
+  local read_phase='$s=json_decode(file_get_contents($argv[1]),true,512,JSON_THROW_ON_ERROR);echo $s["phase"];'
   for i in {1..180}; do
-    observed="$(php -r '$s=json_decode(file_get_contents($argv[1]),true);echo $s["phase"];' "$journal")"
+    observed="$(php -r "$read_phase" "$journal")" || return 1
     case "$observed" in
       completed|failed|attention|cleanup-required)
-        if flock -n "$site/storage/app/private/online-update.lock" true; then break; fi
+        # cleanup-required is also a checkpoint before the worker releases
+        # its lock. Return only the journal read while holding that lock.
+        if observed="$(flock -n "$lock" php -r "$read_phase" "$journal")"; then
+          printf '%s' "$observed"
+          return 0
+        fi
         ;;
     esac
     sleep .5
   done
-  flock -n "$site/storage/app/private/online-update.lock" true || return 1
-  printf '%s' "$observed"
+  echo "Timed out waiting for an idle online update." >&2
+  return 1
 }
 local_reconcile() { (cd "$site" && php app/Support/Updater/online-worker.php "$@"); }
 if [[ "${GATEWAY_ONLINE_QA_RECOVERY:-0}" == 1 ]]; then

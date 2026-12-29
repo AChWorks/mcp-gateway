@@ -28,6 +28,7 @@ return [
         'flow_ttl_seconds' => (int) env('BRIDGE_OAUTH_FLOW_TTL_SECONDS', 600),
     ],
     'http' => [
+        'refresh_timeout_seconds' => (int) env('BRIDGE_REFRESH_TIMEOUT_SECONDS', 0),
         'connect_timeout_seconds' => (int) env('BRIDGE_REMOTE_CONNECT_TIMEOUT_SECONDS', 2),
         'request_timeout_seconds' => (int) env('BRIDGE_REMOTE_REQUEST_TIMEOUT_SECONDS', 5),
         'max_response_bytes' => (int) env('BRIDGE_REMOTE_MAX_RESPONSE_BYTES', 65536),

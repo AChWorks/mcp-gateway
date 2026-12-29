@@ -1,3 +1,15 @@
+# MCP Gateway v3.9.0
+
+**Stable v3.9.0 — WordPress connection recovery**
+
+- Gateway can recover a WordPress token renewal after repeated response loss. With WP AI Bridge v0.8.1 and the minute scheduler running, recovery uses the same admitted operation for up to 15 minutes. It never repeats a business action.
+- Inspect Bridge information keeps handled failures and the diagnostic reference inside Admin. A successful metadata check alone does not establish authorization.
+- Optional `BRIDGE_REFRESH_TIMEOUT_SECONDS` controls new renewal requests. The default inherits the ordinary request timeout. Enable `BRIDGE_TIMING_ENABLED` for available transport timings.
+
+### Installation and update
+
+Update WP AI Bridge first. Use the deployment ZIP for fresh installations or the browser updater from v3.8.0. Back up the database, application, keys and configuration together. The database migration leaves existing unresolved renewals outside delayed recovery. Follow the Owner reconciliation procedure for those connections after remote revocation. Resolve pending renewals before rollback.
+
 # MCP Gateway v3.8.0
 
 **Stable v3.8.0 — Short personal MCP tokens**

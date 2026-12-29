@@ -52,7 +52,7 @@ final class SafeHttpClient
      * @param  array<string,scalar|null>  $form
      * @param  array<string,string>  $headers
      */
-    public function postOAuthForm(OAuthEndpoint $endpoint, array $form, Closure $beforeDispatch, array $headers = [], ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    public function postOAuthForm(OAuthEndpoint $endpoint, array $form, Closure $beforeDispatch, array $headers = [], ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null, ?OperationTiming $timing = null): SafeHttpResponse
     {
         $endpoint->assertNoConflictingQuery(array_merge(array_keys($form), [
             'client_id', 'client_secret', 'client_assertion', 'client_assertion_type',
@@ -61,7 +61,7 @@ final class SafeHttpClient
         ]));
 
         return $this->send('POST', $endpoint->url, $headers, $form, 'form', relay: $relay,
-            beforeDispatch: $beforeDispatch, budget: $budget, oauthEndpoint: $endpoint);
+            beforeDispatch: $beforeDispatch, budget: $budget, oauthEndpoint: $endpoint, timing: $timing);
     }
 
     /**

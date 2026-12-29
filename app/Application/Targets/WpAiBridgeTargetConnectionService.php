@@ -13,6 +13,7 @@ use App\Infrastructure\Connectors\WpAiBridge\BridgeDiscoveryException;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeDiscovery;
 use App\Infrastructure\Connectors\WpAiBridge\WpAiBridgeTargetVault;
 use App\Infrastructure\Http\OAuthEndpoint;
+use App\Infrastructure\Http\OutboundHttpBudget;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
@@ -24,6 +25,7 @@ use App\Infrastructure\OAuth\DownstreamOAuthStore;
 use App\Infrastructure\OAuth\GatewayBridgeClientIdentity;
 use App\Support\CorrelationId;
 use App\Support\OperationDiagnostics;
+use App\Support\OperationTiming;
 use Closure;
 use DateTimeImmutable;
 use Illuminate\Support\Facades\DB;
@@ -37,6 +39,12 @@ final readonly class WpAiBridgeTargetConnectionService
     // A confirmed pre-rotation Bridge client-auth failure can be retried on a
     // later request/cron tick; never spin or use the one-shot response recovery.
     private const CLIENT_AUTH_RETRY_BACKOFF_SECONDS = 60;
+
+    public const RECOVERY_WINDOW = 900;
+
+    // Seconds since the preceding dispatch claim. The first inline recovery
+    // remains available; later attempts use the extension grant exclusively.
+    private const DELAYED_RETRY = [1 => 90, 2 => 90, 3 => 180, 4 => 300];
 
     public function __construct(
         private WpAiBridgeDiscovery $discovery,
@@ -304,6 +312,32 @@ final readonly class WpAiBridgeTargetConnectionService
         return $this->resolveRoutingContext($target, $renewIfDue, $authorize, admitRemoteEffect: $admitRemoteEffect);
     }
 
+    private function operationId(DownstreamOAuthRefreshIdentity $identity, string $endpoint): string
+    {
+        return hash('sha256', implode("\0", [
+            $identity->targetId, $identity->intentId, $identity->credentialId,
+            (string) $identity->generation, (string) $identity->routeEpoch, $identity->dispatch, $endpoint,
+        ]));
+    }
+
+    /** Scheduler selection is advisory. Admission is repeated under the Target lock. */
+    public function recoverDelayed(Target $target, string $intentId): void
+    {
+        $this->resolveRoutingContext($target, false, null, delayedIntent: $intentId);
+    }
+
+    public static function delayedRetryDue(object $intent): bool
+    {
+        $delay = self::DELAYED_RETRY[(int) $intent->attempts] ?? null;
+        $created = strtotime((string) $intent->created_at);
+        $claimed = strtotime((string) $intent->updated_at);
+
+        return $delay !== null && ! empty($intent->wp_operation_id) && $intent->request_timeout_seconds !== null
+            && $created !== false && $claimed !== false && $claimed >= $created
+            && time() - $claimed >= max($delay, (int) $intent->request_timeout_seconds + 5)
+            && time() - $created < self::RECOVERY_WINDOW;
+    }
+
     /**
      * Recovery and concurrent successor reads have a captured identity.
      * Neither mode may create ordinary new refresh work or claim a different
@@ -312,11 +346,11 @@ final readonly class WpAiBridgeTargetConnectionService
      * @return RoutingSnapshot
      */
     private function resolveRoutingContext(Target $target, bool $renewIfDue, ?Closure $authorize,
-        ?DownstreamOAuthRefreshIdentity $expected = null, bool $successorOnly = false, ?Closure $admitRemoteEffect = null): array
+        ?DownstreamOAuthRefreshIdentity $expected = null, bool $successorOnly = false, ?Closure $admitRemoteEffect = null, ?string $delayedIntent = null): array
     {
         $recordId = (string) $target->getKey();
         /** @var array<string,mixed> $plan */
-        $plan = $this->withLockedTarget($recordId, function (Target $locked) use ($target, $renewIfDue, $expected, $successorOnly, $authorize): array {
+        $plan = $this->withLockedTarget($recordId, function (Target $locked) use ($target, $renewIfDue, $expected, $successorOnly, $authorize, $delayedIntent): array {
             $this->assertCurrentRoute($target, $locked);
             if ($this->hasRevocationIntent($locked)) {
                 throw new WpAiBridgeTargetConnectionException('revocation_pending', 'Credential revocation is incomplete.');
@@ -346,6 +380,13 @@ final readonly class WpAiBridgeTargetConnectionService
             $generation = (int) $metadata->generation;
             $intent = DownstreamOAuthStore::targetRefreshIntents()
                 ->where('target_record_id', $locked->getKey())->first();
+
+            $delayed = $delayedIntent !== null;
+            if ($delayed && ($intent === null || (string) $intent->id !== $delayedIntent
+                || ! self::delayedRetryDue($intent) || $locked->operations_paused
+                || $locked->last_error_code === 'refresh_rejected')) {
+                throw new WpAiBridgeTargetConnectionException('refresh_pending', 'Delayed recovery is no longer eligible.');
+            }
 
             // A read of an independently committed successor is not new
             // refresh authority. Prove it under the same lock as selection.
@@ -411,6 +452,12 @@ final readonly class WpAiBridgeTargetConnectionService
                     'WordPress client authentication is temporarily unavailable; retry after the bounded backoff.');
             }
 
+            $network = $this->settings->httpTimeoutsSeconds();
+            $timeout = $this->settings->refreshTimeoutSeconds($network);
+            if ($intent !== null && $intent->request_timeout_seconds !== null) {
+                $timeout = $this->refreshRequestTimeoutSeconds($intent);
+            }
+            $budget = new OutboundHttpBudget(min($network['connect'], $timeout), $timeout, $this->settings->responseLimitBytes(false));
             $isRecovery = $intent !== null;
             $refreshStartedAt = $intent === null
                 ? time()
@@ -418,18 +465,24 @@ final readonly class WpAiBridgeTargetConnectionService
             if ($intent === null) {
                 // Freeze the request deadline when claiming a rotating token.
                 $intentId = DownstreamOAuthStore::beginRefresh(DownstreamOAuthGrantScope::forTarget($locked),
-                    $credential, $generation, $this->settings->httpTimeoutsSeconds()['request']);
+                    $credential, $generation, $timeout);
+                $identity = new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation);
+                $operation = $this->operationId($identity, (string) $config->oauth_token_url);
+                // NULL denotes a legacy journal. An empty marker cannot authorize
+                // either inline or delayed recovery after a pre-admission crash.
+                DownstreamOAuthStore::targetRefreshIntents()->where('id', $intentId)->update(['wp_operation_id' => '']);
+                $attempt = 1;
             } else {
                 if ((string) $intent->credential_id !== (string) $credential->getKey()
                     || (int) $intent->generation !== $generation) {
                     throw new WpAiBridgeTargetConnectionException('refresh_conflict', 'Credential changed during refresh.');
                 }
-                // Remote issuer permits one exact old-token recovery for 60s.
+                // Ordinary requests retain the one-shot recovery contract.
                 // Avoid overlapping an in-flight first request, and never
                 // replay an already recovered or too-old exchange.
                 $age = time() - (new DateTimeImmutable((string) $intent->created_at))->getTimestamp();
                 $retryDelay = $this->refreshRecoveryMinimumAge($intent);
-                if ((int) $intent->attempts !== 1 || $age < $retryDelay || $age >= 45) {
+                if (! $delayed && ((int) $intent->attempts !== 1 || $age < $retryDelay || $age >= 45)) {
                     throw new WpAiBridgeTargetConnectionException(
                         'refresh_pending',
                         'The prior WordPress refresh is unresolved; do not reuse its credentials.',
@@ -438,14 +491,22 @@ final readonly class WpAiBridgeTargetConnectionService
                 }
                 $intentId = (string) $intent->id;
                 $identity = new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation);
-                if (! DownstreamOAuthStore::claimRefreshRecovery($identity, $credential, 1)) {
+                $operation = $intent->wp_operation_id;
+                if ($operation === '') {
+                    throw new WpAiBridgeTargetConnectionException('refresh_pending', 'No confirmed dispatch admission for this refresh.');
+                }
+                if ($operation !== null && ! hash_equals($this->operationId($identity, (string) $config->oauth_token_url), $operation)) {
+                    throw new WpAiBridgeTargetConnectionException('refresh_conflict', 'Refresh operation binding changed.');
+                }
+                $attempt = (int) $intent->attempts + 1;
+                if (! DownstreamOAuthStore::claimRefreshRecovery($identity, $credential, $attempt - 1)) {
                     throw new WpAiBridgeTargetConnectionException('refresh_pending', 'The original refresh intent changed.');
                 }
             }
 
             return [
                 'ready' => false,
-                'identity' => new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation),
+                'identity' => $identity, 'budget' => $budget, 'attempt' => $attempt, 'operation' => $operation, 'delayed' => $delayed,
                 'resource_url' => $secret['resource_url'],
                 'refresh_token' => $secret['refresh_token'],
                 'client_id' => $secret['client_id'],
@@ -675,7 +736,7 @@ final readonly class WpAiBridgeTargetConnectionService
 
         // The first-attempt snapshot is immutable. Recovery has no separate
         // stored timeout; use the existing Owner policy envelope and source
-        // defaults, not a new timeout or a new provider recovery window.
+        // defaults when observing older operations.
         // A committed second attempt can settle locally after admission ends.
         $request = max(
             $this->refreshRequestTimeoutSeconds($intent),
@@ -767,17 +828,19 @@ final readonly class WpAiBridgeTargetConnectionService
     }
 
     /**
-     * @param  array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int}  $plan
+     * @param  array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,attempt:int,budget:OutboundHttpBudget,operation:?string,delayed:bool,refresh_started_at:int}  $plan
      * @return array{resource_url:string,access_token:string,credential_dispatch:string}
      */
     private function exchangeRefresh(string $recordId, array $plan, ?Closure $authorize, ?Closure $admitRemoteEffect): array
     {
+        $timing = OperationTiming::forWordpress();
         try {
             // Exact old token + client + resource is the WP Bridge's bounded
-            // single-use recovery identity after a lost rotating response.
+            // legacy recovery identity. A late claim also requires the operation ID.
             $relay = $this->relays->httpRouteAtEpoch($recordId, $plan['identity']->routeEpoch);
             $response = $this->postOAuthForm($plan['token_url'], [
-                'grant_type' => 'refresh_token',
+                'grant_type' => $plan['delayed'] ? 'urn:wp-ai-bridge:grant:refresh-recovery' : 'refresh_token',
+                ...($plan['operation'] === null ? [] : ['wpai_refresh_id' => $plan['operation']]),
                 'refresh_token' => $plan['refresh_token'],
                 'client_id' => $plan['client_id'],
                 'resource' => $plan['resource_url'],
@@ -792,7 +855,9 @@ final readonly class WpAiBridgeTargetConnectionService
                     $credential = $current instanceof Target ? $this->credential($current) : null;
                     if (! $current instanceof Target || ! $credential instanceof TargetCredential
                         || $intent === null || ! $plan['identity']->matchesIntent($intent)
-                        || (int) $intent->attempts !== ($plan['is_recovery'] ? 2 : 1)
+                        || (int) $intent->attempts !== $plan['attempt']
+                        || $intent->wp_operation_id !== ($plan['is_recovery'] ? $plan['operation'] : '')
+                        || ($plan['delayed'] && $current->operations_paused)
                         || ! $plan['identity']->matchesGrant($current, $credential)
                         || ! $plan['identity']->matchesMaterial($credential)
                         || (int) DownstreamOAuthStore::metadata()
@@ -802,7 +867,7 @@ final readonly class WpAiBridgeTargetConnectionService
                         throw new OutboundRequestException('target_changed', 'WordPress refresh authority changed.', [], true);
                     }
                     if ($plan['is_recovery']
-                        && time() - $plan['refresh_started_at'] >= 45) {
+                        && time() - $plan['refresh_started_at'] >= ($plan['delayed'] ? self::RECOVERY_WINDOW : 45)) {
                         throw new OutboundRequestException('refresh_pending', 'WordPress refresh recovery window expired before dispatch.', [], true);
                     }
                     if (! $plan['is_recovery'] && $authorize !== null && $current->operations_paused) {
@@ -816,7 +881,14 @@ final readonly class WpAiBridgeTargetConnectionService
                 } elseif (! $admitRemoteEffect($verify)) {
                     throw new OutboundRequestException('forbidden', 'WordPress durable attempt changed before refresh.', [], true);
                 }
-            });
+                // Admit settlement only after all dispatch checks (including
+                // durable batch admission) have succeeded for this exact claim.
+                if (! $plan['is_recovery'] && DownstreamOAuthStore::targetRefreshIntents()
+                    ->where('id', $plan['identity']->intentId)->where('attempts', 1)
+                    ->where('wp_operation_id', '')->update(['wp_operation_id' => $plan['operation']]) !== 1) {
+                    throw new OutboundRequestException('target_changed', 'Refresh dispatch claim changed.', [], true);
+                }
+            }, timing: $timing, budget: $plan['budget']);
         } catch (OutboundRequestException $exception) {
             // Preserve the canonical safe cause. Dispatch certainty here is
             // about this attempt only, not the outcome of a prior rotation.
@@ -824,12 +896,13 @@ final readonly class WpAiBridgeTargetConnectionService
             unset($diagnostics['request_not_sent'], $diagnostics['retry_safe'], $diagnostics['effect_unconfirmed']);
             $failureContext = [
                 ...$diagnostics,
+                ...($timing?->details(true) ?? []),
                 'correlation_id' => CorrelationId::current(),
                 'target_record_id' => $recordId,
                 'cause_code' => $exception->reason,
                 'failure_stage' => $diagnostics['failure_stage'] ?? 'unspecified',
                 'request_not_sent' => $exception->preDispatch,
-                'recovery_attempt' => $plan['is_recovery'],
+                'recovery_attempt' => $plan['is_recovery'], 'attempt' => $plan['attempt'],
             ];
             // DNS/pre-dispatch failures provably cannot rotate the remote
             // token on a FIRST attempt. Preserve the offline grant and defer,
@@ -886,7 +959,7 @@ final readonly class WpAiBridgeTargetConnectionService
             // temporarily_unavailable can also occur after a staged/committed
             // successor; retain the strict bounded one-shot recovery policy.
             $terminal = $response->status === 400
-                && in_array($oauthError, ['invalid_grant', 'invalid_scope', 'invalid_target'], true);
+                && in_array($oauthError, ['invalid_grant', 'invalid_scope', 'invalid_target', 'unsupported_grant_type'], true);
             $reason = $terminal ? 'refresh_rejected' : 'refresh_ambiguous';
             Log::warning('WordPress OAuth refresh request declined.', [
                 'target_record_id' => $recordId,
@@ -896,7 +969,7 @@ final readonly class WpAiBridgeTargetConnectionService
                     'invalid_client', 'invalid_grant', 'invalid_scope',
                     'invalid_target', 'temporarily_unavailable',
                 ], true) ? $oauthError : 'unclassified',
-                'recovery_attempt' => $plan['is_recovery'],
+                'recovery_attempt' => $plan['is_recovery'], 'attempt' => $plan['attempt'],
             ]);
             $this->recordRefreshFailure($recordId, $plan, $reason, $terminal);
             throw new WpAiBridgeTargetConnectionException($reason,
@@ -907,7 +980,7 @@ final readonly class WpAiBridgeTargetConnectionService
         try {
             // A recovered response repeats the ORIGINAL successor lifetimes.
             // Anchoring to the first attempt conservatively avoids extending
-            // expiration when the 60-second recovery response is delayed.
+            // expiration when the original response is delivered late.
             $token = $this->parseToken($response->json(), $plan['refresh_started_at']);
             $oldScopes = $plan['scopes'];
             $newScopes = $token['scopes'];
@@ -994,7 +1067,7 @@ final readonly class WpAiBridgeTargetConnectionService
      * BEFORE any refresh exchange, including temporary JWKS/metadata outages.
      * Recheck every live binding before clearing only this unconsumed intent.
      *
-     * @param  array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int}  $plan
+     * @param  array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,attempt:int,budget:OutboundHttpBudget,operation:?string,delayed:bool,refresh_started_at:int}  $plan
      */
     private function deferUnconsumedRefresh(string $recordId, array $plan, bool $authorityDenied = false): void
     {
@@ -1063,7 +1136,7 @@ final readonly class WpAiBridgeTargetConnectionService
         });
     }
 
-    /** @param array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,refresh_started_at:int} $plan */
+    /** @param array{identity:DownstreamOAuthRefreshIdentity,resource_url:string,refresh_token:string,client_id:string,scopes:list<string>,token_url:string,database_session_id:?int,is_recovery:bool,attempt:int,budget:OutboundHttpBudget,operation:?string,delayed:bool,refresh_started_at:int} $plan */
     private function recordRefreshFailure(string $recordId, array $plan, string $reason, bool $terminal = false): void
     {
         $this->withLockedTarget($recordId, function (Target $locked) use ($plan, $reason, $terminal): void {
@@ -1073,8 +1146,11 @@ final readonly class WpAiBridgeTargetConnectionService
             // the shared rotating-token intent. A slow earlier response
             // must not replace the current recovery's settlement evidence.
             if ($intent === null || ! $plan['identity']->matchesIntent($intent)
-                || (int) $intent->attempts !== ($plan['is_recovery'] ? 2 : 1)) {
+                || (int) $intent->attempts !== $plan['attempt']) {
                 return;
+            }
+            if ($terminal) {
+                DownstreamOAuthStore::targetRefreshIntents()->where('id', $intent->id)->update(['wp_operation_id' => null]);
             }
             if ($terminal && ! $plan['is_recovery']) {
                 // Consume the one recovery slot without fabricating a
@@ -1131,7 +1207,10 @@ final readonly class WpAiBridgeTargetConnectionService
             // configured network timeout before accepting the *external*
             // revocation attestation. Still require WordPress-side evidence.
             $settleSeconds = max(75, 60 + $this->refreshRequestTimeoutSeconds($intent) + 15);
-            if (time() - (new DateTimeImmutable((string) $intent->created_at))->getTimestamp() < $settleSeconds) {
+            $lateInFlight = (int) $intent->attempts > 1
+                && strtotime((string) $intent->updated_at) >= strtotime((string) $intent->created_at) + 45
+                && time() - (int) strtotime((string) $intent->updated_at) < $this->refreshRequestTimeoutSeconds($intent) + 15;
+            if ($lateInFlight || time() - (new DateTimeImmutable((string) $intent->created_at))->getTimestamp() < $settleSeconds) {
                 throw new WpAiBridgeTargetConnectionException('refresh_settling',
                     'An OAuth refresh might still be in flight. Wait before WordPress-side reconciliation.');
             }
@@ -1847,7 +1926,7 @@ final readonly class WpAiBridgeTargetConnectionService
      *
      * @param  array<string, scalar|null>  $form
      */
-    private function postOAuthForm(string $url, array $form, ?LocalSocks5Route $relay, Closure $beforeDispatch): SafeHttpResponse
+    private function postOAuthForm(string $url, array $form, ?LocalSocks5Route $relay, Closure $beforeDispatch, ?OperationTiming $timing = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
     {
         try {
             $endpoint = OAuthEndpoint::fromUrl($url);
@@ -1863,7 +1942,7 @@ final readonly class WpAiBridgeTargetConnectionService
             'headers' => [],
         ], $relay, $beforeDispatch,
             'WordPress OAuth client assertion could not be prepared.',
-            'WordPress OAuth endpoint failed outbound security policy.');
+            'WordPress OAuth endpoint failed outbound security policy.', budget: $budget, timing: $timing);
     }
 
     /** @param array<string,mixed> $document
