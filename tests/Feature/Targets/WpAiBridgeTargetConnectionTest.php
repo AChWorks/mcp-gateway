@@ -93,6 +93,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
 
     private bool $malformedRefresh = false;
 
+    /** @var list<array<string,mixed>> */
+    private array $refreshForms = [];
+
     private int $refreshCalls = 0;
 
     // A transport attempt is not proof that the remote token endpoint
@@ -1469,6 +1472,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         $this->expire($target);
         $service = app(WpAiBridgeTargetConnectionService::class);
         $this->refreshTransportFailure = 'network_timeout';
+        config(['bridge.timing.enabled' => true]);
         Log::spy();
 
         try {
@@ -1487,6 +1491,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Log::shouldHaveReceived('warning')->withArgs(static fn (string $message, array $context): bool => $message === 'WordPress OAuth refresh transport outcome ambiguous.'
             && ($context['cause_code'] ?? null) === 'network_failure'
             && ($context['failure_stage'] ?? null) === 'request_timeout'
+            && isset($context['timing']['dns_policy_ms'], $context['timing']['http_transport_ms'])
             && ($context['request_not_sent'] ?? null) === false
             && ($context['recovery_attempt'] ?? null) === false
             && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'alpha-refresh')
@@ -1681,7 +1686,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Log::shouldHaveReceived('warning')->withArgs(static fn (string $message, array $context): bool => $message === 'WordPress OAuth refresh failed before dispatch.'
             && array_keys($context) === [
                 'failure_origin', 'failure_stage', 'correlation_id',
-                'target_record_id', 'cause_code', 'request_not_sent', 'recovery_attempt',
+                'target_record_id', 'cause_code', 'request_not_sent', 'recovery_attempt', 'attempt',
             ]
             && Str::isUuid($context['correlation_id'] ?? '')
             && ($context['target_record_id'] ?? null) === $recordId
@@ -1760,7 +1765,7 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Log::shouldHaveReceived('warning')->withArgs(static fn (string $message, array $context): bool => $message === 'WordPress OAuth refresh transport outcome ambiguous.'
             && array_keys($context) === [
                 'failure_origin', 'failure_stage', 'correlation_id',
-                'target_record_id', 'cause_code', 'request_not_sent', 'recovery_attempt',
+                'target_record_id', 'cause_code', 'request_not_sent', 'recovery_attempt', 'attempt',
             ]
             && Str::isUuid($context['correlation_id'] ?? '')
             && ($context['target_record_id'] ?? null) === $recordId
@@ -2301,6 +2306,76 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             && ($context['recovery_attempt'] ?? null) === false
             && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'alpha-refresh')
         )->once();
+    }
+
+    public function test_scheduler_recovers_two_timeouts_with_the_original_identified_operation(): void
+    {
+        $site = $this->target('alpha');
+        $this->pair($site);
+        $this->expire($site);
+        $this->refreshTransportFailure = 'network_timeout';
+        $intents = DB::table('downstream_oauth_refresh_intents');
+        config(['bridge.http.refresh_timeout_seconds' => 11]);
+        for ($i = 1; $i <= 2; $i++) {
+            try {
+                app(WpAiBridgeTargetConnectionService::class)->accessToken($site);
+                self::fail('A timeout cannot return an access token.');
+            } catch (WpAiBridgeTargetConnectionException $e) {
+                self::assertSame('refresh_ambiguous', $e->reason);
+            }
+            $intents->update(['created_at' => now()->subSeconds(20)]);
+        }
+        $this->refreshTransportFailure = null;
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        self::assertSame(2, $this->refreshCalls);
+        self::assertSame(11, (int) $intents->value('request_timeout_seconds'));
+        $intents->update(['created_at' => now()->subSeconds(155), 'updated_at' => now()->subSeconds(140)]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        self::assertSame(3, $this->refreshCalls);
+        self::assertSame(0, $intents->count());
+        self::assertSame(TargetConnectionState::Connected, $site->refresh()->connection_state);
+        self::assertSame(['refresh_token', 'refresh_token', 'urn:wp-ai-bridge:grant:refresh-recovery'], array_column($this->refreshForms, 'grant_type'));
+        self::assertCount(1, array_unique(array_column($this->refreshForms, 'wpai_refresh_id')));
+        self::assertCount(3, array_unique(array_column($this->refreshForms, 'client_assertion')));
+    }
+
+    public function test_delayed_recovery_is_bounded_and_fenced_after_an_interrupted_worker(): void
+    {
+        $site = $this->target('alpha');
+        $this->pair($site);
+        $this->expire($site);
+        $this->failRefresh = true;
+        $service = app(WpAiBridgeTargetConnectionService::class);
+        try {
+            $service->accessToken($site);
+            self::fail('An ambiguous exchange must not return a bearer.');
+        } catch (WpAiBridgeTargetConnectionException $e) {
+            self::assertSame('refresh_ambiguous', $e->reason);
+        }
+        $intents = DB::table('downstream_oauth_refresh_intents');
+        $id = $intents->value('wp_operation_id');
+        $intents->update(['created_at' => now()->subSeconds(901), 'updated_at' => now()->subSeconds(901)]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        $intents->update(['created_at' => now()->subSeconds(130), 'updated_at' => now()->subSeconds(130), 'wp_operation_id' => null]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        $intents->update(['wp_operation_id' => str_repeat('0', 64)]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertFailed();
+        self::assertSame(1, $this->refreshCalls);
+        $intents->update(['wp_operation_id' => $id]);
+        $site->forceFill(['operations_paused' => true])->save();
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        self::assertSame(1, $this->refreshCalls);
+        $site->forceFill(['operations_paused' => false])->save();
+        foreach ([100, 100, 190, 310] as $delay) {
+            $intents->update(['created_at' => now()->subSeconds(800), 'updated_at' => now()->subSeconds($delay)]);
+            $this->artisan('gateway:wordpress-credentials-maintain')->assertFailed();
+            $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        }
+        $intents->update(['updated_at' => now()->subSeconds(400)]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        self::assertSame(5, $this->refreshCalls);
+        self::assertSame(5, (int) DB::table('downstream_oauth_refresh_intents')->value('attempts'));
+        self::assertSame(1, (int) DB::table('downstream_oauth_credential_metadata')->value('generation'));
     }
 
     public function test_second_unknown_rotation_never_triggers_a_third_refresh_replay(): void
@@ -4431,8 +4506,9 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
             ], 200);
         }
         if ($path === '/wp-json/wp-ai-bridge/v1/oauth/token') {
-            if (($request->data()['grant_type'] ?? null) === 'refresh_token') {
+            if (in_array($request->data()['grant_type'] ?? null, ['refresh_token', 'urn:wp-ai-bridge:grant:refresh-recovery'], true)) {
                 $this->refreshCalls++;
+                $this->refreshForms[] = $request->data();
                 if ($this->refreshTransportFailure !== null) {
                     return match ($this->refreshTransportFailure) {
                         'connect' => Http::failedConnection('Connection refused')($request),

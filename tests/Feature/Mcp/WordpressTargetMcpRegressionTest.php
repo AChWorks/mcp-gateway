@@ -494,6 +494,31 @@ final class WordpressTargetMcpRegressionTest extends TestCase
         self::assertSame(['wp-ai-bridge/abilities-read'], array_column($this->toolCalls, 'ability'));
     }
 
+    public function test_admin_unresolved_rotation_renders_a_report_without_dispatch(): void
+    {
+        $site = $this->createSite('admin-pending');
+        $this->pair($site);
+        $credential = DB::table('target_credentials')->where('target_record_id', $site->getKey())->firstOrFail();
+        DB::table('downstream_oauth_refresh_intents')->insert([
+            'id' => (string) Str::ulid(),
+            'target_record_id' => $site->getKey(),
+            'credential_id' => $credential->id,
+            'generation' => DB::table('downstream_oauth_credential_metadata')
+                ->where('credential_id', $credential->id)->value('generation'),
+            'attempts' => 2, 'request_timeout_seconds' => 10,
+            'created_at' => now()->subHours(2), 'updated_at' => now()->subHours(2)->addSeconds(15),
+        ]);
+        $calls = count(Http::recorded());
+        $this->actingAs($this->principal)
+            ->post(route('admin.targets.wordpress.bridge-info', ['target' => $site->target_id]))
+            ->assertOk()
+            ->assertSee('refresh_pending')
+            ->assertSee('WordPress token renewal is unconfirmed')
+            ->assertSee('Diagnostic reference')
+            ->assertDontSee('Read-only Bridge information received.');
+        self::assertCount($calls, Http::recorded());
+    }
+
     public function test_admin_result_is_escaped_bounded_and_diagnostics_do_not_leak_provider_errors(): void
     {
         $site = $this->createSite('admin-response');
@@ -536,7 +561,8 @@ final class WordpressTargetMcpRegressionTest extends TestCase
             return $this->bridgeResponse($request);
         });
         $html = $this->post(route('admin.targets.wordpress.bridge-info', ['target' => $site->target_id]))
-            ->assertStatus(502)
+            ->assertOk()
+            ->assertSee('Bridge inspection could not complete safely.')
             ->assertSee('downstream_rejected')
             ->assertSee('Diagnostic reference')
             ->assertDontSee('SENTINEL_SECRET')

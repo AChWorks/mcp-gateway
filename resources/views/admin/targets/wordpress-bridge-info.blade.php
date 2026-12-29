@@ -23,6 +23,9 @@
         @endif
     @else
         <p role="alert">{{ __('Bridge inspection could not complete safely.') }}</p>
+        @if (in_array($error['code'] ?? null, ['refresh_pending', 'refresh_ambiguous'], true))
+            <p class="field-help">{{ __('WordPress token renewal is unconfirmed. A successful metadata check only confirms reachability. Check the Target connection before attempting recovery. Only the Owner can reconcile an unresolved renewal after revocation in WordPress.') }}</p>
+        @endif
         <p class="field-help">{{ $error['code'] ?? __('unknown_error') }} — {{ $error['message'] ?? __('No additional details available.') }}</p>
         @if (! empty($error['diagnostic_reference']))
             <p class="field-help">{{ __('Diagnostic reference') }}: <code>{{ $error['diagnostic_reference'] }}</code></p>

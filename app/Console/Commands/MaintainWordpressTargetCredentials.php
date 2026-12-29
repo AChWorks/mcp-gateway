@@ -74,6 +74,36 @@ final class MaintainWordpressTargetCredentials extends Command
         $success = 0;
         $failures = 0;
         $recovered = 0;
+        // Independent of the idle cursor: settle even after an interrupted worker.
+        // Old, generic and owner-scoped grants never enter this path.
+        $pending = DB::table('downstream_oauth_refresh_intents as i')
+            ->join('targets as t', 't.id', '=', 'i.target_record_id')
+            ->where('t.connector_type', 'wp_ai_bridge')->where('t.operations_paused', false)
+            ->whereNull('i.owner_user_id')->where('i.owner_slot', 0)
+            ->whereNotNull('i.wp_operation_id')
+            ->where('i.created_at', '>', now()->subSeconds(WpAiBridgeTargetConnectionService::RECOVERY_WINDOW))
+            ->orderBy('i.updated_at')->select('i.*')->cursor()
+            ->filter(static fn (object $row): bool => WpAiBridgeTargetConnectionService::delayedRetryDue($row))
+            ->take((int) $option)->collect();
+        $due = $due->take((int) $option - $pending->count());
+        foreach ($pending as $intent) {
+            $target = Target::query()->find($intent->target_record_id);
+            if (! $target instanceof Target) {
+                continue;
+            }
+            try {
+                $connections->recoverDelayed($target, (string) $intent->id);
+                $success++;
+                $recovered++;
+            } catch (Throwable $exception) {
+                $failures++;
+                Log::warning('WordPress delayed refresh recovery declined.', [
+                    'target_id' => $target->target_id,
+                    'reason' => $exception instanceof WpAiBridgeTargetConnectionException ? $exception->reason : 'local_failure',
+                ]);
+            }
+        }
+
         $last = null;
         foreach ($due as $selected) {
             $last = $selected;
@@ -122,7 +152,7 @@ final class MaintainWordpressTargetCredentials extends Command
             ]);
         }
         $this->info(sprintf('WordPress Target maintenance: scanned=%d renewed=%d recovered=%d failed=%d',
-            $due->count(), $success, $recovered, $failures));
+            $due->count() + $pending->count(), $success, $recovered, $failures));
 
         return $failures === 0 ? self::SUCCESS : self::FAILURE;
     }

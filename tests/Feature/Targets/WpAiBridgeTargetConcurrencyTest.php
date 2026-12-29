@@ -321,6 +321,9 @@ final class WpAiBridgeTargetConcurrencyTest extends TestCase
                 touch($directory.'/release-recovery');
                 self::assertSame(['status' => 'blocked', 'reason' => 'refresh_rejected'],
                     $this->completeWorker($workers['recovery']));
+                // Terminal denial retires only delayed recovery authority.
+                self::assertNotNull($claim['wp_operation_id']);
+                $claim['wp_operation_id'] = null;
                 self::assertSame($claim, (array) DB::table('downstream_oauth_refresh_intents')->sole());
                 self::assertSame('refresh_rejected', Target::query()->firstOrFail()->last_error_code);
             }

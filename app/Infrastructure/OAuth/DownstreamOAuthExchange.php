@@ -9,6 +9,7 @@ use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
+use App\Support\OperationTiming;
 use Closure;
 use Exception;
 
@@ -28,7 +29,7 @@ final readonly class DownstreamOAuthExchange
      */
     public function postForm(
         string|OAuthEndpoint $url, array $form, Closure $authenticate, ?LocalSocks5Route $relay, Closure $beforeDispatch,
-        string $authenticationFailureMessage, string $destinationFailureMessage, ?OutboundHttpBudget $budget = null,
+        string $authenticationFailureMessage, string $destinationFailureMessage, ?OutboundHttpBudget $budget = null, ?OperationTiming $timing = null,
     ): SafeHttpResponse {
         try {
             $authentication = $authenticate();
@@ -43,7 +44,7 @@ final readonly class DownstreamOAuthExchange
             $payload = [...$form, ...$authentication['form']];
 
             return $url instanceof OAuthEndpoint
-                ? $this->http->postOAuthForm($url, $payload, $beforeDispatch, headers: $authentication['headers'], relay: $relay, budget: $budget)
+                ? $this->http->postOAuthForm($url, $payload, $beforeDispatch, headers: $authentication['headers'], relay: $relay, budget: $budget, timing: $timing)
                 : $this->http->postForm($url, $payload, headers: $authentication['headers'], relay: $relay, beforeDispatch: $beforeDispatch);
         } catch (UnsafeOutboundTarget $exception) {
             throw new OutboundRequestException('unsafe_target', $destinationFailureMessage, $exception->diagnostics(), true);

@@ -54,7 +54,9 @@ final class WordpressBridgeInfoController extends Controller
             'forbidden' => 404,
             'target_not_found' => 404,
             'target_paused' => 409,
-            default => 502,
+            // This HTML report was rendered successfully even on connector failure.
+            // A synthetic 502 lets upstream proxies replace the diagnostic page.
+            default => 200,
         };
 
         return response()->view('admin.targets.wordpress-bridge-info', [
