@@ -332,7 +332,7 @@ final readonly class WpAiBridgeTargetConnectionService
         $created = strtotime((string) $intent->created_at);
         $claimed = strtotime((string) $intent->updated_at);
 
-        return $delay !== null && $intent->wp_operation_id !== null && $intent->request_timeout_seconds !== null
+        return $delay !== null && ! empty($intent->wp_operation_id) && $intent->request_timeout_seconds !== null
             && $created !== false && $claimed !== false && $claimed >= $created
             && time() - $claimed >= max($delay, (int) $intent->request_timeout_seconds + 5)
             && time() - $created < self::RECOVERY_WINDOW;
@@ -453,8 +453,7 @@ final readonly class WpAiBridgeTargetConnectionService
             }
 
             $network = $this->settings->httpTimeoutsSeconds();
-            $override = (int) config('bridge.http.refresh_timeout_seconds', 0);
-            $timeout = $override > 0 && $override <= 3600 ? max($network['connect'], $override) : $network['request'];
+            $timeout = $this->settings->refreshTimeoutSeconds($network);
             if ($intent !== null && $intent->request_timeout_seconds !== null) {
                 $timeout = $this->refreshRequestTimeoutSeconds($intent);
             }
@@ -469,7 +468,9 @@ final readonly class WpAiBridgeTargetConnectionService
                     $credential, $generation, $timeout);
                 $identity = new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation);
                 $operation = $this->operationId($identity, (string) $config->oauth_token_url);
-                DownstreamOAuthStore::targetRefreshIntents()->where('id', $intentId)->update(['wp_operation_id' => $operation]);
+                // NULL denotes a legacy journal. An empty marker cannot authorize
+                // either inline or delayed recovery after a pre-admission crash.
+                DownstreamOAuthStore::targetRefreshIntents()->where('id', $intentId)->update(['wp_operation_id' => '']);
                 $attempt = 1;
             } else {
                 if ((string) $intent->credential_id !== (string) $credential->getKey()
@@ -491,6 +492,9 @@ final readonly class WpAiBridgeTargetConnectionService
                 $intentId = (string) $intent->id;
                 $identity = new DownstreamOAuthRefreshIdentity(DownstreamOAuthGrantScope::forTarget($locked), $locked, $credential, $intentId, $generation);
                 $operation = $intent->wp_operation_id;
+                if ($operation === '') {
+                    throw new WpAiBridgeTargetConnectionException('refresh_pending', 'No confirmed dispatch admission for this refresh.');
+                }
                 if ($operation !== null && ! hash_equals($this->operationId($identity, (string) $config->oauth_token_url), $operation)) {
                     throw new WpAiBridgeTargetConnectionException('refresh_conflict', 'Refresh operation binding changed.');
                 }
@@ -852,7 +856,7 @@ final readonly class WpAiBridgeTargetConnectionService
                     if (! $current instanceof Target || ! $credential instanceof TargetCredential
                         || $intent === null || ! $plan['identity']->matchesIntent($intent)
                         || (int) $intent->attempts !== $plan['attempt']
-                        || $intent->wp_operation_id !== $plan['operation']
+                        || $intent->wp_operation_id !== ($plan['is_recovery'] ? $plan['operation'] : '')
                         || ($plan['delayed'] && $current->operations_paused)
                         || ! $plan['identity']->matchesGrant($current, $credential)
                         || ! $plan['identity']->matchesMaterial($credential)
@@ -876,6 +880,13 @@ final readonly class WpAiBridgeTargetConnectionService
                     $verify();
                 } elseif (! $admitRemoteEffect($verify)) {
                     throw new OutboundRequestException('forbidden', 'WordPress durable attempt changed before refresh.', [], true);
+                }
+                // Admit settlement only after all dispatch checks (including
+                // durable batch admission) have succeeded for this exact claim.
+                if (! $plan['is_recovery'] && DownstreamOAuthStore::targetRefreshIntents()
+                    ->where('id', $plan['identity']->intentId)->where('attempts', 1)
+                    ->where('wp_operation_id', '')->update(['wp_operation_id' => $plan['operation']]) !== 1) {
+                    throw new OutboundRequestException('target_changed', 'Refresh dispatch claim changed.', [], true);
                 }
             }, timing: $timing, budget: $plan['budget']);
         } catch (OutboundRequestException $exception) {

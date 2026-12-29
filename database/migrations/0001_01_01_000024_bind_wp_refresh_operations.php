@@ -14,6 +14,7 @@ return new class extends Migration
         Schema::table(self::TABLE, static function (Blueprint $table): void {
             // NULL preserves the original one-shot contract for existing intents and other providers.
             $table->string('wp_operation_id', 64)->nullable();
+            $table->dateTime('wp_checked_at')->nullable();
         });
     }
 
@@ -22,6 +23,6 @@ return new class extends Migration
         if (DB::table(self::TABLE)->whereNotNull('wp_operation_id')->exists()) {
             throw new RuntimeException('Resolve identified WordPress refreshes before rollback.');
         }
-        Schema::table(self::TABLE, static fn (Blueprint $table) => $table->dropColumn('wp_operation_id'));
+        Schema::table(self::TABLE, static fn (Blueprint $table) => $table->dropColumn(['wp_operation_id', 'wp_checked_at']));
     }
 };

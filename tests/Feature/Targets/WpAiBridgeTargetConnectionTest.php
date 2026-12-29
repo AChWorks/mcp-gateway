@@ -2339,6 +2339,90 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         self::assertCount(3, array_unique(array_column($this->refreshForms, 'client_assertion')));
     }
 
+    public function test_crash_before_durable_admission_cannot_authorize_recovery(): void
+    {
+        $site = $this->target('alpha');
+        $this->pair($site);
+        $this->expire($site);
+        $service = app(WpAiBridgeTargetConnectionService::class);
+        try {
+            $service->routingContext($site, admitRemoteEffect: static function (\Closure $verify): bool {
+                $verify();
+                throw new \RuntimeException('Interrupted before admission');
+            });
+            self::fail('Expected simulated interruption.');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('Interrupted before admission', $exception->getMessage());
+        }
+        $intents = DB::table('downstream_oauth_refresh_intents');
+        self::assertSame('', $intents->value('wp_operation_id'));
+        $intents->update(['created_at' => now()->subSeconds(20)]);
+        try {
+            $service->accessToken($site);
+            self::fail('An unadmitted request was resumed.');
+        } catch (WpAiBridgeTargetConnectionException $e) {
+            self::assertSame('refresh_pending', $e->reason);
+        }
+        $intents->update(['created_at' => now()->subSeconds(200), 'updated_at' => now()->subSeconds(200)]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        self::assertSame(0, $this->refreshCalls);
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertSame(1, DB::table('target_credentials')->count());
+    }
+
+    public function test_crash_after_admission_can_only_settle_the_original_rotation(): void
+    {
+        $site = $this->target('alpha');
+        $this->pair($site);
+        $this->expire($site);
+        $this->duringBridgeRequest = static function (): void {
+            throw new \RuntimeException('Worker exited after admission');
+        };
+        try {
+            app(WpAiBridgeTargetConnectionService::class)->accessToken($site);
+            self::fail('Expected simulated worker interruption.');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('Worker exited after admission', $exception->getMessage());
+        }
+        $intents = DB::table('downstream_oauth_refresh_intents');
+        $operation = $intents->value('wp_operation_id');
+        self::assertNotEmpty($operation);
+        $intents->update(['created_at' => now()->subSeconds(110), 'updated_at' => now()->subSeconds(110)]);
+        $this->artisan('gateway:wordpress-credentials-maintain')->assertSuccessful();
+        self::assertSame($operation, $this->refreshForms[0]['wpai_refresh_id']);
+        self::assertSame('urn:wp-ai-bridge:grant:refresh-recovery', $this->refreshForms[0]['grant_type']);
+        self::assertSame(0, DB::table('downstream_oauth_refresh_intents')->count());
+    }
+
+    public function test_changed_binding_cannot_starve_the_next_delayed_recovery(): void
+    {
+        $this->failRefresh = true;
+        foreach (['alpha', 'beta'] as $name) {
+            $site = $this->target($name);
+            $this->pair($site);
+            $this->expire($site);
+            try {
+                app(WpAiBridgeTargetConnectionService::class)->accessToken($site);
+                self::fail('Expected unresolved rotation.');
+            } catch (WpAiBridgeTargetConnectionException $e) {
+                self::assertSame('refresh_ambiguous', $e->reason);
+            }
+            $at = now()->subSeconds($name === 'alpha' ? 155 : 150);
+            DB::table('downstream_oauth_refresh_intents')->where('target_record_id', $site->getKey())
+                ->update(['created_at' => $at, 'updated_at' => $at]);
+            if ($name === 'alpha') {
+                $site->increment('transport_revision');
+            }
+        }
+        $this->failRefresh = false;
+        $this->artisan('gateway:wordpress-credentials-maintain --limit=1')->assertFailed();
+        self::assertSame(2, $this->refreshCalls);
+        $this->artisan('gateway:wordpress-credentials-maintain --limit=1')->assertSuccessful();
+        self::assertSame(3, $this->refreshCalls);
+        self::assertSame(1, DB::table('downstream_oauth_refresh_intents')->count());
+        self::assertSame(TargetConnectionState::Connected, $site->refresh()->connection_state);
+    }
+
     public function test_delayed_recovery_is_bounded_and_fenced_after_an_interrupted_worker(): void
     {
         $site = $this->target('alpha');

@@ -185,6 +185,14 @@ final class OperationalSettings
         return ['connect' => $connect, 'request' => max($connect, $request)];
     }
 
+    /** @param array{connect:int,request:int} $network */
+    public function refreshTimeoutSeconds(array $network): int
+    {
+        $override = (int) config('bridge.http.refresh_timeout_seconds', 0);
+
+        return $override > 0 && $override <= 3600 ? max($network['connect'], $override) : $network['request'];
+    }
+
     /** Source/.env-owned WordPress file-param budget, separate from SSH. */
     /** @return array{max_bytes:int,max_seconds:int} */
     public function chatgptWordpressFileLimits(): array

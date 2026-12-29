@@ -6,9 +6,11 @@ Schedule::command('activity:prune')
     ->daily()
     ->withoutOverlapping();
 
+// A crashed worker's mutex must expire within the 15-minute recovery
+// window. Per-intent claims still serialize long-running overlapping ticks.
 Schedule::command('gateway:wordpress-credentials-maintain')
     ->everyMinute()
-    ->withoutOverlapping();
+    ->withoutOverlapping(5);
 
 // No dedicated Job worker; bounded cleanup reuses the installed scheduler.
 Schedule::command('gateway:ssh-jobs-prune')
