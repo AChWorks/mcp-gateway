@@ -71,6 +71,10 @@ final class DcrOAuthFlowTest extends TestCase
         config(['oauth.dcr.registration_enabled' => false, 'oauth.dcr.providers' => '[]']);
         $registry->assertReady();
         $this->postJson('/oauth/register', $request)->assertNotFound();
+        $discovery = $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->assertJsonMissingPath('registration_endpoint');
+        foreach (['token_endpoint_auth_methods_supported', 'revocation_endpoint_auth_methods_supported'] as $field) {
+            self::assertSame($method === 'none', in_array('none', $discovery->json($field), true));
+        }
         $params = [...$this->authorizationParameters($id), 'redirect_uri' => $uri, 'scope' => 'mcp offline_access'];
         $user = $this->operator();
         $this->actingAs($user);
@@ -97,7 +101,26 @@ final class DcrOAuthFlowTest extends TestCase
         $access = $rotated->json('access_token');
         $this->post('/oauth/revoke', [...$credentials, 'token' => explode('.', $access)[0].'.'.explode('.', $access)[1].'.invalid'])->assertOk();
         $this->exerciseBearer($access);
-        $this->post('/oauth/revoke', [...$credentials, 'token' => $uri === self::CLAUDE ? $access : $rotated->json('refresh_token')])->assertOk();
+        $publicKey = config('oauth.keys.public');
+        try {
+            if ($uri === self::CLAUDE) {
+                foreach ([$publicKey.'.missing', __FILE__] as $badKey) {
+                    config(['oauth.keys.public' => $badKey]);
+                    $this->post('/oauth/revoke', [...$credentials, 'token' => $access])
+                        ->assertStatus(503)->assertHeader('Retry-After', '60')
+                        ->assertJsonPath('error', 'temporarily_unavailable')->assertDontSee($badKey);
+                    self::assertNull(DB::table('oauth_authorizations')->where('client_id', $id)->value('revoked_at'));
+                }
+                config(['oauth.keys.public' => $publicKey]);
+                $this->exerciseBearer($access);
+                $this->post('/oauth/revoke', [...$credentials, 'token' => $access])->assertOk();
+            } else {
+                config(['oauth.keys.public' => $publicKey.'.missing']);
+                $this->post('/oauth/revoke', [...$credentials, 'token' => $rotated->json('refresh_token')])->assertOk();
+            }
+        } finally {
+            config(['oauth.keys.public' => $publicKey]);
+        }
         $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$rotated->json('access_token')])->assertUnauthorized();
         $this->post('/oauth/token', [...$rotation, 'refresh_token' => $rotated->json('refresh_token')])->assertBadRequest();
         $user->forceFill(['role' => GatewayRole::Owner->value])->save();
@@ -106,6 +129,9 @@ final class DcrOAuthFlowTest extends TestCase
         $registry->retireDcr($key);
         self::assertNull($registry->active($id));
         self::assertNotNull($registry->active($other));
+        $registry->disable($this->profileKeyFor($other));
+        $this->getJson('/.well-known/oauth-authorization-server')->assertOk()
+            ->assertJsonPath('token_endpoint_auth_methods_supported', ['private_key_jwt', 'client_secret_post']);
     }
 
     public function test_dcr_requires_exact_single_provider_and_configured_method(): void

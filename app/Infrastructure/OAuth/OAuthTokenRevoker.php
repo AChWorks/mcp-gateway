@@ -53,8 +53,18 @@ final readonly class OAuthTokenRevoker
         // Public client IDs are not proof of possession. Verify the signed
         // access token before using its identifier to revoke a parent grant.
         try {
-            $key = new Key((string) file_get_contents((string) config('oauth.keys.public')), 'RS256');
-            $payload = JWT::decode($token, $key);
+            $contents = file_get_contents((string) config('oauth.keys.public'));
+            $key = is_string($contents) ? openssl_pkey_get_public($contents) : false;
+            $details = $key === false ? false : openssl_pkey_get_details($key);
+        } catch (\Throwable $failure) {
+            throw new OAuthVerifierUnavailable('Access token verification key unavailable.', 0, $failure);
+        }
+        if ($key === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_RSA || ($details['bits'] ?? 0) < 2048) {
+            throw new OAuthVerifierUnavailable('Access token verification key invalid.');
+        }
+
+        try {
+            $payload = JWT::decode($token, new Key($key, 'RS256'));
         } catch (ExpiredException $expired) {
             // Signature was verified. Preserve revocation after access expiry.
             $payload = $expired->getPayload();

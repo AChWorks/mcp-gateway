@@ -6,6 +6,7 @@ use App\Infrastructure\OAuth\OAuthClientAuthenticator;
 use App\Infrastructure\OAuth\OAuthClientMetadataUnavailable;
 use App\Infrastructure\OAuth\OAuthHttpBridge;
 use App\Infrastructure\OAuth\OAuthTokenRevoker;
+use App\Infrastructure\OAuth\OAuthVerifierUnavailable;
 use Illuminate\Http\Request;
 use League\OAuth2\Server\Exception\OAuthServerException;
 use Symfony\Component\HttpFoundation\Response;
@@ -44,14 +45,15 @@ final readonly class RevocationController
             $request->attributes->set('oauth_token_error_code', $exception->getErrorType());
 
             return $this->bridge->error($exception);
-        } catch (OAuthClientMetadataUnavailable) {
-            $request->attributes->set('oauth_token_error_code', 'oauth_client_metadata_unavailable');
+        } catch (OAuthClientMetadataUnavailable|OAuthVerifierUnavailable $failure) {
+            $verificationFailed = $failure instanceof OAuthVerifierUnavailable;
+            $request->attributes->set('oauth_token_error_code', $verificationFailed
+                ? 'oauth_verifier_unavailable' : 'oauth_client_metadata_unavailable');
 
-            // No credential can be revoked safely before authenticating its
-            // owning client. Keep the request retryable without bypassing JWKS.
+            // A provider or local key outage must not acknowledge a revocation.
             return response()->json([
                 'error' => 'temporarily_unavailable',
-                'error_description' => 'OAuth client identity is temporarily unavailable.',
+                'error_description' => $verificationFailed ? 'Token verification is temporarily unavailable.' : 'OAuth client identity is temporarily unavailable.',
             ], 503)->header('Retry-After', '60')
                 ->header('Cache-Control', 'no-store')
                 ->header('Pragma', 'no-cache');

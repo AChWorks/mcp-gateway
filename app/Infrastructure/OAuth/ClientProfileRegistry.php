@@ -269,6 +269,17 @@ final class ClientProfileRegistry
                 ->where('profile_key', $key)->exists();
     }
 
+    public function hasActivePublicDcr(): bool
+    {
+        return DB::table('oauth_dcr_clients as clients')
+            ->join('oauth_client_profiles as profiles', 'profiles.profile_key', '=', 'clients.profile_key')
+            ->whereColumn('clients.client_id', 'profiles.client_id')
+            ->whereNull('clients.retired_at')
+            ->whereNull('profiles.disabled_at')
+            ->where('profiles.auth_strategy', 'dcr_public')
+            ->exists();
+    }
+
     /** @return array<string, array<string, mixed>> */
     public function registeredDcrProfiles(): array
     {
