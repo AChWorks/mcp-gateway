@@ -14,6 +14,9 @@ final class AuthorizationServerMetadataController
         $dcrEnabled = (bool) config('oauth.dcr.registration_enabled');
 
         $methods = ['private_key_jwt', 'client_secret_post'];
+        if ($dcrEnabled) {
+            $methods[] = 'none';
+        }
         foreach (RegisteredClients::profiles() as $profile) {
             if (! in_array($profile['strategy'], $methods, true)) {
                 $methods[] = $profile['strategy'];

@@ -1,6 +1,6 @@
 # OAuth client registration: CIMD and DCR
 
-**Purpose:** ChatGPT-to-Gateway OAuth client registration and recovery. This does not change WordPress/Target OAuth, Agent access, or Gateway tool permissions. The current GitHub source/release and installed host are distinct; this guide does not authorize production changes.
+**Purpose:** Inbound MCP OAuth registration and ChatGPT recovery. This does not change WordPress/Target OAuth, Agent access, or Gateway tool permissions. The current GitHub source/release and installed host are distinct; this guide does not authorize production changes.
 
 ## Parallel client strategies
 
@@ -9,13 +9,13 @@ Both modes share the exact Gateway resource, OAuth authorization-code + PKCE S25
 | Method | Identity and discovery | Token and revocation authentication | External ChatGPT metadata dependency |
 | --- | --- | --- | --- |
 | CIMD | Prior fixed ChatGPT metadata URL; stable configured profile | RSA/RS256 private_key_jwt with exact audience, expiry, key ID and anti-replay; published JWKS | Required on cache miss and key rotation |
-| DCR | Public, bounded registration endpoint; fresh durable immutable client and profile | Per-client high-entropy secret through client_secret_post, stored as one-way digest | None for subsequent token exchanges |
+| DCR | Public, bounded registration endpoint; fresh durable immutable client and profile | Public `none` or per-client `client_secret_post` (one-way digest), fixed by provider | None for subsequent token exchanges |
 
-Every DCR registration gets its own stored client ID, profile key and credential. No new registration inherits existing CIMD permissions, access, refresh tokens or Target access. Existing CIMD connections remain valid when their original metadata/JWKS and token state are valid.
+Every DCR registration gets its own client ID and profile key. Only confidential registrations receive a secret. No new registration inherits existing CIMD permissions, access, refresh tokens or Target access. Existing CIMD connections remain valid when their original metadata/JWKS and token state are valid.
 
-DCR registration permits only approved HTTPS ChatGPT callback forms, authorization_code and refresh_token grants, and fixed server-side client labeling. The callback must match exactly on consent and exchange. Untrusted client-provided names are not trusted as display identity. Runtime access to Gateway data still requires a separately granted Gateway user's AI access and consent.
+DCR registration permits only approved HTTPS callbacks from a single provider, authorization_code and refresh_token grants, and fixed server-side client labeling. The callback must match exactly on consent and exchange. Untrusted client-provided names are not trusted as display identity. Runtime access to Gateway data still requires a separately granted Gateway user's AI access and consent.
 
-Public registration is explicitly opt-in and **does not require a logged-in Gateway administrator or an approved OAuth consent**. The initial DCR registration and its durable client ID/secret happen *before* the human Login/Consent flow; registration alone never grants MCP/Target access. This is required for the automatic ChatGPT DCR handshake and is not evidence of an authorized connection.
+Public registration is explicitly opt-in and **does not require a logged-in Gateway administrator or an approved OAuth consent**. The initial DCR registration and issuance of the client ID happen *before* the human Login/Consent flow; registration alone never grants MCP/Target access. This is required for the automatic DCR handshake and is not evidence of an authorized connection.
 
 Registration has three distinct defenses: **5 incoming requests/minute/IP** (including invalid requests); **15 successful new registrations/hour across the whole Gateway**, under the serialized MariaDB admission lock (invalid metadata does not consume this global success quota); and a **1024-unretired-client ceiling by default**. Global success quota returns HTTP 429 with Retry-After, while full capacity without reclaimable slots returns 503. Existing DCR clients and refresh traffic are not subject to *new registration* admission limits.
 
@@ -29,12 +29,29 @@ Keeping anonymous registration permanently open still lets an adversary consume 
 
 | Key | New-install default | Meaning |
 | --- | --- | --- |
-| OAUTH_DCR_REGISTRATION_ENABLED | false | Include and enable the registration endpoint for new ChatGPT DCR clients when true |
+| OAUTH_DCR_REGISTRATION_ENABLED | false | Include and enable the registration endpoint for approved DCR providers when true |
+| OAUTH_DCR_PROVIDERS | `[]` | Additional services as a single-line JSON list |
 | OAUTH_CHATGPT_CIMD_ADVERTISE | true | Advertise fixed CIMD registration for new connections; setting false leaves old CIMD identities and credentials intact |
 | OAUTH_ACCESS_TOKEN_TTL_SECONDS | 3600 | One-hour short-lived bearer token |
 | OAUTH_REFRESH_TOKEN_TTL_SECONDS | 15552000 | 180-day rotating refresh token **new issuance** lifetime |
 
 The existing private installed .env **is not automatically rewritten** by an update. Changes to these values do not extend old tokens retroactively. Each successful refresh rotation issues a new refresh token whose expiry is relative to that issuance time, so ordinary continued use renews authorization without forcing repeat consent. A connection unused beyond the effective refresh expiration still must reauthorize. The 180-day refresh lifetime does not turn the bearer Access Token into a six-month credential.
+
+## Hosted Claude and other services
+
+Set `OAUTH_DCR_REGISTRATION_ENABLED=true` for onboarding. This also enables the hosted Claude callback on upgraded installations that already have DCR turned on. ChatGPT keeps both existing callback forms and requires `client_secret_post`. The [hosted Claude client](https://claude.com/docs/connectors/building/authentication) uses `https://claude.ai/api/mcp/auth_callback` with `none`. A public client ID is an identifier. Code exchange requires S256 PKCE, login, user consent and the exact MCP resource. Refresh rotates tokens. Only ChatGPT uses bounded refresh retry recovery.
+
+1. In Claude add the canonical HTTPS `/mcp` URL as a custom connector. Choose **OAuth → Automatic registration (DCR)** explicitly. Discovery may suggest CIMD when both CIMD and public clients are advertised. The Gateway's remote CIMD trust is specific to ChatGPT. Leave the global ChatGPT setting unchanged.
+2. Sign in to Gateway and verify **Claude (DCR)** on the consent screen. Confirm the expected account and permissions. Verify `tools/list`, a scoped `targets-list` call and refresh. Claude Code loopback clients use [pre-registration](STANDARD-MCP-CLIENTS.md) separately.
+3. For another service, obtain its exact dedicated callback and token authentication method from a trusted source. Add one entry per service in the private environment. For example:
+
+```dotenv
+OAUTH_DCR_PROVIDERS='[{"name":"Example","method":"none","redirect_uris":["https://client.example.org/oauth/callback"]},{"name":"Console","method":"client_secret_post","redirect_uris":["https://console.example.org/mcp/return"]}]'
+```
+
+Use unique names and HTTPS callbacks without wildcards, credentials or fragments. Avoid shared callback handlers or URLs that forward to user-selected destinations. Keep all redirects in one request under the same provider. Each registration retains only the requested subset. The server assigns the consent label independently of `client_name`. For DCR, send the configured method explicitly. When absent, Gateway uses the provider's method. Other supported methods such as Basic use pre-registration.
+
+Refresh configuration as the application operator and run `php artisan gateway:oauth-client-profile check`. Invalid configuration blocks new registrations. Review bounded rejection reasons in the application log with the correlation ID, without recording request bodies. Removing an entry or closing DCR only stops new enrollment. Revoke grants and disable the specific profiles to withdraw existing access. Before a version rollback, restore a matching pre-upgrade snapshot including the database. Old binaries do not recognize `dcr_public` profiles.
 
 ## Safe recovery when OpenAI CIMD/JWKS returns 404
 

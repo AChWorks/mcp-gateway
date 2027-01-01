@@ -40,7 +40,7 @@ final class RegisteredClients
         return $profiles;
     }
 
-    private static function validCallback(string $uri): bool
+    public static function validCallback(string $uri): bool
     {
         if (strlen($uri) > 2048 || ! filter_var($uri, FILTER_VALIDATE_URL)
             || strpbrk($uri, '\\#*') !== false) {

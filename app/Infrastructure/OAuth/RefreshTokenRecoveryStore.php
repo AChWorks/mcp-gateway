@@ -23,11 +23,9 @@ final readonly class RefreshTokenRecoveryStore
     /** @param array<string, mixed>|null $profile */
     private function recoveryEligible(?array $profile): bool
     {
-        return $profile !== null && in_array(
-            $profile['strategy'] ?? null,
-            ['cimd_private_key_jwt', 'dcr_client_secret_post'],
-            true,
-        );
+        return ($profile['strategy'] ?? null) === 'cimd_private_key_jwt'
+            || (($profile['strategy'] ?? null) === 'dcr_client_secret_post'
+                && DcrProviders::chatGptCallback($profile['redirect_uris'][0] ?? ''));
     }
 
     public function stage(
