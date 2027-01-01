@@ -1,3 +1,15 @@
+# MCP Gateway v3.11.0
+
+**Stable v3.11.0 — Default hosted Claude sign-in and configurable public CIMD clients**
+
+- Gateway now recognizes the public client identifier that hosted Claude sends by default. This fixes the `invalid_client` response at authorization for that flow. Sign in to Gateway in the same browser, connect to your HTTPS `/mcp` URL using **Claude’s OAuth client (CIMD)** and verify **Claude (CIMD)** before approving. You do not need a client secret or an open DCR endpoint.
+- Existing ChatGPT and DCR connections keep their own credentials and grants. The new profile requires separate user consent. If you previously disabled CIMD discovery, review `OAUTH_CHATGPT_CIMD_ADVERTISE` before adding a new connector.
+- Register other approved public clients using `OAUTH_CIMD_PROVIDERS` and the [profile setup guide](https://github.com/AChWorks/mcp-gateway/blob/v3.11.0/docs/OAUTH-CLIENT-REGISTRATION.md#public-cimd-for-hosted-claude-and-other-services). Gateway checks the exact HTTPS callback against local configuration and the client’s document. Claude Enterprise managed authentication with ES256 is a separate flow outside this public profile.
+
+### Installation and update
+
+Use the deployment ZIP for a fresh installation or the browser updater from v3.10.0. Back up the database, application, storage, keys and configuration together. Migration `000025` adds the enabled `cimd_claude` profile without creating a user grant. To roll back, restore the complete matching pre-upgrade snapshot.
+
 # MCP Gateway v3.10.0
 
 **Stable v3.10.0 — Hosted Claude and configurable OAuth registration**
