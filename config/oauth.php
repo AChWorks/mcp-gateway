@@ -25,6 +25,7 @@ return [
     ],
 
     // Explicitly approved client applications; never accept arbitrary client metadata URLs.
+    'cimd_providers' => env('OAUTH_CIMD_PROVIDERS', '{}'),
     'registered_clients' => env('OAUTH_REGISTERED_CLIENTS', '{}'),
     'client_profiles' => [
         'chatgpt' => [

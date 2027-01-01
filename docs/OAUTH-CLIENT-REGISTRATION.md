@@ -6,9 +6,10 @@
 
 Both modes share the exact Gateway resource, OAuth authorization-code + PKCE S256, human sign-in and consent, authorization store, token issuance, refresh rotation, permission checks, and token revocation. They differ **only in how the OAuth application identifies and authenticates itself**.
 
-| Method | Identity and discovery | Token and revocation authentication | External ChatGPT metadata dependency |
+| Method | Identity and discovery | Token and revocation authentication | Remote metadata dependency |
 | --- | --- | --- | --- |
-| CIMD | Prior fixed ChatGPT metadata URL; stable configured profile | RSA/RS256 private_key_jwt with exact audience, expiry, key ID and anti-replay; published JWKS | Required on cache miss and key rotation |
+| Public CIMD | Built-in Claude or operator-registered service | Public `none` with S256 PKCE | Consent on cache miss |
+| ChatGPT CIMD | Fixed ChatGPT metadata URL and stable profile | RSA/RS256 private_key_jwt with exact audience, expiry, key ID and anti-replay; published JWKS | Required on cache miss and key rotation |
 | DCR | Public, bounded registration endpoint; fresh durable immutable client and profile | Public `none` or per-client `client_secret_post` (one-way digest), fixed by provider | None for subsequent token exchanges |
 
 Every DCR registration gets its own client ID and profile key. Only confidential registrations receive a secret. No new registration inherits existing CIMD permissions, access, refresh tokens or Target access. Existing CIMD connections remain valid when their original metadata/JWKS and token state are valid.
@@ -31,17 +32,43 @@ Keeping anonymous registration permanently open still lets an adversary consume 
 | --- | --- | --- |
 | OAUTH_DCR_REGISTRATION_ENABLED | false | Include and enable the registration endpoint for approved DCR providers when true |
 | OAUTH_DCR_PROVIDERS | `[]` | Additional services as a single-line JSON list |
-| OAUTH_CHATGPT_CIMD_ADVERTISE | true | Advertise fixed CIMD registration for new connections; setting false leaves old CIMD identities and credentials intact |
+| OAUTH_CIMD_PROVIDERS | `{}` | Additional approved public client documents and callbacks |
+| OAUTH_CHATGPT_CIMD_ADVERTISE | true | Global discovery flag for CIMD. False hides CIMD from discovery without revoking profiles. |
 | OAUTH_ACCESS_TOKEN_TTL_SECONDS | 3600 | One-hour short-lived bearer token |
 | OAUTH_REFRESH_TOKEN_TTL_SECONDS | 15552000 | 180-day rotating refresh token **new issuance** lifetime |
 
 The existing private installed .env **is not automatically rewritten** by an update. Changes to these values do not extend old tokens retroactively. Each successful refresh rotation issues a new refresh token whose expiry is relative to that issuance time, so ordinary continued use renews authorization without forcing repeat consent. A connection unused beyond the effective refresh expiration still must reauthorize. The 180-day refresh lifetime does not turn the bearer Access Token into a six-month credential.
 
+## Public CIMD for hosted Claude and other services
+
+Sign in to Gateway in the same browser. In [Claude](https://claude.com/docs/connectors/building/authentication), add the canonical HTTPS `/mcp` endpoint and keep **Claude's OAuth client (CIMD)**. Click **Connect** and verify **Claude (CIMD)**, the account, the resource and the callback before approving. Verify `tools/list` and an authorized `targets-list` call. An existing DCR connection retains its own identity and grants.
+
+The upgrade adds one durable `cimd_claude` profile for `https://claude.ai/oauth/mcp-oauth-client-metadata` and the exact callback `https://claude.ai/api/mcp/auth_callback`. The profile is available even with DCR closed. It grants no user or Target access before consent. This public flow uses S256 PKCE and `token_endpoint_auth_method=none`. Enterprise managed authentication with a confidential client and ES256 assertions is a distinct flow outside this profile. ChatGPT keeps its existing signing-key verification.
+
+To add another public client, review the provider and its HTTPS callbacks, then set the deployment variable as a single line. Use a unique lowercase key and a stable HTTPS metadata URL with a path. Keep credentials out of URLs. Refresh cached configuration according to the deployment procedure.
+
+```dotenv
+OAUTH_CIMD_PROVIDERS='{"example":{"name":"Example","client_id":"https://agent.example.org/client.json","redirect_uris":["https://agent.example.org/oauth/return"]}}'
+```
+
+Register the new profile explicitly and verify readiness as the application operator.
+
+```bash
+php artisan gateway:oauth-client-profile register cimd_example --confirm
+php artisan gateway:oauth-client-profile check
+```
+
+A public client ID identifies a profile. The application name comes from local configuration. On consent display and submission, the Gateway checks the exact callback against both configuration and the [metadata document](https://modelcontextprotocol.io/specification/latest/basic/authorization/client-registration). Only reviewed profiles are fetched, with public-address validation, TLS, no redirects, and the configured OAuth time and byte limits. The JSON must provide the exact client ID, a nonempty client name, redirect URIs and a compatible public authentication method. The singular method must be `none` when present. A declared `token_endpoint_auth_methods_supported` list must include `none`. Omitting both fields defaults to `none` under [CIMD section 5](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-5). Shared secrets and `private_key_jwt` declarations cannot use this public profile. Temporary retrieval errors return 503. Invalid documents and client or callback mismatches return `invalid_client` without redirecting. Only validated callback lists are cached. Token refresh, bearer use and revocation do not fetch this document.
+
+Disable a profile before removing its configuration, for example `php artisan gateway:oauth-client-profile disable cimd_example --confirm`. Use the same command with `cimd_claude` to disable hosted Claude CIMD. Re-enabling requires fresh consent. Back up code, database, storage, keys and configuration together before upgrading and restore the matching snapshot for rollback.
+
 ## Hosted Claude and other services
+
+### Optional DCR onboarding
 
 Set `OAUTH_DCR_REGISTRATION_ENABLED=true` for onboarding. This also enables the hosted Claude callback on upgraded installations that already have DCR turned on. ChatGPT keeps both existing callback forms and requires `client_secret_post`. The [hosted Claude client](https://claude.com/docs/connectors/building/authentication) uses `https://claude.ai/api/mcp/auth_callback` with `none`. A public client ID is an identifier. Code exchange requires S256 PKCE, login, user consent and the exact MCP resource. Refresh rotates tokens. Only ChatGPT uses bounded refresh retry recovery.
 
-1. In Claude add the canonical HTTPS `/mcp` URL as a custom connector. Choose **OAuth → Automatic registration (DCR)** explicitly. Discovery may suggest CIMD when both CIMD and public clients are advertised. The Gateway's remote CIMD trust is specific to ChatGPT. Leave the global ChatGPT setting unchanged.
+1. In Claude add the canonical HTTPS `/mcp` URL as a custom connector. Choose **OAuth → Automatic registration (DCR)** explicitly. Choose this only when you intend to create a separate DCR identity.
 2. Sign in to the Gateway panel in the same browser before clicking **Connect**. Verify **Claude (DCR)** on the consent screen. Confirm the expected account and permissions. Verify `tools/list`, a scoped `targets-list` call and refresh. Claude Code loopback clients use [pre-registration](STANDARD-MCP-CLIENTS.md) separately.
 3. For another service, obtain its exact dedicated callback and token authentication method from a trusted source. Add one entry per service in the private environment. For example:
 

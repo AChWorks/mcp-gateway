@@ -10,11 +10,13 @@ use App\Infrastructure\OAuth\OAuthClientMetadataUnavailable;
 use App\Infrastructure\OAuth\OAuthHttpBridge;
 use App\Infrastructure\OAuth\OAuthScopePolicy;
 use App\Infrastructure\OAuth\OAuthServerManager;
+use App\Infrastructure\OAuth\PublicCimdMetadata;
 use App\Infrastructure\OAuth\RegisteredClients;
 use App\Support\CorrelationId;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use League\OAuth2\Server\Exception\OAuthServerException;
+use Psr\Http\Message\ServerRequestInterface;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -26,6 +28,7 @@ final readonly class AuthorizationController
         private OAuthHttpBridge $bridge,
         private OAuthScopePolicy $scopePolicy,
         private ClientProfileRegistry $profiles,
+        private PublicCimdMetadata $publicCimd,
     ) {}
 
     public function show(Request $request): Response
@@ -44,10 +47,7 @@ final readonly class AuthorizationController
             $authorization = $this->servers->authorizationServer()->validateAuthorizationRequest($psrRequest);
 
             $redirectUri = (string) $authorization->getRedirectUri();
-            $profile = $this->profiles->active($authorization->getClient()->getIdentifier());
-            if ($profile === null) {
-                throw OAuthServerException::invalidClient($psrRequest);
-            }
+            $profile = $this->authorizationProfile($psrRequest, $authorization->getClient()->getIdentifier(), $parameters['redirect_uri'] ?? null);
 
             return $this->browserResponse(response()->view('oauth.consent', [
                 'parameters' => $parameters,
@@ -82,10 +82,7 @@ final readonly class AuthorizationController
             $this->assertAuthorizationBoundary($parameters);
             $psrRequest = $this->bridge->request($request)->withQueryParams($parameters);
             $authorization = $this->servers->authorizationServer()->validateAuthorizationRequest($psrRequest);
-            $profile = $this->profiles->active($authorization->getClient()->getIdentifier());
-            if ($profile === null) {
-                throw OAuthServerException::invalidClient($psrRequest);
-            }
+            $profile = $this->authorizationProfile($psrRequest, $authorization->getClient()->getIdentifier(), $parameters['redirect_uri'] ?? null);
             $request->attributes->set('oauth_client_profile_key', $profile['key']);
             $request->attributes->set('oauth_client_id', $profile['client_id']);
             $authorization->setUser(new UserEntity((string) $user->getAuthIdentifier()));
@@ -138,6 +135,20 @@ final readonly class AuthorizationController
         } catch (OAuthClientMetadataUnavailable $exception) {
             return $this->metadataUnavailableResponse($exception);
         }
+    }
+
+    /** @return array<string,mixed> */
+    private function authorizationProfile(ServerRequestInterface $request, string $id, ?string $redirect): array
+    {
+        // Check the document on consent display and submission. Refresh and
+        // revocation of an existing public grant do not depend on remote I/O.
+        $profile = $this->profiles->active($id);
+        if ($profile === null || ($profile['strategy'] === 'cimd_public'
+            && ! $this->publicCimd->accepts($profile, $redirect))) {
+            throw OAuthServerException::invalidClient($request);
+        }
+
+        return $profile;
     }
 
     private function metadataUnavailableResponse(OAuthClientMetadataUnavailable $exception): Response

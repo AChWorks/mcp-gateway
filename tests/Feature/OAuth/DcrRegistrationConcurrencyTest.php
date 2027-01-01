@@ -122,10 +122,10 @@ final class DcrRegistrationConcurrencyTest extends TestCase
             self::assertSame(513, DB::table('oauth_dcr_clients')->count());
             self::assertSame(512, DB::table('oauth_dcr_clients')->whereNull('retired_at')->count());
             self::assertSame(1, DB::table('oauth_dcr_clients')->whereNotNull('retired_at')->count());
-            // Only DCR clients consume capacity. Both built-in profiles must survive.
+            // Only DCR clients consume capacity. All built-in profiles must survive.
             $active = DB::table('oauth_client_profiles')->whereNull('disabled_at');
             self::assertSame(512, (clone $active)->where('auth_strategy', 'dcr_client_secret_post')->count());
-            self::assertSame(['chatgpt', 'personal'], (clone $active)
+            self::assertSame(['chatgpt', 'cimd_claude', 'personal'], (clone $active)
                 ->where('auth_strategy', '!=', 'dcr_client_secret_post')
                 ->orderBy('profile_key')->pluck('profile_key')->all());
             self::assertSame(513, DB::table('oauth_dcr_clients')

@@ -44,6 +44,8 @@ final class DcrOAuthFlowTest extends TestCase
     #[DataProvider('providers')]
     public function test_provider_registration_consent_mcp_rotation_and_revocation(string $uri, string $name, string $method): void
     {
+        // Isolate DCR discovery from the built-in public CIMD profile.
+        app(ClientProfileRegistry::class)->disable('cimd_claude');
         config(['oauth.dcr.providers' => self::EXTRA, 'oauth.dcr.cimd_advertise' => true]);
         $this->getJson('/.well-known/oauth-authorization-server')->assertOk()
             ->assertJsonPath('client_id_metadata_document_supported', true)

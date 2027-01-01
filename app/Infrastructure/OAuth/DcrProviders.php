@@ -9,8 +9,6 @@ final class DcrProviders
 {
     public const STRATEGIES = ['none' => 'dcr_public', 'client_secret_post' => 'dcr_client_secret_post'];
 
-    private const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
-
     public static function chatGptCallback(string $uri): bool
     {
         return $uri === 'https://chatgpt.com/connector_platform_oauth_redirect'
@@ -25,7 +23,7 @@ final class DcrProviders
             throw new RuntimeException('Expected a JSON list of OAuth DCR providers.');
         }
 
-        $callbacks = [self::CLAUDE => ['name' => 'Claude', 'method' => 'none']];
+        $callbacks = [PublicCimdProviders::CLAUDE_CALLBACK => ['name' => 'Claude', 'method' => 'none']];
         $names = ['chatgpt', 'claude'];
         foreach ($entries as $entry) {
             $name = $entry->name ?? null;
