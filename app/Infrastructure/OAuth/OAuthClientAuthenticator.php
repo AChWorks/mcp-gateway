@@ -41,12 +41,13 @@ final readonly class OAuthClientAuthenticator
             throw OAuthClientAuthDiagnostic::invalidClient($request, 'client_profile', 'client_profile_unavailable');
         }
 
-        if (in_array($profile['strategy'], ['none', 'dcr_public', 'client_secret_basic', 'client_secret_post'], true)) {
-            $expected = $profile['strategy'] === 'dcr_public' ? null : (RegisteredClients::profiles()[$profile['key']]['secret_sha256'] ?? null);
+        if (in_array($profile['strategy'], ['none', 'dcr_public', 'cimd_public', 'client_secret_basic', 'client_secret_post'], true)) {
+            $expected = in_array($profile['strategy'], ['client_secret_basic', 'client_secret_post'], true)
+                ? (RegisteredClients::profiles()[$profile['key']]['secret_sha256'] ?? null) : null;
             $post = $parameters['client_secret'] ?? null;
             $hasPost = array_key_exists('client_secret', $parameters);
             $valid = match ($profile['strategy']) {
-                'none', 'dcr_public' => ! $hasPost && $header === '',
+                'none', 'dcr_public', 'cimd_public' => ! $hasPost && $header === '',
                 'client_secret_basic' => ! $hasPost && is_string($basic) && is_string($expected) && hash_equals($expected, hash('sha256', $basic)),
                 'client_secret_post' => $header === '' && is_string($post) && is_string($expected) && hash_equals($expected, hash('sha256', $post)),
             };

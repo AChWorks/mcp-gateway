@@ -24,7 +24,7 @@ final class ClientProfileRegistry
             throw new RuntimeException('OAuth client profile allowlist is missing.');
         }
 
-        $registered = RegisteredClients::profiles();
+        $registered = RegisteredClients::profiles() + PublicCimdProviders::profiles();
         $registered['personal'] = [
             'client_id' => 'personal', 'display_name' => 'Personal MCP tokens',
             'strategy' => 'personal', 'enabled' => true,
@@ -121,8 +121,7 @@ final class ClientProfileRegistry
                     }
                 }
             } elseif (! isset($registered[$key]) && ($key !== 'chatgpt' || $clientId !== (string) config('oauth.client.id'))) {
-                // Until another CIMD implementation has been security-reviewed, the
-                // original fixed ChatGPT metadata/JWKS path is the only remote fetcher.
+                // Only the original ChatGPT client can source signing keys remotely.
                 throw new RuntimeException('Unreviewed remote OAuth client metadata source.');
             }
 
@@ -267,6 +266,20 @@ final class ClientProfileRegistry
             && in_array($stored->auth_strategy, DcrProviders::STRATEGIES, true)
             && DB::table('oauth_dcr_clients')->where('client_id', $stored->client_id)
                 ->where('profile_key', $key)->exists();
+    }
+
+    public function hasActivePublicCimd(): bool
+    {
+        $clients = PublicCimdProviders::profiles();
+        $rows = DB::table('oauth_client_profiles')->whereIn('profile_key', array_keys($clients))
+            ->where('auth_strategy', 'cimd_public')->whereNull('disabled_at')->get(['profile_key', 'client_id']);
+        foreach ($rows as $row) {
+            if (($clients[$row->profile_key]['client_id'] ?? null) === $row->client_id) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function hasActivePublicDcr(): bool

@@ -5,7 +5,7 @@ Use one Streamable HTTP endpoint at the canonical HTTPS `/mcp`. Prefer [MCP OAut
 | Client | Connection method | Vendor end-to-end |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/mcp) | Preconfigured OAuth credentials with fixed callback port, or Authorization header | Unverified |
-| [Claude web](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities) | [Automatic registration (DCR)](OAUTH-CLIENT-REGISTRATION.md#hosted-claude-and-other-services) with HTTPS callback, public client and S256 PKCE | Unverified |
+| [Claude web](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities) | [Public CIMD](OAUTH-CLIENT-REGISTRATION.md#public-cimd-for-hosted-claude-and-other-services) by default or [DCR](OAUTH-CLIENT-REGISTRATION.md#hosted-claude-and-other-services) with S256 PKCE | Unverified |
 | [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | httpUrl plus Authorization header. Check OAuth support per version | Unverified |
 | [Freebuff Desktop](https://freebuff.com/) | Custom server and optional Bearer field observed in #438. No OAuth assumption | Unverified |
 | Other clients | Match capabilities below. A model name alone says nothing about its host application's MCP support | Per client |

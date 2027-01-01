@@ -22,7 +22,7 @@ final class AuthorizationServerMetadataController
         }
 
         // Closing enrollment does not withdraw a registered client's method.
-        if (! in_array('none', $methods, true) && ($dcrEnabled || $profiles->hasActivePublicDcr())) {
+        if (! in_array('none', $methods, true) && ($dcrEnabled || $profiles->hasActivePublicCimd() || $profiles->hasActivePublicDcr())) {
             $methods[] = 'none';
         }
 

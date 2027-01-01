@@ -45,7 +45,7 @@ final class RegisteredClientsTest extends TestCase
         self::assertNull($registry->active('app_test'));
         $registry->register('app_test');
         $registry->assertReady();
-        $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->assertJsonFragment(['token_endpoint_auth_methods_supported' => array_values(array_unique(['private_key_jwt', 'client_secret_post', $method]))]);
+        $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->assertJsonFragment(['token_endpoint_auth_methods_supported' => array_values(array_unique(['private_key_jwt', 'client_secret_post', $method, 'none']))]);
         $user = User::query()->create(['name' => 'Test', 'email' => 'test@example.test', 'password' => 'fixture-only', 'role' => GatewayRole::Operator->value, 'target_scope_mode' => TargetScopeMode::Selected->value, 'access_enabled' => true, 'ai_access_enabled' => true]);
         $verifier = str_repeat('v', 64);
         $params = ['response_type' => 'code', 'client_id' => 'app_test', 'redirect_uri' => $uri, 'scope' => 'mcp', 'state' => 'test-state', 'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='), 'code_challenge_method' => 'S256', 'resource' => config('oauth.resource')];

@@ -27,7 +27,7 @@ final readonly class ClientRepository implements ClientRepositoryInterface
         return new ClientEntity(
             identifier: $clientIdentifier,
             name: $isChatGpt ? $this->metadata->clientName() : $profile['display_name'],
-            confidential: ! in_array($profile['strategy'], ['none', 'dcr_public'], true),
+            confidential: ! in_array($profile['strategy'], ['none', 'dcr_public', 'cimd_public'], true),
             redirectUris: $isChatGpt ? $this->metadata->redirectUris() : $profile['redirect_uris'],
         );
     }
