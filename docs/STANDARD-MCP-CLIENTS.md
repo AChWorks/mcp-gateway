@@ -1,11 +1,11 @@
 # Connecting a standard remote MCP client
 
-Use one Streamable HTTP endpoint at the canonical HTTPS `/mcp`. Prefer [MCP OAuth pre-registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) with authorization code, PKCE S256 and resource binding. Operator-approved callbacks avoid remote metadata fetches, open redirects and anonymous enrollment. Keep ChatGPT CIMD and its opt-in DCR unchanged.
+Use one Streamable HTTP endpoint at the canonical HTTPS `/mcp`. Prefer [MCP OAuth pre-registration](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) with authorization code, PKCE S256 and resource binding. Operator-approved callbacks avoid remote metadata fetches, open redirects and anonymous enrollment. For hosted services, [opt-in dynamic registration](OAUTH-CLIENT-REGISTRATION.md) supports approved HTTPS callbacks.
 
 | Client | Connection method | Vendor end-to-end |
 | --- | --- | --- |
 | [Claude Code](https://code.claude.com/docs/en/mcp) | Preconfigured OAuth credentials with fixed callback port, or Authorization header | Unverified |
-| [Claude web](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities) | Remote connector. Check the actual callback, method and resource parameter before registration | Unverified |
+| [Claude web](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities) | [Automatic registration (DCR)](OAUTH-CLIENT-REGISTRATION.md#hosted-claude-and-other-services) with HTTPS callback, public client and S256 PKCE | Unverified |
 | [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | httpUrl plus Authorization header. Check OAuth support per version | Unverified |
 | [Freebuff Desktop](https://freebuff.com/) | Custom server and optional Bearer field observed in #438. No OAuth assumption | Unverified |
 | Other clients | Match capabilities below. A model name alone says nothing about its host application's MCP support | Per client |

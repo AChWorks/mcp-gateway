@@ -33,7 +33,7 @@ final class OAuthAuthorizationStore
                 throw new OAuthClientApprovalUnavailable('OAuth client profile is disabled or unregistered.');
             }
 
-            if ($stored->auth_strategy === 'dcr_client_secret_post') {
+            if (in_array($stored->auth_strategy, DcrProviders::STRATEGIES, true)) {
                 $dcr = DB::table('oauth_dcr_clients')->where('client_id', $clientId)
                     ->lockForUpdate()->first(['client_id', 'profile_key', 'retired_at']);
                 if ($dcr === null || $dcr->retired_at !== null
@@ -58,7 +58,7 @@ final class OAuthAuthorizationStore
                 throw new RuntimeException('OAuth operator no longer exists.');
             }
 
-            if ($stored->auth_strategy === 'dcr_client_secret_post') {
+            if (in_array($stored->auth_strategy, DcrProviders::STRATEGIES, true)) {
                 // Already holding profile -> DCR -> user locks. Persist the
                 // first successful consent independently of the grant/user FK
                 // lifetime; a subsequent user deletion may cascade grants.

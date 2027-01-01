@@ -28,7 +28,7 @@ final class DcrClientRegistration
     public function __construct(private OperationalSettings $settings) {}
 
     /**
-     * RFC 7591 public registration of an authenticated, PKCE-required client.
+     * RFC 7591 registration of a public or confidential PKCE-required client.
      * The registration endpoint does not grant access to any Gateway account.
      *
      * @param  array<string, mixed>  $metadata
@@ -46,18 +46,13 @@ final class DcrClientRegistration
             throw new InvalidArgumentException('Unsupported OAuth redirect URIs.');
         }
 
-        foreach ($redirectUris as $uri) {
-            if (! is_string($uri) || strlen($uri) > 2048 || ! $this->trustedChatGptCallback($uri)) {
-                throw new InvalidArgumentException('Unsupported OAuth redirect URI.');
-            }
-        }
+        $provider = DcrProviders::resolve($redirectUris, $metadata['token_endpoint_auth_method'] ?? null);
+        $method = $provider['method'];
+        $strategy = DcrProviders::STRATEGIES[$method];
         if (count(array_unique($redirectUris)) !== count($redirectUris)) {
             throw new InvalidArgumentException('Duplicate OAuth redirect URI.');
         }
 
-        if (($metadata['token_endpoint_auth_method'] ?? 'client_secret_post') !== 'client_secret_post') {
-            throw new InvalidArgumentException('Supported token authentication method is client_secret_post.');
-        }
         if (! $this->permittedSet($metadata['grant_types'] ?? null, ['authorization_code', 'refresh_token'])) {
             throw new InvalidArgumentException('Unsupported OAuth grant types.');
         }
@@ -65,15 +60,14 @@ final class DcrClientRegistration
             throw new InvalidArgumentException('Unsupported OAuth response types.');
         }
 
-        $requestedName = $metadata['client_name'] ?? 'ChatGPT';
+        $requestedName = $metadata['client_name'] ?? $provider['name'];
         if (! is_string($requestedName) || trim($requestedName) === ''
             || mb_strlen($requestedName) > 160) {
             throw new InvalidArgumentException('Invalid OAuth client name.');
         }
 
-        // Redirects are strictly ChatGPT-owned, but untrusted registration metadata
-        // must never control the consent UI's trusted-looking application name.
-        $name = 'ChatGPT (DCR)';
+        // The requesting client cannot choose its own consent label.
+        $name = $provider['name'].' (DCR)';
 
         // Cheap preliminary rejection keeps already-exhausted distributed
         // traffic off the MariaDB admission lock. The *authoritative* repeat
@@ -81,7 +75,7 @@ final class DcrClientRegistration
         $this->assertGlobalAdmissionAvailable();
         $clientId = 'dcr_'.bin2hex(random_bytes(24));
         $profileKey = 'dcr_'.bin2hex(random_bytes(16));
-        $secret = rtrim(strtr(base64_encode(random_bytes(48)), '+/', '-_'), '=');
+        $secret = $method === 'none' ? null : rtrim(strtr(base64_encode(random_bytes(48)), '+/', '-_'), '=');
 
         // MariaDB 11.8+/12.3 may reject a FOR UPDATE after concurrent consent
         // with ER_CHECKREAD (1020) instead of returning the refreshed row.
@@ -91,7 +85,7 @@ final class DcrClientRegistration
         // or external effect has occurred at this point.
         for ($attempt = 1; $attempt <= self::RECLAIM_SNAPSHOT_MAX_ATTEMPTS; $attempt++) {
             try {
-                DB::transaction(function () use ($clientId, $profileKey, $secret, $redirectUris, $name): void {
+                DB::transaction(function () use ($clientId, $profileKey, $secret, $redirectUris, $name, $strategy): void {
                     // Serialize registrations using one existing durable row on MariaDB.
                     // This makes the global admission limit meaningful under concurrency.
                     $anchor = DB::table('oauth_client_profiles')->where('profile_key', 'chatgpt')
@@ -117,7 +111,7 @@ final class DcrClientRegistration
                     DB::table('oauth_client_profiles')->insert([
                         'profile_key' => $profileKey,
                         'client_id' => $clientId,
-                        'auth_strategy' => 'dcr_client_secret_post',
+                        'auth_strategy' => $strategy,
                         'generation' => 1,
                         'disabled_at' => null,
                         'created_at' => now(),
@@ -126,7 +120,9 @@ final class DcrClientRegistration
                     DB::table('oauth_dcr_clients')->insert([
                         'client_id' => $clientId,
                         'profile_key' => $profileKey,
-                        'secret_hash' => hash('sha256', $secret),
+                        // Public clients have no credential. Keep the existing NOT NULL column
+                        // unusable for secret authentication without a schema migration.
+                        'secret_hash' => $secret === null ? '' : hash('sha256', $secret),
                         'redirect_uris' => json_encode($redirectUris, JSON_THROW_ON_ERROR),
                         'display_name' => trim($name),
                         'ever_authorized_at' => null,
@@ -154,14 +150,13 @@ final class DcrClientRegistration
 
         return [
             'client_id' => $clientId,
-            'client_secret' => $secret,
             'client_id_issued_at' => time(),
-            'client_secret_expires_at' => 0,
+            ...($secret === null ? [] : ['client_secret' => $secret, 'client_secret_expires_at' => 0]),
             'client_name' => trim($name),
             'redirect_uris' => $redirectUris,
             'grant_types' => ['authorization_code', 'refresh_token'],
             'response_types' => ['code'],
-            'token_endpoint_auth_method' => 'client_secret_post',
+            'token_endpoint_auth_method' => $method,
         ];
     }
 
@@ -219,7 +214,7 @@ final class DcrClientRegistration
             }
 
             if ($profile === null || $client === null
-                || $profile->auth_strategy !== 'dcr_client_secret_post'
+                || ! in_array($profile->auth_strategy, DcrProviders::STRATEGIES, true)
                 || $profile->client_id !== $candidate->client_id
                 || $client->client_id !== $candidate->client_id
                 || $client->retired_at !== null
@@ -245,12 +240,6 @@ final class DcrClientRegistration
                 ->whereNull('retired_at')
                 ->update(['retired_at' => now(), 'auto_retirement_eligible' => false, 'updated_at' => now()]);
         }
-    }
-
-    private function trustedChatGptCallback(string $uri): bool
-    {
-        return $uri === 'https://chatgpt.com/connector_platform_oauth_redirect'
-            || preg_match('~^https://chatgpt[.]com/connector/oauth/[A-Za-z0-9_-]{1,128}$~D', $uri) === 1;
     }
 
     /** @param list<string> $allowed */

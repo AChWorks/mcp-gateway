@@ -146,6 +146,7 @@ final class ClientProfileRegistry
      */
     public function assertReady(): void
     {
+        DcrProviders::callbacks();
         $configured = $this->configured();
         $registered = DB::table('oauth_client_profiles')->get()->keyBy('profile_key');
         $activeCount = 0;
@@ -238,7 +239,7 @@ final class ClientProfileRegistry
                 'profiles.client_id as registered_client_id', 'profiles.auth_strategy', 'profiles.generation', 'profiles.disabled_at']);
         if ($client === null || $client->retired_at !== null || $client->disabled_at !== null
             || ! hash_equals((string) $client->registered_client_id, $clientId)
-            || $client->auth_strategy !== 'dcr_client_secret_post'
+            || ! in_array($client->auth_strategy, DcrProviders::STRATEGIES, true)
             || preg_match('/^dcr_[0-9a-f]{32}$/D', (string) $client->profile_key) !== 1) {
             return null;
         }
@@ -252,7 +253,7 @@ final class ClientProfileRegistry
             'key' => (string) $client->profile_key,
             'client_id' => $clientId,
             'display_name' => (string) $client->display_name,
-            'strategy' => 'dcr_client_secret_post',
+            'strategy' => (string) $client->auth_strategy,
             'enabled' => true,
             'redirect_uris' => $redirects,
             'jwks' => [],
@@ -263,9 +264,20 @@ final class ClientProfileRegistry
     private function isDcrProfile(string $key, object $stored): bool
     {
         return preg_match('/^dcr_[0-9a-f]{32}$/D', $key) === 1
-            && $stored->auth_strategy === 'dcr_client_secret_post'
+            && in_array($stored->auth_strategy, DcrProviders::STRATEGIES, true)
             && DB::table('oauth_dcr_clients')->where('client_id', $stored->client_id)
                 ->where('profile_key', $key)->exists();
+    }
+
+    public function hasActivePublicDcr(): bool
+    {
+        return DB::table('oauth_dcr_clients as clients')
+            ->join('oauth_client_profiles as profiles', 'profiles.profile_key', '=', 'clients.profile_key')
+            ->whereColumn('clients.client_id', 'profiles.client_id')
+            ->whereNull('clients.retired_at')
+            ->whereNull('profiles.disabled_at')
+            ->where('profiles.auth_strategy', 'dcr_public')
+            ->exists();
     }
 
     /** @return array<string, array<string, mixed>> */
@@ -274,9 +286,9 @@ final class ClientProfileRegistry
         $clients = DB::table('oauth_dcr_clients as clients')
             ->join('oauth_client_profiles as profiles', 'profiles.profile_key', '=', 'clients.profile_key')
             ->whereColumn('clients.client_id', 'profiles.client_id')
-            ->where('profiles.auth_strategy', 'dcr_client_secret_post')
+            ->whereIn('profiles.auth_strategy', DcrProviders::STRATEGIES)
             ->select(['clients.client_id', 'clients.profile_key', 'clients.display_name',
-                'clients.retired_at', 'profiles.disabled_at'])
+                'clients.retired_at', 'profiles.disabled_at', 'profiles.auth_strategy'])
             ->orderBy('clients.created_at')->get();
 
         $profiles = [];
@@ -285,7 +297,7 @@ final class ClientProfileRegistry
                 'key' => (string) $client->profile_key,
                 'client_id' => (string) $client->client_id,
                 'display_name' => (string) $client->display_name,
-                'strategy' => 'dcr_client_secret_post',
+                'strategy' => (string) $client->auth_strategy,
                 'enabled' => true,
                 'retired' => $client->retired_at !== null,
             ];
@@ -407,7 +419,7 @@ final class ClientProfileRegistry
                 ->lockForUpdate()->first(['client_id', 'retired_at']);
 
             if ($profile === null || $client === null
-                || $profile->auth_strategy !== 'dcr_client_secret_post'
+                || ! in_array($profile->auth_strategy, DcrProviders::STRATEGIES, true)
                 || ! hash_equals((string) $profile->client_id, (string) $client->client_id)) {
                 throw new RuntimeException('DCR retirement identity is unknown or inconsistent.');
             }

@@ -6,6 +6,7 @@ use App\Domain\Access\GatewayRole;
 use App\Domain\Access\TargetScopeMode;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\DcrClientRegistration;
+use App\Infrastructure\OAuth\League\Repositories\ClientRepository;
 use App\Infrastructure\OAuth\OAuthAuthorizationStore;
 use App\Infrastructure\OAuth\OAuthClientApprovalUnavailable;
 use App\Infrastructure\OAuth\RefreshTokenInspector;
@@ -17,13 +18,157 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use Tests\TestCase;
 
 #[Group('database-access')]
 final class DcrOAuthFlowTest extends TestCase
 {
+    use ExercisesMcpBearer;
     use RefreshDatabase;
+
+    private const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+
+    private const SERVICE = 'https://service.example.test/oauth/callback';
+
+    private const EXTRA = '[{"name":"Example","method":"client_secret_post","redirect_uris":["https://service.example.test/oauth/callback","https://service.example.test/other"]},{"name":"Test public","method":"none","redirect_uris":["https://public.example.test/return"]}]';
+
+    public static function providers(): iterable
+    {
+        yield 'Claude hosted' => [self::CLAUDE, 'Claude', 'none'];
+        yield 'Public service' => ['https://public.example.test/return', 'Test public', 'none'];
+        yield 'Confidential service' => [self::SERVICE, 'Example', 'client_secret_post'];
+    }
+
+    #[DataProvider('providers')]
+    public function test_provider_registration_consent_mcp_rotation_and_revocation(string $uri, string $name, string $method): void
+    {
+        config(['oauth.dcr.providers' => self::EXTRA, 'oauth.dcr.cimd_advertise' => true]);
+        $this->getJson('/.well-known/oauth-authorization-server')->assertOk()
+            ->assertJsonPath('client_id_metadata_document_supported', true)
+            ->assertJsonPath('token_endpoint_auth_methods_supported.2', 'none');
+        $request = [...$this->registrationMetadata(), 'client_name' => 'Impersonated service',
+            'redirect_uris' => [$uri], 'token_endpoint_auth_method' => $method, 'scope' => 'mcp offline_access'];
+        $registered = $this->postJson('/oauth/register', $request)->assertCreated()
+            ->assertJsonPath('client_name', $name.' (DCR)')->assertJsonPath('token_endpoint_auth_method', $method);
+        $id = $registered->json('client_id');
+        $credentials = ['client_id' => $id];
+        if ($method === 'none') {
+            $registered->assertJsonMissingPath('client_secret')->assertJsonMissingPath('client_secret_expires_at');
+        } else {
+            $credentials['client_secret'] = $registered->json('client_secret');
+            self::assertNotEmpty($credentials['client_secret']);
+        }
+        $registry = app(ClientProfileRegistry::class);
+        $key = $this->profileKeyFor($id);
+        self::assertSame($method !== 'none', app(ClientRepository::class)->getClientEntity($id)->isConfidential());
+        $other = $this->postJson('/oauth/register', $request)->assertCreated()->json('client_id');
+        self::assertNotSame($other, $id);
+        self::assertSame(0, DB::table('oauth_authorizations')->count());
+
+        // Closing enrollment and removing the configured provider do not rewrite a registration.
+        config(['oauth.dcr.registration_enabled' => false, 'oauth.dcr.providers' => '[]']);
+        $registry->assertReady();
+        $this->postJson('/oauth/register', $request)->assertNotFound();
+        $discovery = $this->getJson('/.well-known/oauth-authorization-server')->assertOk()->assertJsonMissingPath('registration_endpoint');
+        foreach (['token_endpoint_auth_methods_supported', 'revocation_endpoint_auth_methods_supported'] as $field) {
+            self::assertSame($method === 'none', in_array('none', $discovery->json($field), true));
+        }
+        $params = [...$this->authorizationParameters($id), 'redirect_uri' => $uri, 'scope' => 'mcp offline_access'];
+        $user = $this->operator();
+        $this->actingAs($user);
+        $this->get('/oauth/authorize?'.http_build_query([...$params, 'redirect_uri' => self::CALLBACK]))->assertUnauthorized();
+        $this->get('/oauth/authorize?'.http_build_query([...$params, 'code_challenge_method' => 'plain']))->assertBadRequest();
+        $this->get('/oauth/authorize?'.http_build_query($params))->assertOk()
+            ->assertSee('Authorize '.$name.' (DCR)')->assertDontSee('Impersonated service');
+        $redirect = (string) $this->post('/oauth/authorize', [...$params, 'decision' => 'approve'])
+            ->assertRedirect()->headers->get('Location');
+        self::assertStringStartsWith($uri.'?', $redirect);
+        self::assertNotNull(DB::table('oauth_dcr_clients')->where('client_id', $id)->value('ever_authorized_at'));
+        $payload = [...$credentials, 'grant_type' => 'authorization_code', 'redirect_uri' => $uri,
+            'code' => $this->redirectCode($redirect), 'code_verifier' => str_repeat('v', 64), 'resource' => config('oauth.resource')];
+        $this->post('/oauth/token', [...$payload, 'client_secret' => str_repeat('x', 42)])->assertUnauthorized();
+        $this->post('/oauth/token', [...$payload, 'resource' => 'https://wrong.test/mcp'])->assertBadRequest();
+        $this->post('/oauth/token', [...$payload, 'code_verifier' => str_repeat('z', 64)])->assertBadRequest();
+        $issued = $this->post('/oauth/token', $payload)->assertOk();
+        $this->exerciseBearer($issued->json('access_token'));
+        $rotation = [...$credentials, 'grant_type' => 'refresh_token', 'refresh_token' => $issued->json('refresh_token'), 'resource' => config('oauth.resource')];
+        $this->post('/oauth/token', [...$rotation, 'client_id' => $other])->assertStatus($method === 'none' ? 400 : 401);
+        $rotated = $this->post('/oauth/token', $rotation)->assertOk();
+        self::assertNotSame($rotation['refresh_token'], $rotated->json('refresh_token'));
+        $this->post('/oauth/token', $rotation)->assertBadRequest();
+        $access = $rotated->json('access_token');
+        $this->post('/oauth/revoke', [...$credentials, 'token' => explode('.', $access)[0].'.'.explode('.', $access)[1].'.invalid'])->assertOk();
+        $this->exerciseBearer($access);
+        $publicKey = config('oauth.keys.public');
+        try {
+            if ($uri === self::CLAUDE) {
+                foreach ([$publicKey.'.missing', __FILE__] as $badKey) {
+                    config(['oauth.keys.public' => $badKey]);
+                    $this->post('/oauth/revoke', [...$credentials, 'token' => $access])
+                        ->assertStatus(503)->assertHeader('Retry-After', '60')
+                        ->assertJsonPath('error', 'temporarily_unavailable')->assertDontSee($badKey);
+                    self::assertNull(DB::table('oauth_authorizations')->where('client_id', $id)->value('revoked_at'));
+                }
+                config(['oauth.keys.public' => $publicKey]);
+                $this->exerciseBearer($access);
+                $this->post('/oauth/revoke', [...$credentials, 'token' => $access])->assertOk();
+            } else {
+                config(['oauth.keys.public' => $publicKey.'.missing']);
+                $this->post('/oauth/revoke', [...$credentials, 'token' => $rotated->json('refresh_token')])->assertOk();
+            }
+        } finally {
+            config(['oauth.keys.public' => $publicKey]);
+        }
+        $this->postJson('/mcp', [], ['Authorization' => 'Bearer '.$rotated->json('access_token')])->assertUnauthorized();
+        $this->post('/oauth/token', [...$rotation, 'refresh_token' => $rotated->json('refresh_token')])->assertBadRequest();
+        $user->forceFill(['role' => GatewayRole::Owner->value])->save();
+        $this->actingAs($user)->get('/admin/oauth-clients')->assertOk()->assertSee($id)->assertSee($registry->registeredDcrProfiles()[$key]['strategy']);
+        $registry->disable($key);
+        $registry->retireDcr($key);
+        self::assertNull($registry->active($id));
+        self::assertNotNull($registry->active($other));
+        $registry->disable($this->profileKeyFor($other));
+        $this->getJson('/.well-known/oauth-authorization-server')->assertOk()
+            ->assertJsonPath('token_endpoint_auth_methods_supported', ['private_key_jwt', 'client_secret_post']);
+    }
+
+    public function test_dcr_requires_exact_single_provider_and_configured_method(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        config(['oauth.dcr.providers' => self::EXTRA]);
+        foreach ([
+            [[self::CALLBACK], 'none'], [[self::CLAUDE, self::SERVICE], 'none'],
+            [[self::CLAUDE, 'https://public.example.test/return'], 'none'],
+            [[self::SERVICE, self::CALLBACK], 'client_secret_post'],
+            [[self::CLAUDE.'?x'], 'none'], [[self::CLAUDE.'#x'], 'none'], [[self::CLAUDE.'/'], 'none'],
+            [['https://claude.ai.example.test/api/mcp/auth_callback'], 'none'],
+            [['https://claude.ai@evil.test/api/mcp/auth_callback'], 'none'],
+            [[self::SERVICE], 'none'], [[self::CLAUDE], 'private_key_jwt'],
+        ] as [$uris, $method]) {
+            $this->postJson('/oauth/register', ['redirect_uris' => $uris, 'token_endpoint_auth_method' => $method])->assertBadRequest();
+        }
+        self::assertSame(0, DB::table('oauth_dcr_clients')->count());
+        $this->postJson('/oauth/register', ['redirect_uris' => [self::SERVICE, 'https://service.example.test/other']])
+            ->assertCreated()->assertJsonPath('client_name', 'Example (DCR)');
+    }
+
+    public function test_invalid_dcr_settings_fail_preflight_and_never_issue_credentials(): void
+    {
+        $this->withoutMiddleware(ThrottleRequests::class);
+        foreach (['{', '{}', '[null]', '[{"name":"Other","method":"none","redirect_uris":["https://claude.ai/api/mcp/auth_callback"]}]',
+            str_replace('Example', 'ChatGPT', self::EXTRA), str_replace('client_secret_post', 'unknown', self::EXTRA),
+            ...array_map(fn ($uri) => str_replace(self::SERVICE, $uri, self::EXTRA), [
+                'https://*.example.test/path', 'http://localhost:9000/cb', 'https://user@host.test/cb',
+                self::CALLBACK, 'https://service.example.test/other', 'https://public.example.test/return',
+            ])] as $bad) {
+            config(['oauth.dcr.providers' => $bad]);
+            self::assertNotSame(0, Artisan::call('gateway:oauth-client-profile', ['operation' => 'check']));
+            $this->postJson('/oauth/register', ['redirect_uris' => [self::CLAUDE]])->assertStatus(503);
+        }
+        self::assertSame(0, DB::table('oauth_dcr_clients')->count());
+    }
 
     private const CALLBACK = 'https://chatgpt.com/connector_platform_oauth_redirect';
 

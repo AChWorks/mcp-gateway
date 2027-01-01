@@ -2,7 +2,9 @@
 
 namespace App\Infrastructure\OAuth;
 
+use Firebase\JWT\ExpiredException;
 use Firebase\JWT\JWT;
+use Firebase\JWT\Key;
 use Illuminate\Support\Facades\DB;
 
 final readonly class OAuthTokenRevoker
@@ -48,13 +50,29 @@ final readonly class OAuthTokenRevoker
             return null;
         }
 
+        // Public client IDs are not proof of possession. Verify the signed
+        // access token before using its identifier to revoke a parent grant.
         try {
-            $payload = json_decode(JWT::urlsafeB64Decode($parts[1]), true, flags: JSON_THROW_ON_ERROR);
+            $contents = file_get_contents((string) config('oauth.keys.public'));
+            $key = is_string($contents) ? openssl_pkey_get_public($contents) : false;
+            $details = $key === false ? false : openssl_pkey_get_details($key);
+        } catch (\Throwable $failure) {
+            throw new OAuthVerifierUnavailable('Access token verification key unavailable.', 0, $failure);
+        }
+        if ($key === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_RSA || ($details['bits'] ?? 0) < 2048) {
+            throw new OAuthVerifierUnavailable('Access token verification key invalid.');
+        }
+
+        try {
+            $payload = JWT::decode($token, new Key($key, 'RS256'));
+        } catch (ExpiredException $expired) {
+            // Signature was verified. Preserve revocation after access expiry.
+            $payload = $expired->getPayload();
         } catch (\Throwable) {
             return null;
         }
 
-        $identifier = is_array($payload) ? ($payload['jti'] ?? null) : null;
+        $identifier = $payload->jti ?? null;
         if (! is_string($identifier) || $identifier === '') {
             return null;
         }

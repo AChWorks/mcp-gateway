@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\OAuth;
 
 use App\Infrastructure\OAuth\DcrClientRegistration;
+use App\Infrastructure\OAuth\DcrProviderRejected;
+use App\Infrastructure\OAuth\DcrProviders;
 use App\Infrastructure\OAuth\DcrRegistrationRateLimited;
 use App\Support\CorrelationId;
 use Illuminate\Http\JsonResponse;
@@ -50,7 +52,7 @@ final readonly class DcrRegistrationController
                 Log::info('OAuth DCR client registration completed.', [
                     'correlation_id' => CorrelationId::current(),
                     'client_id_hash' => hash('sha256', (string) $registered['client_id']),
-                    'auth_strategy' => 'dcr_client_secret_post',
+                    'auth_strategy' => DcrProviders::STRATEGIES[$registered['token_endpoint_auth_method']],
                 ]);
             } catch (Throwable) {
                 // Diagnostics must never reveal credentials or alter registration.
@@ -59,7 +61,16 @@ final readonly class DcrRegistrationController
             return response()->json($registered, 201)
                 ->header('Cache-Control', 'no-store')
                 ->header('Pragma', 'no-cache');
-        } catch (InvalidArgumentException) {
+        } catch (InvalidArgumentException $exception) {
+            try {
+                Log::info('OAuth DCR client registration rejected.', [
+                    'correlation_id' => CorrelationId::current(),
+                    'reason' => $exception instanceof DcrProviderRejected ? $exception->reason : 'invalid_metadata',
+                ]);
+            } catch (Throwable) {
+                // Do not log the registration body, redirect URLs or exception text.
+            }
+
             return $this->error('invalid_client_metadata', 'Unsupported OAuth client registration metadata.', 400);
         } catch (DcrRegistrationRateLimited $exception) {
             return $this->error('slow_down', 'Registration rate limit exceeded.', 429)

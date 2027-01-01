@@ -39,6 +39,7 @@ return [
     // clients remain valid if the registration endpoint is later closed.
     'dcr' => [
         'registration_enabled' => (bool) env('OAUTH_DCR_REGISTRATION_ENABLED', false),
+        'providers' => env('OAUTH_DCR_PROVIDERS', '[]'),
         'cimd_advertise' => (bool) env('OAUTH_CHATGPT_CIMD_ADVERTISE', true),
     ],
 

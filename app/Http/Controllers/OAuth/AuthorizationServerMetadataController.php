@@ -2,12 +2,13 @@
 
 namespace App\Http\Controllers\OAuth;
 
+use App\Infrastructure\OAuth\ClientProfileRegistry;
 use App\Infrastructure\OAuth\RegisteredClients;
 use Illuminate\Http\JsonResponse;
 
 final class AuthorizationServerMetadataController
 {
-    public function __invoke(): JsonResponse
+    public function __invoke(ClientProfileRegistry $profiles): JsonResponse
     {
         $issuer = rtrim((string) config('oauth.issuer'), '/');
 
@@ -18,6 +19,11 @@ final class AuthorizationServerMetadataController
             if (! in_array($profile['strategy'], $methods, true)) {
                 $methods[] = $profile['strategy'];
             }
+        }
+
+        // Closing enrollment does not withdraw a registered client's method.
+        if (! in_array('none', $methods, true) && ($dcrEnabled || $profiles->hasActivePublicDcr())) {
+            $methods[] = 'none';
         }
 
         return response()->json([

@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityAttribution;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\OAuth\ClientProfileRegistry;
+use App\Infrastructure\OAuth\DcrProviders;
 use App\Models\User;
 use App\Support\CorrelationId;
 use Illuminate\Http\RedirectResponse;
@@ -35,11 +36,11 @@ final class OAuthClientAuthorizationsController extends Controller
         $dcrPage = DB::table('oauth_dcr_clients as clients')
             ->join('oauth_client_profiles as bindings', 'bindings.profile_key', '=', 'clients.profile_key')
             ->whereColumn('clients.client_id', 'bindings.client_id')
-            ->where('bindings.auth_strategy', 'dcr_client_secret_post')
+            ->whereIn('bindings.auth_strategy', DcrProviders::STRATEGIES)
             ->when(is_string($profileKey), static fn ($query) => $query->where('clients.profile_key', $profileKey))
             ->select([
                 'clients.profile_key', 'clients.client_id', 'clients.display_name',
-                'clients.retired_at', 'bindings.disabled_at',
+                'clients.retired_at', 'bindings.disabled_at', 'bindings.auth_strategy',
             ])
             ->orderByDesc('clients.created_at')
             ->orderByDesc('clients.client_id')
@@ -52,7 +53,7 @@ final class OAuthClientAuthorizationsController extends Controller
                 'key' => (string) $client->profile_key,
                 'client_id' => (string) $client->client_id,
                 'display_name' => (string) $client->display_name,
-                'strategy' => 'dcr_client_secret_post',
+                'strategy' => (string) $client->auth_strategy,
                 'enabled' => true,
                 'retired' => $client->retired_at !== null,
             ];
