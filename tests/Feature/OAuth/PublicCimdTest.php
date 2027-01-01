@@ -159,13 +159,40 @@ final class PublicCimdTest extends TestCase
         Http::assertSentCount(4);
     }
 
-    public function test_public_metadata_failures_are_bounded_and_retryable(): void
+    public function test_public_method_default_and_compatible_declarations(): void
+    {
+        $this->loginOperator();
+        $doc = $this->document();
+        unset($doc['token_endpoint_auth_method']);
+        $plural = ['token_endpoint_auth_methods_supported' => ['none']];
+        $sequence = Http::fakeSequence();
+        foreach ([$doc, $doc + $plural, $this->document() + $plural,
+            $doc + ['token_endpoint_auth_methods_supported' => ['tls_client_auth', 'none']]] as $valid) {
+            $sequence->push($valid, 200, ['Cache-Control' => 'no-cache']);
+        }
+        $url = '/oauth/authorize?'.http_build_query($this->parameters());
+        for ($i = 0; $i < 4; $i++) {
+            $this->get($url)->assertOk()->assertSee('Authorize Claude (CIMD)');
+        }
+        Http::assertSentCount(4);
+    }
+
+    public function test_invalid_metadata_is_rejected_without_redirect_grant_or_error_caching(): void
     {
         $this->loginOperator();
         $doc = $this->document();
         $seq = Http::fakeSequence()->push('internal-mark', 302, ['Location' => self::EXTRA])->push('bad-json', 200, ['Content-Type' => 'application/json'])
             ->push(json_encode($doc), 200, ['Content-Type' => 'text/html'])->push(str_repeat('x', 70000), 200, ['Content-Type' => 'application/json']);
-        $bad = [['client_id' => self::EXTRA], ['client_name' => ' '], ['redirect_uris' => (object) ['a' => self::CALLBACK]], ['redirect_uris' => []],
+        $bad = [
+            ['token_endpoint_auth_method' => null], ['token_endpoint_auth_methods_supported' => null],
+            ['token_endpoint_auth_methods_supported' => []], ['token_endpoint_auth_methods_supported' => 'none'],
+            ['token_endpoint_auth_methods_supported' => ['private_key_jwt']],
+            ['token_endpoint_auth_methods_supported' => [false, 'none']],
+            ['token_endpoint_auth_methods_supported' => ['none', 'client_secret_basic']],
+            ['token_endpoint_auth_methods_supported' => ['none', 'private_key_jwt']],
+            ['token_endpoint_auth_method' => 'private_key_jwt', 'token_endpoint_auth_methods_supported' => ['none']],
+            ['jwks' => ['keys' => []], 'jwks_uri' => self::EXTRA],
+            ['client_id' => self::EXTRA], ['client_name' => ' '], ['redirect_uris' => (object) ['a' => self::CALLBACK]], ['redirect_uris' => []],
             ['token_endpoint_auth_method' => 'private_key_jwt'], ['client_secret' => 'internal-mark'], ['client_secret_expires_at' => 0], ['grant_types' => ['authorization_code', false]], ['grant_types' => ['refresh_token']], ['response_types' => ['token']]];
         foreach ($bad as $override) {
             $seq->push([...$doc, ...$override]);
@@ -173,8 +200,10 @@ final class PublicCimdTest extends TestCase
         $seq->push($doc);
         $url = '/oauth/authorize?'.http_build_query($this->parameters());
         for ($i = 0; $i < count($bad) + 4; $i++) {
-            $this->get($url)->assertStatus(503)->assertHeaderMissing('Location')->assertDontSee('internal-mark');
+            $this->get($url)->assertUnauthorized()->assertJsonPath('error', 'invalid_client')
+                ->assertHeaderMissing('Retry-After')->assertHeaderMissing('Location')->assertDontSee('internal-mark');
         }
+        self::assertSame(0, DB::table('oauth_authorizations')->count());
         $this->get($url)->assertOk();
         Http::assertSentCount(count($bad) + 5);
     }
@@ -190,7 +219,7 @@ final class PublicCimdTest extends TestCase
         });
         $this->loginOperator();
         Http::fake();
-        $this->get('/oauth/authorize?'.http_build_query($this->parameters()))->assertStatus(503);
+        $this->get('/oauth/authorize?'.http_build_query($this->parameters()))->assertUnauthorized()->assertHeaderMissing('Location');
         Http::assertNothingSent();
     }
 

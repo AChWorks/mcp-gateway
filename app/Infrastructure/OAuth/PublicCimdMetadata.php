@@ -4,8 +4,10 @@ namespace App\Infrastructure\OAuth;
 
 use App\Infrastructure\Http\OAuthEndpoint;
 use App\Infrastructure\Http\OutboundHttpBudget;
+use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
 use App\Infrastructure\Http\SafeHttpResponse;
+use App\Infrastructure\Http\UnsafeOutboundTarget;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
 
@@ -42,7 +44,7 @@ final readonly class PublicCimdMetadata
                     }, budget: $budget);
                     $uris = $this->validate($response, $id);
                     $seconds = $this->lifetime($response);
-                    if ($seconds > 0) {
+                    if ($uris !== [] && $seconds > 0) {
                         Cache::put($key, $uris, $seconds);
                     }
 
@@ -51,6 +53,13 @@ final readonly class PublicCimdMetadata
             }
 
             return in_array($redirect, $callbacks, true);
+        } catch (UnsafeOutboundTarget) {
+            return false;
+        } catch (OutboundRequestException $failure) {
+            if (in_array($failure->reason, ['response_too_large', 'unsafe_redirect'], true)) {
+                return false;
+            }
+            throw new OAuthClientMetadataUnavailable(previous: $failure);
         } catch (OAuthClientMetadataUnavailable $failure) {
             throw $failure;
         } catch (Throwable $failure) {
@@ -61,35 +70,63 @@ final readonly class PublicCimdMetadata
     /** @return list<string> */
     private function validate(SafeHttpResponse $response, string $id): array
     {
-        if ($response->status !== 200) {
+        if ($response->status >= 500 || in_array($response->status, [408, 429], true)) {
             throw new OAuthClientMetadataUnavailable($response->status);
         }
         $type = strtolower(trim(explode(';', $response->header('Content-Type') ?? '')[0]));
-        if ($type !== 'application/json' && ! preg_match('~^application/[a-z0-9._+-]+\+json$~D', $type)) {
-            throw new OAuthClientMetadataUnavailable;
+        if ($response->status !== 200 || ($type !== 'application/json' && ! preg_match('~^application/[a-z0-9._+-]+\+json$~D', $type))) {
+            return [];
         }
-        $document = json_decode($response->body, false, 32, JSON_THROW_ON_ERROR);
+        $document = json_decode($response->body, false, 32);
         $name = $document->client_name ?? null;
         $uris = $document->redirect_uris ?? null;
         if (! is_object($document) || ($document->client_id ?? null) !== $id
             || ! is_string($name) || trim($name) === '' || ! is_array($uris) || $uris === []
-            || ($document->token_endpoint_auth_method ?? null) !== 'none'
+            || ! $this->supportsPublicClient($document)
             || property_exists($document, 'client_secret') || property_exists($document, 'client_secret_expires_at')) {
-            throw new OAuthClientMetadataUnavailable;
+            return [];
         }
         foreach (['grant_types' => 'authorization_code', 'response_types' => 'code'] as $field => $required) {
             if (property_exists($document, $field) && (! is_array($document->$field)
                 || ! in_array($required, $document->$field, true) || ! array_all($document->$field, static fn (mixed $value): bool => is_string($value)))) {
-                throw new OAuthClientMetadataUnavailable;
+                return [];
             }
         }
         foreach ($uris as $uri) {
             if (! is_string($uri) || ! filter_var($uri, FILTER_VALIDATE_URL) || str_contains($uri, '#')) {
-                throw new OAuthClientMetadataUnavailable;
+                return [];
             }
         }
 
         return $uris;
+    }
+
+    private function supportsPublicClient(object $document): bool
+    {
+        // The CIMD default is none. Explicit null is invalid.
+        if (property_exists($document, 'token_endpoint_auth_method') && $document->token_endpoint_auth_method !== 'none') {
+            return false;
+        }
+        if (property_exists($document, 'jwks') && property_exists($document, 'jwks_uri')) {
+            return false;
+        }
+        if (! property_exists($document, 'token_endpoint_auth_methods_supported')) {
+            return true;
+        }
+
+        $methods = $document->token_endpoint_auth_methods_supported;
+        if (! is_array($methods) || ! in_array('none', $methods, true)) {
+            return false;
+        }
+        foreach ($methods as $method) {
+            // Signing keys belong only to the separate reviewed JWT profiles.
+            if (! is_string($method) || trim($method) === '' || str_starts_with($method, 'client_secret')
+                || $method === 'private_key_jwt') {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function lifetime(SafeHttpResponse $response): int
