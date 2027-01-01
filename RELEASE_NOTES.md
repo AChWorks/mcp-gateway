@@ -1,3 +1,16 @@
+# MCP Gateway v3.10.0
+
+**Stable v3.10.0 — Hosted Claude and configurable OAuth registration**
+
+- Sign in to Gateway in the same browser before connecting. In Claude, add your HTTPS `/mcp` URL, select **OAuth → Automatic registration (DCR)** and check **Claude (DCR)** on the consent screen. The hosted client uses S256 PKCE without a client secret.
+- **If dynamic registration is already enabled, upgrading also permits hosted Claude registration.** New installations keep registration off by default. Existing ChatGPT connections retain their credentials and permissions. Every new registration needs separate sign-in and consent before it can access MCP.
+- Add other services with approved HTTPS callbacks through `OAUTH_DCR_PROVIDERS`. See the [provider configuration guide](https://github.com/AChWorks/mcp-gateway/blob/v3.10.0/docs/OAUTH-CLIENT-REGISTRATION.md#hosted-claude-and-other-services) for public and confidential clients. Closing registration preserves existing grants.
+- Gateway reports a retryable error if it cannot load the verification key during access-token revocation. Treat the grant as active until revocation succeeds.
+
+### Installation and update
+
+Use the deployment ZIP for fresh installations or the browser updater from v3.9.0. Back up the database, application, storage, keys and configuration together. This release adds no database migration. For rollback, restore the matching pre-upgrade snapshot because older versions cannot interpret new public DCR profiles.
+
 # MCP Gateway v3.9.0
 
 **Stable v3.9.0 — WordPress connection recovery**
