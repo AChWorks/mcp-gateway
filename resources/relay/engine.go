@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/proxy/wireguard"
 	"golang.org/x/net/proxy"
+	"google.golang.org/protobuf/proto"
 )
 
 // One process, independent core instances. Each has exactly one outbound,
@@ -23,6 +26,7 @@ type route struct {
 }
 type running struct {
 	instance     *core.Instance
+	wg           *wgSession
 	port         int
 	pendingUntil time.Time
 }
@@ -31,7 +35,7 @@ type engine struct {
 	live map[string]*running
 }
 
-func start(r route, p profile) (instance *core.Instance, err error) {
+func (e *engine) start(r route, p profile) (s *running, err error) {
 	defer func() {
 		if recover() != nil {
 			err = invalid
@@ -42,22 +46,52 @@ func start(r route, p profile) (instance *core.Instance, err error) {
 	}
 	config, _ := json.Marshal(object{
 		"log": object{"loglevel": "none", "access": "none", "error": "none"},
-		"inbounds": []object{{"protocol": "socks", "listen": "127.0.0.1", "port": r.Port,
+		"inbounds": []object{{"tag": r.Generation, "protocol": "socks", "listen": "127.0.0.1", "port": r.Port,
 			"settings": object{"auth": "password", "users": []object{{"user": "gateway", "pass": r.Password}}}}},
 		"outbounds": []object{p.Outbound},
 	})
-	return core.StartInstance("json", config)
+	cfg, err := core.LoadConfig("json", bytes.NewReader(config))
+	if err != nil || len(cfg.Inbound) != 1 || len(cfg.Outbound) != 1 {
+		return nil, invalid
+	}
+	s = &running{port: r.Port}
+	if p.Protocol == "wireguard" {
+		// A second device with the same identity can take over the peer's
+		// session. Equal effective outbounds need only a new authenticated
+		// listener, even when the source text or format differs.
+		out := cfg.Outbound[0]
+		for _, current := range e.live {
+			if current.wg != nil && proto.Equal(current.wg.outbound, out) {
+				s.instance, s.wg = current.instance, current.wg
+				return s, core.AddInboundHandler(s.instance, cfg.Inbound[0])
+			}
+		}
+		msg, err := out.ProxySettings.GetInstance()
+		device, ok := msg.(*wireguard.DeviceConfig)
+		if err != nil || !ok || !device.NoKernelTun {
+			return nil, invalid
+		}
+		s.wg = &wgSession{out, device}
+	}
+	s.instance, err = core.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.instance.Start(); err != nil {
+		s.instance.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func (e *engine) open(r route, p profile, pending bool) error {
 	if _, ok := e.live[r.Generation]; ok {
 		return errors.New("duplicate")
 	}
-	instance, err := start(r, p)
+	s, err := e.start(r, p)
 	if err != nil {
 		return errors.New("start")
 	}
-	s := &running{instance: instance, port: r.Port}
 	if pending {
 		s.pendingUntil = time.Now().Add(2 * time.Minute)
 	}
@@ -66,9 +100,65 @@ func (e *engine) open(r route, p profile, pending bool) error {
 }
 
 func (e *engine) close(key string) {
-	if s := e.live[key]; s != nil {
-		delete(e.live, key)
-		s.instance.Close()
+	s := e.live[key]
+	if s == nil {
+		return
+	}
+	delete(e.live, key)
+	if s.wg != nil {
+		for _, other := range e.live {
+			if other.instance == s.instance {
+				s.instance.Inbound.RemoveHandler(s.instance.Ctx, key)
+				return
+			}
+		}
+	}
+	s.instance.Close()
+	if s.wg != nil && !s.pendingUntil.IsZero() {
+		e.restorePeers(s.wg)
+	}
+}
+
+type wgSession struct {
+	outbound *core.OutboundHandlerConfig
+	device   *wireguard.DeviceConfig
+}
+
+func (s *wgSession) overlaps(other *wgSession) bool {
+	if s.device.SecretKey != other.device.SecretKey {
+		return false
+	}
+	for _, a := range s.device.Peers {
+		for _, b := range other.device.Peers {
+			if a.PublicKey == b.PublicKey && a.Endpoint == b.Endpoint {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A changed candidate can complete a WireGuard handshake but fail TLS or
+// lose the DB race. Rearm the affected outbound for a fresh handshake.
+// Keep its original listeners and credentials, and leave siblings alone.
+func (e *engine) restorePeers(abandoned *wgSession) {
+	seen := map[*wgSession]bool{}
+	for _, s := range e.live {
+		if s.wg == nil || !s.pendingUntil.IsZero() || seen[s.wg] || !s.wg.overlaps(abandoned) {
+			continue
+		}
+		seen[s.wg] = true
+		coreInstance := s.instance
+		coreInstance.Outbound.RemoveHandler(coreInstance.Ctx, s.wg.outbound.Tag)
+		if err := core.AddOutboundHandler(coreInstance, s.wg.outbound); err != nil {
+			// Fail closed and let the next snapshot recreate these listeners.
+			for k, other := range e.live {
+				if other.instance == coreInstance {
+					delete(e.live, k)
+				}
+			}
+			coreInstance.Close()
+		}
 	}
 }
 

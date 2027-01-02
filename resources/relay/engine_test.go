@@ -167,9 +167,41 @@ func TestRelayTraffic(t *testing.T) {
 				return nil
 			}
 			check(t, do())
-			// A same-key WireGuard peer throttles handshake initiations at 50/s.
 			if tc.proto == "wireguard" {
-				time.Sleep(30 * time.Millisecond)
+				alt := route{"two", free(t), strings.Repeat("b", 64), r.Config, "auto"}
+				stage := func(host string) string {
+					// A same-key peer throttles handshake initiations at 50/s.
+					time.Sleep(35 * time.Millisecond)
+					return e.handle(request{Action: "stage", Route: alt, Host: host, Port: port}).Code
+				}
+				if stage("192.0.2.41") != "ok" || e.live["two"].instance != e.live["one"].instance {
+					t.Fatal("identical WireGuard outbound displaced the first session")
+				}
+				wrong := alt
+				wrong.Password = r.Password
+				if probe(wrong, "192.0.2.41", port) == "ok" {
+					t.Fatal("sibling listener accepted the wrong credential")
+				}
+				e.handle(request{Action: "discard", Route: alt})
+				check(t, do())
+				if strings.HasPrefix(alt.Config, "[Interface]") {
+					alt.Config += "\nPersistentKeepalive = 25"
+				} else {
+					alt.Config += "&mtu=1320"
+				}
+				// The upstream is live, but the TLS certificate lacks this IP.
+				if code := stage("192.0.2.42"); code != "tls" {
+					t.Fatal("expected rejected TLS stage", code)
+				}
+				time.Sleep(35 * time.Millisecond)
+				check(t, do())
+				if stage("192.0.2.41") != "ok" || e.live["two"].instance == e.live["one"].instance {
+					t.Fatal("different WireGuard settings did not stage independently")
+				}
+				e.handle(request{Action: "discard", Route: alt})
+				time.Sleep(35 * time.Millisecond)
+				check(t, do())
+				time.Sleep(35 * time.Millisecond)
 			}
 			if !e.sync([]route{}) || !e.sync([]route{r}) {
 				t.Fatal("restore")
