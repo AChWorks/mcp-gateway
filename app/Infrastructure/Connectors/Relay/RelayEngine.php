@@ -90,6 +90,28 @@ class RelayEngine
             'Config' => $input, 'Hint' => $hint];
     }
 
+    /** @return resource|false */
+    private function openSocket(string $path, float $timeout): mixed
+    {
+        // Linux reserves one byte of sockaddr_un.sun_path for NUL. PHP can
+        // otherwise silently connect to a different, truncated socket name.
+        $cwd = null;
+        if (strlen($path) > 107) {
+            $cwd = getcwd();
+            if ($cwd === false || ! @chdir(dirname($path))) {
+                return false;
+            }
+            $path = basename($path);
+        }
+        try {
+            return @stream_socket_client('unix://'.$path, $number, $message, $timeout);
+        } finally {
+            if ($cwd !== null) {
+                chdir($cwd);
+            }
+        }
+    }
+
     /** @param array<string,mixed> $request
      * @return array{Code:string,Protocol:string,Name:string}
      */
@@ -104,7 +126,7 @@ class RelayEngine
         if ($connect <= 0) {
             return $offline;
         }
-        $socket = @stream_socket_client('unix://'.$path, $number, $message, $connect);
+        $socket = $this->openSocket($path, $connect);
         if (! is_resource($socket)) {
             return $offline;
         }

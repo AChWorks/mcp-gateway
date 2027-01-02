@@ -127,6 +127,9 @@ import socket
 import sys
 port = int(sys.argv[1])
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+# A stopped SSH listener can have recently closed connections in TIME_WAIT.
+# This never permits binding over a live listener.
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(5)
 while True:

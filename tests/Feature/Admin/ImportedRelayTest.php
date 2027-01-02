@@ -11,7 +11,9 @@ use App\Infrastructure\Http\OutboundRequestException;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 final class ImportedRelayTest extends TestCase
@@ -86,6 +88,41 @@ final class ImportedRelayTest extends TestCase
         ])->assertSessionHasNoErrors();
 
         return ConnectionRelay::query()->sole();
+    }
+
+    public function test_private_relay_socket_in_a_deep_installation_keeps_the_working_directory(): void
+    {
+        $cwd = getcwd();
+        $storage = storage_path();
+        $deep = $storage.'/framework/testing/'.Str::random(112);
+        $dir = $deep.'/framework';
+        File::ensureDirectoryExists($dir, 0700);
+        $peer = new Process([PHP_BINARY, '-r', <<<'PHP'
+umask(0077);
+$server = stream_socket_server('unix://relay.sock');
+echo "ready\n";
+$client = stream_socket_accept($server, 5);
+$request = json_decode(fgets($client), true, flags: JSON_THROW_ON_ERROR);
+if ($request['Action'] !== 'sync') {
+    exit(1);
+}
+fwrite($client, json_encode(['Code' => 'ok', 'Name' => '', 'Protocol' => ''])."\n");
+PHP], $dir);
+        try {
+            $this->app->useStoragePath($deep);
+            $peer->start();
+            self::assertTrue($peer->waitUntil(fn ($type, $chunk) => str_contains($chunk, 'ready')));
+            $runtime = new RelayEngine;
+            self::assertTrue($runtime->sync());
+            self::assertSame($cwd, getcwd());
+            self::assertSame(0, $peer->wait());
+            self::assertFalse($runtime->sync());
+            self::assertSame($cwd, getcwd());
+        } finally {
+            $peer->stop();
+            $this->app->useStoragePath($storage);
+            File::deleteDirectory($deep);
+        }
     }
 
     public function test_only_verified_owner_can_view_and_replace_original_text(): void
