@@ -956,13 +956,13 @@ SH
     public function test_relay_inventory_filters_and_paginates_before_opening_a_single_drawer(): void
     {
         $this->actingAs($this->user('owner'));
-        for ($i = 1; $i <= 10; $i++) {
+        for ($i = 1; $i <= 12; $i++) {
             $relay = ConnectionRelay::query()->create(['relay_id' => 'relay-'.$i, 'display_name' => sprintf('Lab %02d', $i), 'local_socks_port' => 47000 + $i] + $this->relayFields());
         }
-        $url = '/admin/settings/connection-relays?search=Lab&protocol=SSH&status=disabled';
-        $this->get($url)->assertOk()->assertSee('1–8 of 10')->assertSee('Manage Lab 08')->assertDontSee('Manage Lab 09')->assertDontSee('Rename Relay');
-        $this->get($url.'&page=2&manage='.$relay->id)->assertOk()->assertSee('9–10 of 10')
-            ->assertSee('Manage Lab 09')->assertDontSee('Manage Lab 01')->assertSee('relay-name-'.$relay->id);
+        $url = '/admin/settings/connection-relays?per_page=10&search=Lab&protocol=SSH&status=disabled';
+        $this->get($url)->assertOk()->assertSee('1–10 of 12')->assertSee('Manage Lab 08')->assertDontSee('Manage Lab 11')->assertDontSee('Rename Relay');
+        $this->get($url.'&page=2&manage='.$relay->id)->assertOk()->assertSee('11–12 of 12')
+            ->assertSee('Manage Lab 11')->assertDontSee('Manage Lab 01')->assertSee('relay-name-'.$relay->id);
         $this->get('/admin/settings/connection-relays?status=enabled')->assertOk()->assertSee('No matching Relays');
 
         $location = $url.'&page=2&manage='.$relay->id;

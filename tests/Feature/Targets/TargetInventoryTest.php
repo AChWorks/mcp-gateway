@@ -78,17 +78,23 @@ final class TargetInventoryTest extends TestCase
         $first = $this->get('/admin/targets');
         $first->assertOk()
             ->assertSee('Site 00001')
-            ->assertSee('Site 00008')
-            ->assertDontSee('Site 00009')
+            ->assertSee('Site 00025')
+            ->assertDontSee('Site 00026')
             ->assertSee('Next');
 
         $second = $this->get('/admin/targets?page=2');
         $second->assertOk()
-            ->assertSee('Site 00009')
-            ->assertSee('Site 00016')
-            ->assertDontSee('Site 00008')
+            ->assertSee('Site 00026')
+            ->assertSee('Site 00050')
+            ->assertDontSee('Site 00025')
             ->assertSee('Previous')
             ->assertSee('Next');
+
+        $large = $this->get('/admin/targets?per_page=100')->assertOk()->assertSee('Site 00100')->assertDontSee('Site 00101');
+        $key = 'rows_targets_'.auth()->id();
+        $large->assertCookie($key, '100');
+        $this->withCookie($key, '100')->get('/admin/targets')->assertOk()->assertSee('Site 00100');
+        $this->get('/admin/targets?per_page=101')->assertOk()->assertDontSee('Site 00101');
 
         $filtered = $this->get('/admin/targets?search=Site%20001&connection_state=connected');
         $filtered->assertOk()

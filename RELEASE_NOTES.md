@@ -1,3 +1,13 @@
+# MCP Gateway v3.12.2
+
+**Stable v3.12.2 — Inventory preferences and AI guidance examples**
+
+- Choose 10, 25, 50 or 100 rows in Targets and Connection Relays. The default is 25. This browser remembers each list separately for your account.
+- Pause and Resume now use SVG icons. Manage opens Relay details without an extra arrow.
+- Add and Edit Target offer four editable AI guidance examples. Replacing existing text requires confirmation. Save the form to apply. Permissions are unchanged.
+
+Back up the application, configuration, keys, storage and database together before updating. No migration or Relay reinstall is required from v3.12.1.
+
 # MCP Gateway v3.12.1
 
 **Stable v3.12.1 — Target routes and compact Relay management**

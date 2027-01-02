@@ -4,7 +4,7 @@
 
 ## Find a route
 
-**Connectivity → Connection Relays** lists eight entries per page. Search by name, ID, protocol or upstream Relay, then narrow the results by protocol or status. **Enabled** permits assignments. **Unavailable** means an enabled Relay is waiting for its upstream route. Use **Test** for a Relay check or **Manage** to inspect assigned Targets, setup and actions. Password prompts appear when you expand the relevant action.
+**Connectivity → Connection Relays** shows 25 rows by default. Choose 10, 25, 50 or 100 rows per page. This browser remembers the choice separately for each account and list for one year. Search by name, ID, protocol or upstream Relay, then narrow the results by protocol or status. **Enabled** permits assignments. **Unavailable** means an enabled Relay is waiting for its upstream route. Use **Test** for a Relay check or **Manage** to inspect assigned Targets, setup and actions. Password prompts appear when you expand the relevant action.
 
 **Targets → Inspect** shows the registered endpoint and selected path. A Reverse SSH listener belongs to the Gateway. Its loopback address is separate from the remote endpoint. Relay names depend on your permissions. Expand a check in the list for recorded evidence and previous results. Check the actual Target after a change. Operations can be paused independently of route verification.
 

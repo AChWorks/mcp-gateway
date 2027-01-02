@@ -32,6 +32,7 @@
                 <option value="{{ $value }}" @selected($filters['check'] === $value)>{{ __($label) }}</option>
             @endforeach
         </select>
+        @include('admin.inventory-size', ['perPage' => $inventory['per_page']])
         <button type="submit" class="button button-secondary">{{ __('Filter') }}</button>
         <details class="route-extra" @if ($filters['connection_state'] || $filters['connector_type'] || $filters['needs_review']) open @endif>
             <summary>{{ __('More filters') }}</summary>
@@ -166,7 +167,7 @@
                                         <details class="target-action-confirm">
                                             <summary class="button button-secondary target-action-button" title="{{ $target->operations_paused ? __('Resume') : __('Pause') }}">
                                                 <span class="sr-only">{{ $target->operations_paused ? __('Resume') : __('Pause') }}</span>
-                                                <span aria-hidden="true">{{ $target->operations_paused ? '▷' : 'Ⅱ' }}</span>
+                                                @include('admin.route-icon', ['icon' => $target->operations_paused ? 'resume' : 'pause'])
                                             </summary>
                                             <div class="target-action-confirm-body">
                                                 <p>{{ $target->operations_paused

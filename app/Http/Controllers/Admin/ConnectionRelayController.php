@@ -60,7 +60,7 @@ final class ConnectionRelayController extends Controller
                 && ($needle === '' || mb_stripos(implode(' ', [$relay->display_name, $relay->relay_id,
                     $relay->protocolLabel(), $parent?->display_name]), $needle) !== false);
         });
-        $perPage = 8;
+        $perPage = InventoryPageSize::resolve($request, 'relays');
         $page = min((int) ($filters['page'] ?? 1), max(1, (int) ceil($matches->count() / $perPage)));
         $selected = $filters['manage'] ?? old('relay_action_id');
         $managed = is_string($selected) && $byId->has($selected) ? ConnectionRelay::query()->find($selected) : null;

@@ -46,6 +46,7 @@
                 <option value="{{ $value }}" @selected(($filters['status'] ?? '') === $value)>{{ __(ucfirst($value)) }}</option>
             @endforeach
         </select>
+        @include('admin.inventory-size')
         <button type="submit" class="button button-secondary">{{ __('Filter') }}</button>
     </form>
     @if ($rows->isEmpty())
@@ -93,7 +94,7 @@
                             @csrf
                             <button class="button route-test" aria-label="{{ __('Test :name', ['name'=>$relay->display_name]) }}" type="submit">@include('admin.route-icon',['icon'=>'test']) {{ __('Test') }}</button>
                         </form>
-                        <a class="button button-secondary" href="{{ $manage }}" aria-label="{{ __('Manage :name', ['name'=>$relay->display_name]) }}">{{ __('Manage') }} ›</a>
+                        <a class="button button-secondary" href="{{ $manage }}" aria-label="{{ __('Manage :name', ['name'=>$relay->display_name]) }}">{{ __('Manage') }}</a>
                     </div></td>
                 </tr>
             @endforeach

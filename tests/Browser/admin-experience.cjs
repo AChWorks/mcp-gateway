@@ -1839,7 +1839,35 @@ async function connectionRelays(browser) {
             }
         }
 
+        const examples = page.locator('[data-guidance-examples]');
+        const guidance = page.locator('#ai_guidance');
+        const saved = await guidance.inputValue();
+        await examples.locator('select').selectOption({index: 1});
+        if (saved.trim()) page.once('dialog', dialog => dialog.accept());
+        await examples.locator('button').click();
+        assert.match(await guidance.inputValue(), /Production server/);
+        assert.equal(await guidance.evaluate(input => input.form.dataset.adminDirty), 'true');
+        page.once('dialog', dialog => dialog.dismiss());
+        await page.getByText('Back to Target', {exact:true}).first().click();
+        assert.match(await guidance.inputValue(), /Production server/);
+        await examples.locator('select').selectOption({index: 2});
+        page.once('dialog', dialog => dialog.dismiss());
+        await examples.locator('button').click();
+        assert.match(await guidance.inputValue(), /Production server/);
+        page.once('dialog', dialog => dialog.accept());
+        await examples.locator('button').click();
+        assert.match(await guidance.inputValue(), /Inspect configuration/);
+        await guidance.fill(saved);
+        assert.equal(await guidance.evaluate(input => input.form.dataset.adminDirty), undefined);
         await page.goto(base + '/admin/settings/connection-relays');
+        const size = page.locator('[name="per_page"]');
+        await size.selectOption('100');
+        await page.waitForURL(/per_page=100/);
+        await page.goto(base + '/admin/targets');
+        assert.equal(await size.inputValue(), '25');
+        await page.goto(base + '/admin/settings/connection-relays');
+        await page.reload();
+        assert.equal(await size.inputValue(), '100');
         const filter = page.locator('[data-route-filters]');
         assert.ok(await filter.locator('input').evaluate(input =>
             Math.abs(input.offsetWidth - input.parentElement.clientWidth) <= 1),
