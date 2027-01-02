@@ -563,8 +563,19 @@ async function mobileAndNative(browser) {
             } else {
                 assert.equal(await run.page.locator('#admin-navigation').isVisible(), true);
             }
+            // With scripting disabled a native navigation can expose the
+            // heading while its blocking stylesheet is still in flight.
+            if (!javaScriptEnabled) {
+                await run.page.route('**/css/admin.css*', async route => {
+                    await new Promise(resolve => setTimeout(resolve, 200));
+                    await route.continue();
+                }, { times: 1 });
+            }
             await nav(run.page, 'Targets', 'Targets');
-            assert.equal(await run.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+            await run.page.waitForLoadState('load');
+            await run.page.evaluate(() => document.fonts.ready.then(() => true));
+            assert.equal(await run.page.locator('.targets-table').evaluate(table => getComputedStyle(table).display), 'block');
+            await assertReflow(run.page, '360px Targets, JS ' + javaScriptEnabled);
             let sharedFrame;
             for (const path of ['/admin/users/create', '/admin/operations', '/admin/oauth-clients']) {
                 await run.page.goto(base + path);
