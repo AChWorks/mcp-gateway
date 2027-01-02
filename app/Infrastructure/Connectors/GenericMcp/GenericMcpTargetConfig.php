@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Model;
 
 /** @property string $target_record_id
  * @property string $endpoint_url
+ * @property bool $verify_tls
  * @property string $auth_mode
  * @property string $binding_id
  * @property string $transport
@@ -29,9 +30,9 @@ final class GenericMcpTargetConfig extends Model
 
     protected $keyType = 'string';
 
-    protected $attributes = ['transport' => 'https'];
+    protected $attributes = ['transport' => 'https', 'verify_tls' => true];
 
-    protected $fillable = ['target_record_id', 'endpoint_url', 'auth_mode', 'binding_id',
+    protected $fillable = ['target_record_id', 'endpoint_url', 'verify_tls', 'auth_mode', 'binding_id',
         'transport', 'ssh_target_record_id', 'ssh_binding', 'private_service'];
 
     protected $hidden = ['ssh_binding', 'private_service'];
@@ -40,7 +41,7 @@ final class GenericMcpTargetConfig extends Model
     {
         // Launcher arguments can contain operator-sensitive configuration.
         // Never include their plaintext in generic model serialization.
-        return ['private_service' => 'encrypted:array'];
+        return ['private_service' => 'encrypted:array', 'verify_tls' => 'boolean'];
     }
 
     public function isPrivate(): bool
@@ -61,6 +62,7 @@ final class GenericMcpTargetConfig extends Model
     public function sameService(self $other): bool
     {
         return $this->transport === $other->transport
+            && $this->verify_tls === $other->verify_tls
             && $this->ssh_target_record_id === $other->ssh_target_record_id
             && $this->ssh_binding === $other->ssh_binding
             && $this->getRawOriginal('private_service') === $other->getRawOriginal('private_service');

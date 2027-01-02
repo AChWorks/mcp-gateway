@@ -3,14 +3,15 @@
     <p class="field-help">{{ __('Register one ArvanCloud product and region API root per Target. Saving stores an encrypted Machine User key, but does not test that key or grant AI clients access.') }}</p>
 
     <div class="field">
-        <label for="arvan-api-base-url">{{ __('API base URL (HTTPS)') }}</label>
+        <label for="arvan-api-base-url">{{ __('API base URL (HTTP or HTTPS)') }}</label>
         <input type="url" id="arvan-api-base-url" name="api_base_url" maxlength="1024" required
             inputmode="url" autocomplete="off" spellcheck="false" value="{{ old('api_base_url') }}"
             placeholder="https://napi.arvancloud.ir/cdn/4.0"
             @error('api_base_url') aria-invalid="true" @enderror
             aria-describedby="arvan-api-base-url-help{{ $errors->has('api_base_url') ? ' arvan-api-base-url-error' : '' }}">
-        <p class="field-help" id="arvan-api-base-url-help">{{ __('Use the published HTTPS API root, not an individual operation URL. The Gateway appends each request path to this base. Different products or regions need separate Targets.') }}</p>
+        <p class="field-help" id="arvan-api-base-url-help">{{ __('Use the published HTTP or HTTPS API root, not an individual operation URL. The Gateway appends each request path to this base. Different products or regions need separate Targets.') }}</p>
         @error('api_base_url')<p class="field-error" role="alert" id="arvan-api-base-url-error">{{ $message }}</p>@enderror
+        @include('admin.targets.partials.web-tls', ['name' => 'api_verify_tls', 'urlName' => 'api_base_url', 'verified' => true])
     </div>
 
     <details class="target-help-details">
@@ -29,6 +30,7 @@
             aria-describedby="arvan-api-spec-url-help{{ $errors->has('api_spec_url') ? ' arvan-api-spec-url-error' : '' }}">
         <p class="field-help" id="arvan-api-spec-url-help">{{ __('Optional public YAML/JSON description for API catalog discovery. It is fetched on demand without your key, and never changes the registered API destination or permissions. Compatible paths work without a catalog.') }}</p>
         @error('api_spec_url')<p class="field-error" role="alert" id="arvan-api-spec-url-error">{{ $message }}</p>@enderror
+        @include('admin.targets.partials.web-tls', ['name' => 'api_spec_verify_tls', 'urlName' => 'api_spec_url', 'verified' => true, 'apiField' => 'api_base_url'])
     </div>
 
     <div class="field">

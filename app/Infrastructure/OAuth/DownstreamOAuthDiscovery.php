@@ -19,24 +19,36 @@ final readonly class DownstreamOAuthDiscovery
 {
     public function __construct(private OutboundTargetPolicy $policy, private SafeHttpClient $http) {}
 
+    public function forWebEndpoint(string $url, bool $verifyCertificate = true): self
+    {
+        return new self($this->policy->forWebEndpoint($url), $this->http->forWebEndpoint($url, $verifyCertificate));
+    }
+
+    private function endpoint(string $url): OAuthEndpoint
+    {
+        $endpoint = OAuthEndpoint::fromUrl($url, allowHttp: true);
+        $this->policy->assertOAuthEndpointSyntax($endpoint);
+
+        return $endpoint;
+    }
+
     public function resource(string $endpoint, ?SafeHttpResponse $challengeResponse, Closure $guard,
         ?LocalSocks5Route $relay = null, ?OutboundHttpBudget $budget = null): DownstreamOAuthResource
     {
         // The supplied URL is the actual enrolled resource request identity.
-        $resourceEndpoint = OAuthEndpoint::fromUrl($endpoint);
-        $this->policy->assertOAuthEndpointSyntax($resourceEndpoint);
-        $challenge = $challengeResponse?->status === 401 ? OAuthBearerChallenge::fromResponse($challengeResponse) : null;
+        $resourceEndpoint = $this->endpoint($endpoint);
+        $challenge = $challengeResponse?->status === 401 ? OAuthBearerChallenge::fromResponse($challengeResponse, allowHttp: true) : null;
         $origin = self::origin($resourceEndpoint);
         $path = (string) parse_url($resourceEndpoint->baseUrl, PHP_URL_PATH);
         $candidates = $challenge?->resourceMetadata !== null
             ? [[$challenge->resourceMetadata, $endpoint]]
-            : [[OAuthEndpoint::fromUrl($origin.'/.well-known/oauth-protected-resource'.$path.
+            : [[$this->endpoint($origin.'/.well-known/oauth-protected-resource'.$path.
                 ($resourceEndpoint->query === null ? '' : '?'.$resourceEndpoint->query)), $endpoint]];
         // MCP explicitly defines root discovery as a fallback. Its resource
         // identity is the origin, not the original path: the caller must
         // review that identity before adopting it, never widen an old grant.
         if ($challenge?->resourceMetadata === null && ($path !== '' || $resourceEndpoint->query !== null)) {
-            $candidates[] = [OAuthEndpoint::fromUrl($origin.'/.well-known/oauth-protected-resource'), $origin];
+            $candidates[] = [$this->endpoint($origin.'/.well-known/oauth-protected-resource'), $origin];
         }
         foreach ($candidates as [$location, $expectedResource]) {
             $response = $this->http->getOAuth($location, $guard, relay: $relay, budget: $budget);
@@ -92,7 +104,7 @@ final readonly class DownstreamOAuthDiscovery
             rtrim($issuer, '/').'/.well-known/openid-configuration',
         ];
         foreach (array_unique($paths) as $url) {
-            $response = $this->http->getOAuth(OAuthEndpoint::fromUrl($url), $guard, relay: $relay, budget: $budget);
+            $response = $this->http->getOAuth($this->endpoint($url), $guard, relay: $relay, budget: $budget);
             if ($response->status !== 200) {
                 continue;
             }
@@ -112,11 +124,10 @@ final readonly class DownstreamOAuthDiscovery
 
     private function issuerEndpoint(string $issuer): OAuthEndpoint
     {
-        $endpoint = OAuthEndpoint::fromUrl($issuer);
+        $endpoint = $this->endpoint($issuer);
         if ($endpoint->query !== null) {
             throw new OutboundRequestException('invalid_oauth_issuer', 'Authorization server issuer cannot contain a query.', [], true);
         }
-        $this->policy->assertOAuthEndpointSyntax($endpoint);
 
         return $endpoint;
     }

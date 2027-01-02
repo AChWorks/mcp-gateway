@@ -380,7 +380,7 @@ final class TargetManagementAdminTest extends TestCase
         $this->actingAs($admin)->get('/admin/targets/'.$ssh->target_id)->assertOk();
     }
 
-    public function test_admin_registration_rejects_unreviewed_connector_and_non_https_or_unsafe_target(): void
+    public function test_admin_registration_rejects_unreviewed_connector_and_non_web_or_unsafe_target(): void
     {
         $this->actingAs($this->user('owner', 'all'));
 
@@ -395,7 +395,7 @@ final class TargetManagementAdminTest extends TestCase
             'connector_type' => 'wp_ai_bridge',
             'target_id' => 'bad-http',
             'display_name' => 'Unreviewed',
-            'base_url' => 'http://wordpress.example.test',
+            'base_url' => 'ftp://wordpress.example.test',
         ])->assertSessionHasErrors('base_url');
 
         $this->post('/admin/targets', [
@@ -407,6 +407,24 @@ final class TargetManagementAdminTest extends TestCase
 
         self::assertSame(0, Target::query()->count());
         self::assertSame(0, WpAiBridgeTargetConfig::query()->count());
+    }
+
+    public function test_wordpress_web_choices_are_saved_per_target(): void
+    {
+        $this->actingAs($this->user('owner', 'all'));
+        foreach (['http' => true, 'https' => false] as $scheme => $expected) {
+            $url = $scheme.'://wordpress.example.test';
+            $this->post('/admin/targets', [
+                'connector_type' => 'wp_ai_bridge',
+                'target_id' => 'wp-'.$scheme,
+                'display_name' => 'WordPress '.$scheme,
+                'base_url' => $url,
+                'wp_verify_tls' => '0',
+            ])->assertAdminRedirect('/admin/targets/wp-'.$scheme);
+            $config = WpAiBridgeTargetConfig::query()->where('base_url', $url)->sole();
+            self::assertSame($expected, $config->verify_tls);
+            self::assertSame($url.'/wp-json/wp-ai-bridge/v1/mcp', $config->mcp_resource_url);
+        }
     }
 
     public function test_wordpress_http_discovery_failures_never_claim_the_request_was_unsent(): void
@@ -660,7 +678,7 @@ final class TargetManagementAdminTest extends TestCase
         ])->assertSessionHasErrors('connector_type');
         $this->post('/admin/targets/preflight', [
             'connector_type' => 'wp_ai_bridge',
-            'base_url' => 'http://wordpress.example.test',
+            'base_url' => 'ftp://wordpress.example.test',
             'ssh_password' => 'DO_NOT_FLASH_PASSWORD',
             'ssh_private_key' => 'DO_NOT_FLASH_PRIVATE_KEY',
             'future_secret' => 'DO_NOT_FLASH_OTHER_SECRET',
@@ -1360,7 +1378,7 @@ A second line.', $target->refresh()->ai_guidance);
     private function metadata(Request $request): PromiseInterface
     {
         $host = (string) parse_url($request->url(), PHP_URL_HOST);
-        $base = 'https://'.$host;
+        $base = (string) parse_url($request->url(), PHP_URL_SCHEME).'://'.$host;
         $path = (string) parse_url($request->url(), PHP_URL_PATH);
 
         if ($path === '/.well-known/oauth-protected-resource'

@@ -10,13 +10,13 @@
     @endif
     <div class="target-subsection" aria-labelledby="rest-check-title">
         <h3 id="rest-check-title">{{ __('Connection checks') }}</h3>
-        <p class="field-help" id="rest-check-help">{{ __('HEAD checks the registered HTTPS endpoint without authentication. A separate GET uses the configured authentication and probe path. Neither check grants operation permissions.') }}</p>
+        <p class="field-help" id="rest-check-help">{{ __('HEAD checks the registered endpoint without authentication. A separate GET uses the configured authentication and probe path. Neither check grants operation permissions.') }}</p>
         @can('targets.test', $target)
             <div class="filter-actions">
                 <form method="post" action="{{ route('admin.targets.test', ['target' => $target->target_id]) }}" aria-describedby="rest-check-help">
                     @csrf
                     <input type="hidden" name="rest_check" value="endpoint">
-                    <button class="button button-secondary" type="submit" @disabled($target->operations_paused)>{{ __('Check HTTPS endpoint (no credential)') }}</button>
+                    <button class="button button-secondary" type="submit" @disabled($target->operations_paused)>{{ str_starts_with($restConfig->base_url, 'http://') ? __('Check HTTP endpoint (no credential)') : __('Check HTTPS endpoint (no credential)') }}</button>
                 </form>
                 @if($restCanVerify)
                     <form method="post" action="{{ route('admin.targets.test', ['target' => $target->target_id]) }}" aria-describedby="rest-check-help">

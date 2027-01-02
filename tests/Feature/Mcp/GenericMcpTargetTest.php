@@ -61,10 +61,37 @@ final class GenericMcpTargetTest extends TestCase
         ]);
     }
 
+    public function test_tls_choice_survives_reload_is_scoped_to_its_target_and_fences_old_bindings(): void
+    {
+        $adapter = app(GenericMcpTargetAdapter::class);
+        $url = 'https://peer.example.test:4040/manage/mcp';
+        $target = $adapter->register([
+            'target_id' => 'tls-test', 'display_name' => 'TLS test', 'mcp_endpoint_url' => $url,
+            'mcp_auth_mode' => 'none', 'mcp_verify_tls' => '0',
+        ]);
+        $config = GenericMcpTargetConfig::forTarget($target);
+        self::assertFalse($config->verify_tls);
+        self::assertTrue(GenericMcpTargetConfig::forTarget($this->register('none'))->verify_tls);
+        $original = $adapter->configurationRevision($target);
+        $input = ['mcp_endpoint_url' => $url, 'mcp_auth_mode' => 'none', 'configuration_revision' => $original];
+        $adapter->updateConfiguration($target, $input);
+        self::assertFalse($config->fresh()->verify_tls);
+        $this->actingAs($this->owner());
+        $this->get('/admin/targets/tls-test/edit')->assertOk()->assertSee('name="mcp_verify_tls"', false);
+        $this->get('/admin/targets/tls-test')->assertOk()->assertSee('Public HTTPS (certificate verification off)');
+        $this->put('/admin/targets/tls-test/configuration', [...$input, 'mcp_verify_tls' => '1',
+            'current_password' => 'Test-only-password-123!',
+        ])->assertSessionHasNoErrors();
+        self::assertTrue($config->fresh()->verify_tls);
+        self::assertNotSame($original, $adapter->configurationRevision($target));
+        self::assertNotSame($config->binding_id, $config->fresh()->binding_id);
+    }
+
     public static function endpointModes(): array
     {
         return [
             'path' => ['https://peer.example.test/mcp/'],
+            'HTTP with explicit port' => ['http://peer.example.test:4040/manage/mcp?tenant=demo'],
             'fixed routing query' => ['https://peer.example.test/mcp/?tenant=a%2fb&tag=one&tag=two'],
         ];
     }

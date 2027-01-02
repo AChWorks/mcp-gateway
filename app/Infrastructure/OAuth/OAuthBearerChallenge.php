@@ -12,7 +12,7 @@ final readonly class OAuthBearerChallenge
     /** @param list<string>|null $scopes */
     private function __construct(public ?OAuthEndpoint $resourceMetadata, public ?array $scopes, public ?string $error) {}
 
-    public static function fromResponse(SafeHttpResponse $response): ?self
+    public static function fromResponse(SafeHttpResponse $response, bool $allowHttp = false): ?self
     {
         $selected = null;
         foreach ($response->headers as $header => $values) {
@@ -21,7 +21,7 @@ final readonly class OAuthBearerChallenge
             }
             foreach ($values as $value) {
                 foreach (self::challenges($value) as $challenge) {
-                    $metadata = isset($challenge['resource_metadata']) ? OAuthEndpoint::fromUrl($challenge['resource_metadata']) : null;
+                    $metadata = isset($challenge['resource_metadata']) ? OAuthEndpoint::fromUrl($challenge['resource_metadata'], $allowHttp) : null;
                     $scopes = isset($challenge['scope']) ? OAuthScopeSet::fromString($challenge['scope']) : null;
                     $error = match ($challenge['error'] ?? null) {
                         'invalid_token', 'invalid_request', 'insufficient_scope' => $challenge['error'],

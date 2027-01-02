@@ -127,7 +127,7 @@ final readonly class DownstreamOAuthProvider
         if (! is_string($metadata[$field])) {
             self::invalid();
         }
-        $endpoint = OAuthEndpoint::fromUrl($metadata[$field]);
+        $endpoint = OAuthEndpoint::fromUrl($metadata[$field], allowHttp: true);
         $policy->assertOAuthEndpointSyntax($endpoint);
 
         return $endpoint;

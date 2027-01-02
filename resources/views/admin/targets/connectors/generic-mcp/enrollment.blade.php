@@ -1,6 +1,6 @@
 <fieldset class="target-form-section" data-connector-panel="generic_mcp" @if($selected !== 'generic_mcp') hidden disabled @endif>
     <legend>{{ __('3. Generic MCP') }}</legend>
-    <p class="field-help">{{ __('Register a compatible MCP server using public HTTPS or a private service of a registered SSH Target. Registration saves connection settings; Test connection checks its live tool catalog without executing a tool.') }}</p>
+    <p class="field-help">{{ __('Register a compatible MCP server using public HTTP, HTTPS or a private service of a registered SSH Target. Registration saves connection settings; Test connection checks its live tool catalog without executing a tool.') }}</p>
     @include('admin.targets.connectors.generic-mcp.fields', ['mcpEditing' => false, 'mcpPrefix' => 'mcp-create'])
     <div class="field" data-generic-mcp-enrollment-password>
         <label for="mcp-create-password">{{ __('Your current Gateway password') }}</label>

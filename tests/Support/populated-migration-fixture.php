@@ -250,6 +250,7 @@ function fixtureInterruptions(): array
         ],
         '0001_01_01_000019_record_ssh_job_capture_budget' => [['alter table ssh_command_jobs add capture_limit_bytes', 1]],
         '0001_01_01_000020_record_ssh_job_stop_receipt' => [['alter table ssh_command_jobs add cancel_stop_acknowledged_at', 1]],
+        '0001_01_01_000027_add_web_transport_preferences' => [['alter table generic_rest_target_configs add verify_tls', 1]],
         '0001_01_01_000026_support_imported_connection_relays' => [['alter table connection_relays add protocol', 1]],
     ];
 }

@@ -18,7 +18,7 @@ final class DownstreamOAuthClientAuthentication
             'private_key_jwt' => ['form' => ['client_id' => $clientId,
                 'client_assertion_type' => GatewayBridgeClientIdentity::ASSERTION_TYPE,
                 'client_assertion' => $signer->downstreamAssertion($clientId,
-                    $audience === 'issuer' ? OAuthEndpoint::fromUrl($issuer) : $endpoint)], 'headers' => []],
+                    $audience === 'issuer' ? OAuthEndpoint::fromUrl($issuer, allowHttp: true) : $endpoint)], 'headers' => []],
             default => throw new \LogicException('Unreachable OAuth client authentication method.'),
         };
     }

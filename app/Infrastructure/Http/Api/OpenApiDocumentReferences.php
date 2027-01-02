@@ -327,7 +327,7 @@ final class OpenApiDocumentReferences
         }
         // A local pointer inherits the registered root's query. This is not
         // permission to select a new query-bearing destination from a schema.
-        if ($uri->getScheme() !== 'https' || $uri->getHost() === '' || $uri->getUserInfo() !== ''
+        if (! in_array($uri->getScheme(), ['https', 'http'], true) || $uri->getHost() === '' || $uri->getUserInfo() !== ''
             || ($uri->getQuery() !== '' && (string) $uri->withFragment('') !== $registeredRoot)) {
             return null;
         }

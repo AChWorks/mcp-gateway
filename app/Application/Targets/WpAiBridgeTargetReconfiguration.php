@@ -42,7 +42,8 @@ final readonly class WpAiBridgeTargetReconfiguration
     public function update(Target $target, array $input, ?Closure $authorize = null): bool
     {
         try {
-            $url = $this->policy->canonicalBaseUrl((string) $input['base_url']);
+            $base = (string) $input['base_url'];
+            $url = $this->policy->forWebEndpoint($base)->canonicalBaseUrl($base);
         } catch (UnsafeOutboundTarget $exception) {
             throw new TargetConnectorFailure(
                 OperationDiagnostics::summary('unsafe_target', $exception->diagnostics()),
@@ -59,7 +60,9 @@ final readonly class WpAiBridgeTargetReconfiguration
             || ! hash_equals((string) $input['configuration_revision'], $this->revision($target))) {
             throw new TargetConnectorFailure(__('The WordPress Target changed since this form was opened. Reload it.'), 'configuration_revision');
         }
-        if ($url === $current->base_url) {
+        $verifyTls = str_starts_with($url, 'http://') || (bool) ($input['wp_verify_tls']
+            ?? ($url === $current->base_url ? $current->verify_tls : true));
+        if ($url === $current->base_url && $verifyTls === $current->verify_tls) {
             return false;
         }
         if (! $this->canChangeOrigin($target)) {
@@ -69,7 +72,7 @@ final readonly class WpAiBridgeTargetReconfiguration
             );
         }
 
-        // Public HTTPS metadata discovery deliberately happens without a DB
+        // Public web metadata discovery deliberately happens without a DB
         // lock; the same strict SSRF, DNS and origin checks as registration.
         try {
             $discovered = $this->discovery->discover($url, fn () => $this->relays->httpRouteForTarget($target), function () use ($target, $input, $authorize): void {
@@ -81,7 +84,7 @@ final readonly class WpAiBridgeTargetReconfiguration
                     || ! $this->canChangeOrigin($fresh)) {
                     throw new TargetConnectorFailure(__('The WordPress Target changed during validation. Reload it.'), 'configuration_revision');
                 }
-            });
+            }, $verifyTls);
         } catch (OutboundRequestException $exception) {
             throw new TargetConnectorFailure(
                 __('The selected Connection Relay is unavailable; no WordPress origin change was saved.'),
@@ -97,7 +100,7 @@ final readonly class WpAiBridgeTargetReconfiguration
         }
 
         try {
-            return DB::transaction(function () use ($target, $input, $discovered, $authorize): bool {
+            return DB::transaction(function () use ($target, $input, $discovered, $authorize, $verifyTls): bool {
                 $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
                 if ($authorize !== null && ! $authorize()) {
                     throw new TargetConnectorFailure(__('This action is unauthorized.'), null, 'forbidden');
@@ -129,6 +132,7 @@ final readonly class WpAiBridgeTargetReconfiguration
 
                 $config->forceFill([
                     'base_url' => $discovered->baseUrl,
+                    'verify_tls' => $verifyTls,
                     'base_url_hash' => $nextHash,
                     'mcp_resource_url' => $discovered->resourceUrl,
                     'oauth_issuer_url' => $discovered->issuerUrl,
@@ -164,6 +168,7 @@ final readonly class WpAiBridgeTargetReconfiguration
     {
         return TargetConfigurationRevision::make($target, [
             'base_url' => $config->base_url,
+            'verify_tls' => $config->verify_tls,
             'mcp_resource_url' => $config->mcp_resource_url,
             'oauth_issuer_url' => $config->oauth_issuer_url,
             'oauth_authorization_url' => $config->oauth_authorization_url,

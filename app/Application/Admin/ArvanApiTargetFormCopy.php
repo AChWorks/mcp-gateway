@@ -12,9 +12,9 @@ final class ArvanApiTargetFormCopy
     public static function messages(): array
     {
         return [
-            'api_base_url.required' => __('Enter the HTTPS API base URL for the selected ArvanCloud product.'),
-            'api_base_url.url' => __('Enter a valid HTTPS API base URL, such as https://napi.arvancloud.ir/cdn/4.0.'),
-            'api_spec_url.url' => __('Enter a valid HTTPS URL for the optional OpenAPI description.'),
+            'api_base_url.required' => __('Enter the HTTP or HTTPS API base URL for the selected ArvanCloud product.'),
+            'api_base_url.url' => __('Enter a valid HTTP or HTTPS API base URL, such as https://napi.arvancloud.ir/cdn/4.0.'),
+            'api_spec_url.url' => __('Enter a valid HTTP or HTTPS URL for the optional OpenAPI description.'),
             'api_probe_path.starts_with' => __('The read-only GET probe path must begin with /, such as /domains.'),
             'api_key.required' => __('Paste the Machine User API key from ArvanCloud.'),
         ];

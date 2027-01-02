@@ -28,7 +28,7 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
             detailRowsView: 'admin.targets.connectors.generic-mcp.detail-rows',
             detailActionsView: 'admin.targets.connectors.generic-mcp.detail-actions',
             recoveryActionsView: 'admin.targets.connectors.generic-mcp.recovery-actions',
-            validationAttributes: ['mcp_endpoint_url' => __('MCP endpoint URL'), 'mcp_auth_mode' => __('Authentication'),
+            validationAttributes: ['mcp_endpoint_url' => __('MCP endpoint URL'), 'mcp_verify_tls' => __('Verify TLS certificate'), 'mcp_auth_mode' => __('Authentication'),
                 'mcp_bearer_token' => __('Bearer token'), 'mcp_transport' => __('Transport'),
                 'mcp_ssh_target' => __('SSH Target'), 'mcp_subsystem' => __('Subsystem name'),
                 'mcp_executable' => __('Executable'), 'mcp_arguments' => __('Arguments'),
@@ -38,7 +38,7 @@ final class GenericMcpTargetAdminPresenter implements TargetConnectorAdminPresen
 
     public function safeOldInputFields(): array
     {
-        return ['mcp_endpoint_url', 'mcp_auth_mode', 'mcp_transport', 'mcp_ssh_target', 'mcp_subsystem', 'mcp_executable', 'mcp_working_directory', 'mcp_socket_kind', 'mcp_remote_socket'];
+        return ['mcp_endpoint_url', 'mcp_verify_tls', 'mcp_auth_mode', 'mcp_transport', 'mcp_ssh_target', 'mcp_subsystem', 'mcp_executable', 'mcp_working_directory', 'mcp_socket_kind', 'mcp_remote_socket'];
     }
 
     public function registrationStatus(): string

@@ -55,14 +55,16 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
     public function registrationRules(): array
     {
         return [
-            'base_url' => ['required', 'string', 'url:https', 'max:2048'],
+            'base_url' => ['required', 'string', 'url:http,https', 'max:2048'],
+            'wp_verify_tls' => ['sometimes', 'boolean'],
         ];
     }
 
     public function preflightRules(): array
     {
         return [
-            'base_url' => ['required', 'string', 'url:https', 'max:2048'],
+            'base_url' => ['required', 'string', 'url:http,https', 'max:2048'],
+            'wp_verify_tls' => ['sometimes', 'boolean'],
         ];
     }
 
@@ -96,6 +98,7 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
                 $input['connection_relay_id'] ?? null,
                 $creator,
                 $authorize,
+                (bool) ($input['wp_verify_tls'] ?? true),
             );
         } catch (ConnectionRelayUnavailable) {
             throw new TargetConnectorFailure(__('The selected Connection Relay is disabled or no longer exists.'), 'connection_relay_id', 'relay_unavailable');
@@ -123,7 +126,8 @@ final readonly class WpAiBridgeTargetAdapter implements TargetBatchBindingContri
     {
         return [
             'configuration_revision' => ['required', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/D'],
-            'base_url' => ['required', 'string', 'url:https', 'max:2048'],
+            'base_url' => ['required', 'string', 'url:http,https', 'max:2048'],
+            'wp_verify_tls' => ['sometimes', 'boolean'],
         ];
     }
 

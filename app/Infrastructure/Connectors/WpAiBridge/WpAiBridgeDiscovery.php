@@ -17,16 +17,18 @@ final class WpAiBridgeDiscovery
     ) {}
 
     /** @param Closure(): ?LocalSocks5Route $resolveRoute */
-    public function discover(string $baseUrl, Closure $resolveRoute, ?Closure $authorize = null): BridgeDiscovery
+    public function discover(string $baseUrl, Closure $resolveRoute, ?Closure $authorize = null, bool $verifyTls = true): BridgeDiscovery
     {
         // Local route rejection is not a downstream metadata observation.
         $relay = $resolveRoute();
         try {
-            $baseUrl = $this->targets->canonicalBaseUrl($baseUrl);
-            $protectedUrl = $this->targets->appendPath($baseUrl, '/.well-known/oauth-protected-resource');
-            $protected = $this->http->get($protectedUrl, relay: $relay, beforeDispatch: $this->guard($resolveRoute, $relay, $authorize));
+            $targets = $this->targets->forWebEndpoint($baseUrl, $verifyTls);
+            $http = $this->http->forWebEndpoint($baseUrl, $verifyTls);
+            $baseUrl = $targets->canonicalBaseUrl($baseUrl);
+            $protectedUrl = $targets->appendPath($baseUrl, '/.well-known/oauth-protected-resource');
+            $protected = $http->get($protectedUrl, relay: $relay, beforeDispatch: $this->guard($resolveRoute, $relay, $authorize));
         } catch (UnsafeOutboundTarget $exception) {
-            throw new BridgeDiscoveryException('unsafe_target', 'The WordPress site is not a safe public HTTPS target.', $exception->diagnostics());
+            throw new BridgeDiscoveryException('unsafe_target', 'The WordPress site is not a valid public HTTP or HTTPS target.', $exception->diagnostics());
         } catch (OutboundRequestException $exception) {
             throw $this->transportFailure($exception);
         }
@@ -60,8 +62,8 @@ final class WpAiBridgeDiscovery
         }
 
         try {
-            $resource = $this->targets->assertSameOrigin($resource, $baseUrl, registeredEndpoint: true)->url;
-            $issuer = $this->targets->canonicalBaseUrl($authorizationServers[0]);
+            $resource = $targets->assertSameOrigin($resource, $baseUrl, registeredEndpoint: true)->url;
+            $issuer = $targets->canonicalBaseUrl($authorizationServers[0]);
         } catch (UnsafeOutboundTarget $exception) {
             throw new BridgeDiscoveryException('incompatible_metadata', 'WP AI Bridge metadata points outside the configured public site origin.', $exception->diagnostics());
         }
@@ -72,8 +74,8 @@ final class WpAiBridgeDiscovery
 
         $relay = $resolveRoute();
         try {
-            $serverUrl = $this->targets->appendPath($issuer, '/.well-known/oauth-authorization-server');
-            $server = $this->http->get($serverUrl, relay: $relay, beforeDispatch: $this->guard($resolveRoute, $relay, $authorize));
+            $serverUrl = $targets->appendPath($issuer, '/.well-known/oauth-authorization-server');
+            $server = $http->get($serverUrl, relay: $relay, beforeDispatch: $this->guard($resolveRoute, $relay, $authorize));
         } catch (UnsafeOutboundTarget $exception) {
             throw new BridgeDiscoveryException('unsafe_target', 'WP AI Bridge authorization metadata target is unsafe.', $exception->diagnostics());
         } catch (OutboundRequestException $exception) {
@@ -118,9 +120,9 @@ final class WpAiBridgeDiscovery
         }
 
         try {
-            $authorizationUrl = $this->targets->assertSameOrigin($authorizationUrl, $baseUrl)->url;
-            $tokenUrl = $this->targets->assertSameOrigin($tokenUrl, $baseUrl, registeredEndpoint: true)->url;
-            $revocationUrl = $this->targets->assertSameOrigin($revocationUrl, $baseUrl, registeredEndpoint: true)->url;
+            $authorizationUrl = $targets->assertSameOrigin($authorizationUrl, $baseUrl)->url;
+            $tokenUrl = $targets->assertSameOrigin($tokenUrl, $baseUrl, registeredEndpoint: true)->url;
+            $revocationUrl = $targets->assertSameOrigin($revocationUrl, $baseUrl, registeredEndpoint: true)->url;
         } catch (UnsafeOutboundTarget $exception) {
             throw new BridgeDiscoveryException('incompatible_metadata', 'WP AI Bridge OAuth endpoints must remain on the configured public site origin.', $exception->diagnostics());
         }

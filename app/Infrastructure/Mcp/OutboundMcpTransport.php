@@ -124,7 +124,7 @@ final readonly class OutboundMcpTransport
         }
 
         try {
-            $response = $this->http->postJson($connection->resourceUrl, $encoded ?? $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
+            $response = $this->clientFor($connection)->postJson($connection->resourceUrl, $encoded ?? $payload, $headers, $responseLimit, $timing, $connection->relay, $beforeDispatch, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
             $connection->observeResponse($response);
 
             return $response;
@@ -666,7 +666,7 @@ final readonly class OutboundMcpTransport
         }
         $started = $timing?->stamp() ?? 0;
         try {
-            $this->http->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
+            $this->clientFor($connection)->delete($connection->resourceUrl, $this->headers($connection), $timing, $connection->relay, $beforeCleanup, $connection->httpBudget, $connection->privateRoute, registeredMcpEndpoint: true);
         } catch (Throwable) {
             // Best effort only; never replace the authoritative operation
             // result or attempt cleanup through a retired connection binding.
@@ -736,5 +736,12 @@ final readonly class OutboundMcpTransport
     {
         return new OutboundMcpFailure($reason, $dispatched ? 'unknown' : 'not_executed', $phase,
             'Downstream MCP message is invalid or incompatible.', ['request_not_sent' => ! $dispatched, ...$details]);
+    }
+
+    private function clientFor(OutboundMcpConnection $connection): SafeHttpClient
+    {
+        return $connection->privateRoute === null
+            ? $this->http->forWebEndpoint($connection->resourceUrl, $connection->verifyCertificate)
+            : $this->http;
     }
 }

@@ -30,6 +30,8 @@ final readonly class DownstreamOAuthBinding
         private Closure $guard,
         public bool $sendResource = true,
         public ?string $resourceIndicator = null,
+        public ?string $webEndpoint = null,
+        public bool $verifyCertificate = true,
     ) {
         $this->scope = DownstreamOAuthGrantScope::forUser($target, $actor);
         $registration->assertCompatible($provider);

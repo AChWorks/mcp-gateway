@@ -1,12 +1,14 @@
-# MCP Gateway v3.12.2
+# MCP Gateway v3.13.0
 
-**Stable v3.12.2 — Inventory preferences and AI guidance examples**
+**Stable v3.13.0 — Web Target transport options and inventory preferences**
 
+- Register HTTP or HTTPS destinations for Generic REST, OpenAPI, ArvanCloud, public Generic MCP and WordPress. HTTPS verifies certificates by default. For self-signed endpoints, clear **Verify TLS certificate** for that destination. Same-origin OpenAPI follows the API choice.
+- HTTP transmits credentials in clear text. Unverified HTTPS cannot authenticate the server. Provider and browser requirements still apply. Existing Targets keep verification enabled.
 - Choose 10, 25, 50 or 100 rows in Targets and Connection Relays. The default is 25. This browser remembers each list separately for your account.
 - Pause and Resume now use SVG icons. Manage opens Relay details without an extra arrow.
 - Add and Edit Target offer four editable AI guidance examples. Replacing existing text requires confirmation. Save the form to apply. Permissions are unchanged.
 
-Back up the application, configuration, keys, storage and database together before updating. No migration or Relay reinstall is required from v3.12.1.
+Back up the application, configuration, keys, storage and database together before updating. Migration 000027 adds transport preferences. Rollback requires the matching backup. No Relay reinstall is required from v3.12.1.
 
 # MCP Gateway v3.12.1
 

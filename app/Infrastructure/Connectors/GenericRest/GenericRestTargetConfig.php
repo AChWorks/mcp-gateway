@@ -8,6 +8,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * @property string $target_record_id
+ * @property bool $verify_tls
+ * @property bool $spec_verify_tls
  * @property string $base_url
  * @property string $auth_mode
  * @property array<string,mixed> $auth_options
@@ -35,7 +37,7 @@ final class GenericRestTargetConfig extends Model
     protected $keyType = 'string';
 
     protected $fillable = [
-        'target_record_id', 'base_url', 'auth_mode', 'auth_options', 'binding_id',
+        'target_record_id', 'base_url', 'verify_tls', 'spec_verify_tls', 'auth_mode', 'auth_options', 'binding_id',
         'spec_url', 'spec_document', 'spec_entrypoint', 'spec_bundle', 'document_auth', 'reference_origins', 'probe_path',
     ];
 
@@ -43,7 +45,7 @@ final class GenericRestTargetConfig extends Model
 
     protected function casts(): array
     {
-        return ['auth_options' => 'array', 'reference_origins' => 'array', 'spec_document' => 'encrypted', 'spec_bundle' => 'encrypted:array', 'document_auth' => 'encrypted:array'];
+        return ['verify_tls' => 'boolean', 'spec_verify_tls' => 'boolean', 'auth_options' => 'array', 'reference_origins' => 'array', 'spec_document' => 'encrypted', 'spec_bundle' => 'encrypted:array', 'document_auth' => 'encrypted:array'];
     }
 
     public static function forTarget(Target $target): ?self
@@ -65,7 +67,7 @@ final class GenericRestTargetConfig extends Model
     public function catalogRevision(): string
     {
         return hash('sha256', json_encode([
-            $this->spec_url, $this->getRawOriginal('spec_document'), $this->spec_entrypoint,
+            $this->spec_url, $this->spec_verify_tls, $this->getRawOriginal('spec_document'), $this->spec_entrypoint,
             $this->getRawOriginal('spec_bundle'), $this->getRawOriginal('document_auth'), $this->reference_origins,
         ], JSON_THROW_ON_ERROR));
     }

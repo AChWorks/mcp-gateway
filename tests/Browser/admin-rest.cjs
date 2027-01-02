@@ -155,6 +155,19 @@ async function documentEditor(page, variant) {
     await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
     await create('rest_spec_source').selectOption('url');
     await create('rest_spec_url').fill('https://rest.browser.test/openapi.json');
+    const tls = page.locator('input[type=checkbox][name=rest_verify_tls]');
+    const docTls = page.locator('input[type=checkbox][name=rest_spec_verify_tls]');
+    assert.equal(await tls.isChecked(), true);
+    if (variant === 'js') {
+        assert.equal(await docTls.isVisible(), false);
+        await create('rest_spec_url').fill('https://rest.browser.test:4040/openapi.json');
+        assert.equal(await docTls.isVisible(), true);
+        await create('rest_spec_url').fill('https://rest.browser.test/openapi.json');
+        await create('rest_base_url').fill('http://rest.browser.test/v1');
+        assert.equal(await tls.isVisible(), false);
+        await create('rest_base_url').fill('https://rest.browser.test/v1');
+    }
+    await tls.uncheck();
     await create('rest_doc_auth_mode').selectOption('api_key');
     await create('rest_doc_key_name').fill('X-Document-Fixture');
     await create('rest_doc_auth_secret').fill('browser-document-value-fixture');
@@ -164,6 +177,7 @@ async function documentEditor(page, variant) {
     await page.waitForURL(url => url.pathname === new URL(target).pathname);
     await page.goto(target + '/edit?section=api-connection');
     await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
+    assert.equal(await tls.isChecked(), false);
     const apiReuse = page.getByLabel('Reuse saved credential for compatible connection changes', {exact: true});
     const docReuse = page.getByLabel('Reuse saved document credential', {exact: true});
     assert.equal(await apiReuse.isChecked(), false);

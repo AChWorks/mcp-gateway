@@ -7,11 +7,35 @@ final class OutboundTargetPolicy
     public function __construct(
         private readonly DnsResolver $dns,
         private readonly PublicIpAddressPolicy $ipPolicy,
+        private readonly ?string $webEndpoint = null,
+        private readonly bool $verifyCertificate = true,
     ) {}
+
+    /** Bind transport choices to one operator-supplied URL, never to discovered links. */
+    public function forWebEndpoint(string $url, bool $verifyCertificate = true): self
+    {
+        $base = explode('?', trim($url), 2)[0];
+        $parts = $this->parseWebUrl($base, 2048, true);
+        $parts['path'] = '';
+
+        return new self($this->dns, $this->ipPolicy, $this->buildUrl($parts, false), $verifyCertificate);
+    }
+
+    public function verifiesCertificate(string $url): bool
+    {
+        if ($this->verifyCertificate || $this->webEndpoint === null) {
+            return true;
+        }
+
+        $parts = $this->parseWebUrl(explode('?', $url, 2)[0], null);
+        $parts['path'] = '';
+
+        return $this->buildUrl($parts, false) !== $this->webEndpoint;
+    }
 
     public function canonicalBaseUrl(string $url): string
     {
-        $parts = $this->parseHttpsUrl($url, 1024);
+        $parts = $this->parseWebUrl($url, 1024);
         $canonical = $this->buildUrl($parts, true);
         $this->resolvePublicAddresses($parts['host']);
 
@@ -53,7 +77,7 @@ final class OutboundTargetPolicy
     /** Syntax only: discovery must not depend on DNS for unselected issuers or optional endpoints. */
     public function assertOAuthEndpointSyntax(OAuthEndpoint $endpoint): void
     {
-        $this->parseHttpsUrl($endpoint->baseUrl, 2048);
+        $this->parseWebUrl($endpoint->baseUrl, 2048);
     }
 
     /** Narrow OAuth-only query support; ordinary connector URL rules are unchanged. */
@@ -102,7 +126,7 @@ final class OutboundTargetPolicy
 
     public function validate(string $url, int $maxLength = 2048, ?int $deadlineNs = null): ValidatedOutboundUrl
     {
-        return $this->validateHttpsUrl($url, $maxLength, $deadlineNs);
+        return $this->validateWebUrl($url, $maxLength, $deadlineNs);
     }
 
     /**
@@ -112,19 +136,19 @@ final class OutboundTargetPolicy
      */
     public function validateApiOperationUrl(string $url, ?int $deadlineNs = null): ValidatedOutboundUrl
     {
-        return $this->validateHttpsUrl($url, null, $deadlineNs);
+        return $this->validateWebUrl($url, null, $deadlineNs);
     }
 
-    private function validateHttpsUrl(string $url, ?int $maxLength, ?int $deadlineNs): ValidatedOutboundUrl
+    private function validateWebUrl(string $url, ?int $maxLength, ?int $deadlineNs): ValidatedOutboundUrl
     {
-        $parts = $this->parseHttpsUrl($url, $maxLength);
+        $parts = $this->parseWebUrl($url, $maxLength);
         $canonical = $this->buildUrl($parts, false);
         $addresses = $this->resolvePublicAddresses($parts['host'], $deadlineNs);
 
         return new ValidatedOutboundUrl(
             $canonical,
             $parts['host'],
-            $parts['port'] ?? 443,
+            $parts['port'],
             $addresses,
         );
     }
@@ -135,7 +159,7 @@ final class OutboundTargetPolicy
             throw new UnsafeOutboundTarget('Outbound metadata path is invalid.', 'invalid_path');
         }
 
-        $parts = $this->parseHttpsUrl($canonicalBaseUrl, 1024);
+        $parts = $this->parseWebUrl($canonicalBaseUrl, 1024);
         $basePath = rtrim($parts['path'], '/');
         $parts['path'] = $basePath.$absolutePath;
 
@@ -145,10 +169,10 @@ final class OutboundTargetPolicy
     public function assertSameOrigin(string $url, string $canonicalBaseUrl, bool $registeredEndpoint = false): ValidatedOutboundUrl
     {
         $candidate = $registeredEndpoint ? $this->validateRegisteredEndpointUrl($url) : $this->validate($url);
-        $base = $this->parseHttpsUrl($canonicalBaseUrl, 1024);
-        $basePort = $base['port'] ?? 443;
+        $base = $this->parseWebUrl($canonicalBaseUrl, 1024);
+        $basePort = $base['port'];
 
-        if (! hash_equals($base['host'], $candidate->host) || $basePort !== $candidate->port) {
+        if ($base['scheme'] !== parse_url($candidate->url, PHP_URL_SCHEME) || ! hash_equals($base['host'], $candidate->host) || $basePort !== $candidate->port) {
             throw new UnsafeOutboundTarget('Outbound metadata points to a different origin.', 'origin_mismatch');
         }
 
@@ -156,9 +180,9 @@ final class OutboundTargetPolicy
     }
 
     /**
-     * @return array{host:string,port?:int,path:string}
+     * @return array{scheme:string,host:string,port:int,path:string}
      */
-    private function parseHttpsUrl(string $url, ?int $maxLength): array
+    private function parseWebUrl(string $url, ?int $maxLength, bool $registering = false): array
     {
         $url = trim($url);
         if ($url === '' || ($maxLength !== null && strlen($url) > $maxLength) || preg_match('/[\x00-\x20\x7f]/', $url) === 1) {
@@ -170,7 +194,8 @@ final class OutboundTargetPolicy
             throw new UnsafeOutboundTarget('Outbound target URL is malformed.', 'invalid_url');
         }
 
-        if (strtolower((string) ($parts['scheme'] ?? '')) !== 'https') {
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if ($scheme !== 'https' && ($scheme !== 'http' || (! $registering && $this->webEndpoint === null))) {
             throw new UnsafeOutboundTarget('Outbound targets must use HTTPS.', 'https_required');
         }
         if (isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
@@ -189,8 +214,8 @@ final class OutboundTargetPolicy
             }
         }
 
-        $port = isset($parts['port']) ? (int) $parts['port'] : null;
-        if ($port !== null && $port < 1) {
+        $port = $parts['port'] ?? ($scheme === 'http' ? 80 : 443);
+        if ($port < 1) {
             throw new UnsafeOutboundTarget('Outbound target port is invalid.');
         }
 
@@ -205,11 +230,12 @@ final class OutboundTargetPolicy
             }
         }
 
-        return array_filter([
-            'host' => $host,
-            'port' => $port,
-            'path' => $path,
-        ], static fn (mixed $value): bool => $value !== null);
+        $parsed = compact('scheme', 'host', 'port', 'path');
+        if ($scheme === 'http' && ! $registering && $this->buildUrl([...$parsed, 'path' => ''], false) !== $this->webEndpoint) {
+            throw new UnsafeOutboundTarget('HTTP origin differs from the registered destination.', 'origin_mismatch');
+        }
+
+        return $parsed;
     }
 
     private function validDnsName(string $host): bool
@@ -228,17 +254,17 @@ final class OutboundTargetPolicy
         return true;
     }
 
-    /** @param array{host:string,port?:int,path:string} $parts */
+    /** @param array{scheme:string,host:string,port:int,path:string} $parts */
     private function buildUrl(array $parts, bool $base): string
     {
         $host = str_contains($parts['host'], ':') ? '['.$parts['host'].']' : $parts['host'];
-        $port = isset($parts['port']) && $parts['port'] !== 443 ? ':'.$parts['port'] : '';
+        $port = $parts['port'] !== ($parts['scheme'] === 'http' ? 80 : 443) ? ':'.$parts['port'] : '';
         $path = $parts['path'];
         if ($base) {
             $path = rtrim($path, '/');
         }
 
-        return 'https://'.$host.$port.$path;
+        return $parts['scheme'].'://'.$host.$port.$path;
     }
 
     /** @return list<string> */

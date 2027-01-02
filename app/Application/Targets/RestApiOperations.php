@@ -275,9 +275,9 @@ final readonly class RestApiOperations
                 $dispatched = true;
             };
             $response = $registeredProbe
-                ? $this->transport->probe($config->base_url, $path, $wire['query'],
+                ? $this->transport->forWebEndpoint($config->base_url, $config->verify_tls)->probe($config->base_url, $path, $wire['query'],
                     trustedHeaders: $wire['headers'], relay: $route, beforeDispatch: $dispatch)
-                : $this->transport->request(
+                : $this->transport->forWebEndpoint($config->base_url, $config->verify_tls)->request(
                     $config->base_url, $method, $path, $wire['query'], $arguments['body_json'] ?? null, $wire['headers'],
                     $arguments['body_text'] ?? null, $arguments['content_type'] ?? null, $forms, $files,
                     relay: $route, beforeDispatch: $dispatch, bodyBase64: $arguments['body_base64'] ?? null, serializedForm: $serializedForm,

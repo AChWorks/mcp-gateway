@@ -17,6 +17,11 @@ final readonly class ApiHttpTransport
 {
     public function __construct(private SafeHttpClient $http, private ApiHttpBudgets $budgets) {}
 
+    public function forWebEndpoint(string $url, bool $verifyCertificate = true): self
+    {
+        return new self($this->http->forWebEndpoint($url, $verifyCertificate), $this->budgets);
+    }
+
     /**
      * @param  array<string, mixed>|ApiWireParameters  $query
      * @param  array<string, string>  $trustedHeaders  Connector-owned only.
@@ -213,7 +218,7 @@ final readonly class ApiHttpTransport
 
     private static function assertRegisteredBase(string $registeredBase): void
     {
-        if (preg_match('/^https:\/\//i', $registeredBase) !== 1
+        if (preg_match('/^https?:\/\//i', $registeredBase) !== 1
             || parse_url($registeredBase, PHP_URL_QUERY) !== null
             || parse_url($registeredBase, PHP_URL_FRAGMENT) !== null) {
             throw new OutboundRequestException('invalid_input', 'Registered API endpoint is invalid.', [], true);

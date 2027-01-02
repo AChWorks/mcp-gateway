@@ -49,6 +49,21 @@ final class OutboundTargetPolicyTest extends TestCase
         }
     }
 
+    public function test_web_choices_are_scoped_to_the_registered_origin(): void
+    {
+        $policy = $this->policy(['api.example.test' => ['1.1.1.1']]);
+        $http = $policy->forWebEndpoint('http://API.example.test:80/manage');
+        self::assertSame('http://api.example.test/manage', $http->canonicalBaseUrl('http://api.example.test:80/manage/'));
+        self::assertSame(80, $http->validate('http://api.example.test')->port);
+        $tls = $policy->forWebEndpoint('https://api.example.test:4040/manage', false);
+        self::assertFalse($tls->verifiesCertificate('https://api.example.test:4040/openapi.json?version=1'));
+        self::assertTrue($tls->verifiesCertificate('https://api.example.test'));
+        self::assertTrue($tls->verifiesCertificate('https://other.example.test:4040'));
+        self::assertTrue($policy->verifiesCertificate('https://api.example.test:4040'));
+        $this->expectException(UnsafeOutboundTarget::class);
+        $http->validate('http://api.example.test:4040');
+    }
+
     public function test_private_or_mixed_dns_answers_fail_closed(): void
     {
         $policy = $this->policy([

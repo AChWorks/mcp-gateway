@@ -5,7 +5,7 @@
 @endphp
 @if (! $canChangeWordpressOrigin)
     <div class="alert alert-caution" role="status">
-        {{ __('WordPress OAuth is still connected or pending. First use Disconnect WordPress from Target details and wait for confirmed remote token revocation/recovery. Only then can the HTTPS origin change safely. Your users and group assignments stay intact.') }}
+        {{ __('WordPress OAuth is still connected or pending. First use Disconnect WordPress from Target details and wait for confirmed remote token revocation/recovery. Only then can the WordPress origin change safely. Your users and group assignments stay intact.') }}
     </div>
 @else
     <form class="form-stack" method="post"
@@ -16,11 +16,12 @@
         @error('configuration_revision')<p class="form-error" role="alert" id="wp-configuration-revision-error">{{ $message }}</p>@enderror
         @error('configuration')<p class="form-error" role="alert" id="wp-configuration-error">{{ $message }}</p>@enderror
         <div class="field">
-            <label for="wp_edit_origin">{{ __('WordPress public HTTPS URL') }}</label>
+            <label for="wp_edit_origin">{{ __('WordPress public HTTP or HTTPS URL') }}</label>
             <input id="wp_edit_origin" name="base_url" type="url" maxlength="2048" required inputmode="url"
                 value="{{ old('base_url', $wpConfig->base_url) }}" @error('base_url') aria-invalid="true" @enderror aria-describedby="wp-edit-origin-help{{ $errors->has('base_url') ? ' wp_edit_origin-error' : '' }}">
-            <p class="field-help" id="wp-edit-origin-help">{{ __('The new HTTPS origin is independently discovered and validated. Existing OAuth credentials are never reused; authorize WordPress again afterward.') }}</p>
+            <p class="field-help" id="wp-edit-origin-help">{{ __('The new WordPress origin is independently discovered and validated. Existing OAuth credentials are never reused; authorize WordPress again afterward.') }}</p>
             @error('base_url')<p class="form-error" role="alert" id="wp_edit_origin-error">{{ $message }}</p>@enderror
+            @include('admin.targets.partials.web-tls', ['name' => 'wp_verify_tls', 'urlName' => 'base_url', 'verified' => $wpConfig->verify_tls ?? true])
         </div>
         <div class="field">
             <label for="wp_config_owner_password">{{ __('Your current Gateway password') }}</label>

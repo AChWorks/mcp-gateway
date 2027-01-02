@@ -33,6 +33,7 @@ final class GenericMcpTargetVault
             'connector_type' => $target->connector_type,
             'endpoint_url' => $config->endpoint_url,
             'binding_id' => $config->binding_id,
+            ...($config->verify_tls ? [] : ['verify_tls' => false]),
             ...($config->isPrivate() ? ['transport' => $config->transport,
                 'ssh_target_record_id' => $config->ssh_target_record_id, 'ssh_binding' => $config->ssh_binding,
                 'service' => hash('sha256', json_encode($config->service()->toArray(), JSON_THROW_ON_ERROR))] : []),
@@ -62,6 +63,9 @@ final class GenericMcpTargetVault
             $payload = json_decode(Crypt::decryptString((string) $credential->encrypted_payload), true, 16, JSON_THROW_ON_ERROR);
         } catch (Throwable) {
             throw new RuntimeException('MCP credential cannot be decrypted.');
+        }
+        if (($payload['verify_tls'] ?? true) !== $config->verify_tls) {
+            throw new RuntimeException('MCP credential binding is invalid.');
         }
         foreach ($identity as $key => $value) {
             if (($payload[$key] ?? null) !== $value) {

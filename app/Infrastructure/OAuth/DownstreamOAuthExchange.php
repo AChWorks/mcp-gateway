@@ -23,6 +23,11 @@ final readonly class DownstreamOAuthExchange
 {
     public function __construct(private SafeHttpClient $http) {}
 
+    public function forWebEndpoint(string $url, bool $verifyCertificate = true): self
+    {
+        return new self($this->http->forWebEndpoint($url, $verifyCertificate));
+    }
+
     /**
      * @param  array<string,scalar|null>  $form
      * @param  Closure(): array{form:array<string,scalar|null>,headers:array<string,string>}  $authenticate

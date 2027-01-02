@@ -179,6 +179,52 @@ final class RestApiConnectorTest extends TestCase
         }
     }
 
+    public function test_http_panel_and_same_origin_document_share_registered_transport(): void
+    {
+        $base = 'http://api.example.test:4040/manage';
+        $owner = $this->owner();
+        $this->actingAs($owner)->post('/admin/targets', $this->input([
+            'connector_type' => 'generic_rest', 'rest_auth_mode' => 'bearer', 'rest_auth_secret' => 'fixture-only',
+            'rest_base_url' => $base, 'rest_probe_path' => '/panel/api/server/status',
+            'rest_spec_source' => 'url', 'rest_spec_url' => $base.'/panel/api/openapi.json',
+            'rest_doc_auth_mode' => 'api_credentials', 'current_password' => 'CorrectHorse!234',
+        ]))->assertAdminRedirect('/admin/targets/rest-fixture');
+        $target = Target::query()->sole();
+        Http::fake(function (Request $request) use ($base) {
+            self::assertTrue($request->hasHeader('Authorization', 'Bearer fixture-only'));
+            if ($request->url() === $base.'/panel/api/openapi.json') {
+                return Http::response(['openapi' => '3.0.0', 'paths' => ['/panel/api/server/status' => ['get' => ['summary' => 'Status']]]]);
+            }
+            self::assertSame($base.'/panel/api/server/status', $request->url());
+
+            return Http::response(['ok' => true]);
+        });
+        app(GenericRestTargetAdapter::class)->test($target);
+        $ops = app(RestApiOperations::class);
+        $catalog = $ops->catalog($owner, $target->target_id);
+        self::assertTrue($catalog['ok'], json_encode($catalog));
+        $result = $ops->execute($owner, $target->target_id, 'GET', '/panel/api/server/status');
+        self::assertTrue($result['ok'], json_encode($result));
+        Http::assertSentCount(3);
+    }
+
+    public function test_same_origin_openapi_inherits_tls_but_a_different_port_does_not(): void
+    {
+        $base = 'https://api.example.test:4040/manage';
+        [$target] = $this->fixture(['rest_base_url' => $base, 'rest_verify_tls' => '0',
+            'rest_spec_source' => 'url', 'rest_spec_url' => $base.'/panel/api/openapi.json']);
+        $config = GenericRestTargetConfig::forTarget($target);
+        self::assertFalse($config->verify_tls);
+        self::assertFalse($config->spec_verify_tls);
+        $adapter = app(GenericRestTargetAdapter::class);
+        $adapter->updateConfiguration($target, $this->input(['configuration_revision' => $adapter->configurationRevision($target),
+            'rest_base_url' => $base, 'rest_verify_tls' => '0', 'rest_spec_source' => 'url',
+            'rest_spec_url' => 'https://api.example.test:4041/openapi.json']));
+        $config->refresh();
+        self::assertFalse($config->verify_tls);
+        self::assertTrue($config->spec_verify_tls);
+    }
+
     public function test_direct_request_without_catalog_preserves_wire_parameters_and_secret_binding(): void
     {
         [$target, $owner] = $this->fixture(['rest_auth_mode' => 'api_key', 'rest_auth_secret' => 'fixture-secret',

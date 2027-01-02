@@ -33,7 +33,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Sleep;
 use RuntimeException;
 
-/** @phpstan-type RoutingSnapshot array{resource_url:string,access_token:string,relay:?LocalSocks5Route,target_record_id:string,transport_revision:int,credential_dispatch:string,revocation_intent_id:?string} */
+/** @phpstan-type RoutingSnapshot array{verify_tls:bool,resource_url:string,access_token:string,relay:?LocalSocks5Route,target_record_id:string,transport_revision:int,credential_dispatch:string,revocation_intent_id:?string} */
 final readonly class WpAiBridgeTargetConnectionService
 {
     // A confirmed pre-rotation Bridge client-auth failure can be retried on a
@@ -68,7 +68,8 @@ final readonly class WpAiBridgeTargetConnectionService
         try {
             $discovery = $this->discovery->discover(
                 $configuration->base_url, fn () => $this->relays->httpRouteAtEpoch($recordId, $routeEpoch),
-                $this->discoveryGuard($target, (string) $configuration->base_url, $authorize, false),
+                $this->discoveryGuard($target, $configuration, $authorize, false),
+                (bool) $configuration->verify_tls,
             );
         } catch (OutboundRequestException $exception) {
             $this->recordDiscoveryFailure($target, $attempt, (string) $configuration->base_url, $exception->reason, true, $authorize);
@@ -98,6 +99,7 @@ final readonly class WpAiBridgeTargetConnectionService
             $current = $this->configuration((string) $locked->getKey());
 
             if ((int) ($locked->getAttribute('transport_revision') ?? 0) !== $routeEpoch
+                || (bool) $current->verify_tls !== (bool) $configuration->verify_tls
                 || (string) $current->base_url !== (string) $configuration->base_url
                 || ! hash_equals((string) $current->base_url, $discovery->baseUrl)) {
                 throw new WpAiBridgeTargetConnectionException('target_changed', 'The WordPress Target origin changed during discovery.');
@@ -214,7 +216,7 @@ final readonly class WpAiBridgeTargetConnectionService
         // automatically retry an ambiguous authorization-code exchange.
         try {
             $relay = $this->relays->httpRouteAtEpoch($recordId, $claim['route_epoch']);
-            $response = $this->postOAuthForm($claim['context']['token_url'], [
+            $response = $this->postOAuthForm($recordId, $claim['context']['token_url'], [
                 'grant_type' => 'authorization_code',
                 'code' => $code,
                 'client_id' => $claim['context']['client_id'],
@@ -408,7 +410,7 @@ final readonly class WpAiBridgeTargetConnectionService
                     }
 
                     return [
-                        'ready' => true, 'resource_url' => $secret['resource_url'],
+                        'ready' => true, 'resource_url' => $secret['resource_url'], 'verify_tls' => (bool) $config->verify_tls,
                         'access_token' => $secret['access_token'],
                         'credential_dispatch' => $credential->dispatchFingerprint(),
                         'route_epoch' => (int) $locked->transport_revision,
@@ -429,7 +431,7 @@ final readonly class WpAiBridgeTargetConnectionService
             if ($intent === null && $accessStillValid
                 && (! $renewIfDue || ($dueAt !== null && $dueAt > time()))) {
                 return [
-                    'ready' => true, 'resource_url' => $secret['resource_url'],
+                    'ready' => true, 'resource_url' => $secret['resource_url'], 'verify_tls' => (bool) $config->verify_tls,
                     'access_token' => $secret['access_token'],
                     'credential_dispatch' => $credential->dispatchFingerprint(),
                     'route_epoch' => (int) ($locked->getAttribute('transport_revision') ?? 0),
@@ -505,7 +507,7 @@ final readonly class WpAiBridgeTargetConnectionService
             }
 
             return [
-                'ready' => false,
+                'ready' => false, 'verify_tls' => (bool) $config->verify_tls,
                 'identity' => $identity, 'budget' => $budget, 'attempt' => $attempt, 'operation' => $operation, 'delayed' => $delayed,
                 'resource_url' => $secret['resource_url'],
                 'refresh_token' => $secret['refresh_token'],
@@ -524,6 +526,7 @@ final readonly class WpAiBridgeTargetConnectionService
         }
         if (($plan['ready'] ?? false) === true) {
             return [
+                'verify_tls' => $plan['verify_tls'],
                 'resource_url' => $plan['resource_url'], 'access_token' => $plan['access_token'],
                 'credential_dispatch' => $plan['credential_dispatch'], 'revocation_intent_id' => null,
                 'relay' => $this->relays->httpRouteAtEpoch($recordId, $plan['route_epoch']),
@@ -536,6 +539,7 @@ final readonly class WpAiBridgeTargetConnectionService
 
         return [
             ...$context,
+            'verify_tls' => $plan['verify_tls'],
             'revocation_intent_id' => null,
             'relay' => $this->relays->httpRouteAtEpoch($recordId, $plan['identity']->routeEpoch),
             'target_record_id' => $recordId,
@@ -567,9 +571,10 @@ final readonly class WpAiBridgeTargetConnectionService
             ->where('target_credentials.purpose', WpAiBridgeTargetVault::PURPOSE)
             ->first(['target_credentials.*', 't.connection_state as current_state',
                 't.operations_paused as current_pause', 't.transport_revision as current_route',
-                'config.mcp_resource_url as current_resource', 'meta.access_expires_at as current_expiry',
+                'config.verify_tls as current_tls', 'config.mcp_resource_url as current_resource', 'meta.access_expires_at as current_expiry',
                 'revoke.id as revoke_id', 'revoke.phase as revoke_phase', 'refresh.id as refresh_id']);
         if ($credential === null
+            || (bool) $credential->getAttribute('current_tls') !== $routing['verify_tls']
             || (int) $credential->getAttribute('current_route') !== $routing['transport_revision']
             || ! hash_equals((string) $credential->getAttribute('current_resource'), $routing['resource_url'])) {
             throw new WpAiBridgeTargetConnectionException('target_changed', 'WordPress Target binding changed before dispatch.');
@@ -838,7 +843,7 @@ final readonly class WpAiBridgeTargetConnectionService
             // Exact old token + client + resource is the WP Bridge's bounded
             // legacy recovery identity. A late claim also requires the operation ID.
             $relay = $this->relays->httpRouteAtEpoch($recordId, $plan['identity']->routeEpoch);
-            $response = $this->postOAuthForm($plan['token_url'], [
+            $response = $this->postOAuthForm($recordId, $plan['token_url'], [
                 'grant_type' => $plan['delayed'] ? 'urn:wp-ai-bridge:grant:refresh-recovery' : 'refresh_token',
                 ...($plan['operation'] === null ? [] : ['wpai_refresh_id' => $plan['operation']]),
                 'refresh_token' => $plan['refresh_token'],
@@ -1367,7 +1372,7 @@ final readonly class WpAiBridgeTargetConnectionService
                 }
                 $routeEpoch = (int) $currentRoute->transport_revision;
                 $relay = $this->relays->httpRouteAtEpoch($id, $routeEpoch);
-                $response = $this->postOAuthForm((string) $plan['revocation_url'], [
+                $response = $this->postOAuthForm($id, (string) $plan['revocation_url'], [
                     'token' => $plan['tokens'][$index],
                 ], relay: $relay, beforeDispatch: function () use ($id, $plan, $index, $authorize, $relay, $routeEpoch): void {
                     if ($authorize !== null && ! $authorize()) {
@@ -1544,6 +1549,7 @@ final readonly class WpAiBridgeTargetConnectionService
             return [
                 'credential_id' => (string) $credential->getKey(),
                 'generation' => (int) $metadata->generation,
+                'verify_tls' => (bool) $config->verify_tls,
                 'resource_url' => (string) $secret['resource_url'],
                 'access_token' => (string) $secret['access_token'],
                 'credential_dispatch' => $credential->dispatchFingerprint(),
@@ -1553,6 +1559,7 @@ final readonly class WpAiBridgeTargetConnectionService
 
         try {
             $verifyCatalog([
+                'verify_tls' => $snapshot['verify_tls'],
                 'resource_url' => $snapshot['resource_url'],
                 'access_token' => $snapshot['access_token'],
                 'credential_dispatch' => $snapshot['credential_dispatch'], 'revocation_intent_id' => $intentId,
@@ -1672,7 +1679,8 @@ final readonly class WpAiBridgeTargetConnectionService
         try {
             $found = $this->discovery->discover(
                 $configuration->base_url, fn () => $this->relays->httpRouteAtEpoch($recordId, $routeEpoch),
-                $this->discoveryGuard($target, (string) $configuration->base_url, $authorize, true),
+                $this->discoveryGuard($target, $configuration, $authorize, true),
+                (bool) $configuration->verify_tls,
             );
             if (! hash_equals((string) $configuration->base_url, $found->baseUrl)) {
                 throw new BridgeDiscoveryException('target_changed', 'Canonical WordPress origin changed.');
@@ -1689,6 +1697,7 @@ final readonly class WpAiBridgeTargetConnectionService
         $this->withLockedTarget($recordId, function (Target $locked) use ($configuration, $routeEpoch, $target, $attempt, $authorize): void {
             $current = $this->configuration((string) $locked->getKey());
             if ((int) ($locked->getAttribute('transport_revision') ?? 0) !== $routeEpoch
+                || (bool) $current->verify_tls !== (bool) $configuration->verify_tls
                 || $current->base_url !== $configuration->base_url
                 || ($authorize !== null && ($locked->operations_paused || ! $authorize()))
                 || ! TargetCheckEvidence::isCurrentLocked($target, $locked, TargetCheckEvidence::WORDPRESS_METADATA, $attempt)) {
@@ -1720,15 +1729,17 @@ final readonly class WpAiBridgeTargetConnectionService
     }
 
     /** @return Closure():void */
-    private function discoveryGuard(Target $target, string $baseUrl, ?Closure $authorize, bool $test): Closure
+    private function discoveryGuard(Target $target, object $configuration, ?Closure $authorize, bool $test): Closure
     {
-        return function () use ($target, $baseUrl, $authorize, $test): void {
+        return function () use ($target, $configuration, $authorize, $test): void {
             if ($authorize !== null && ! $authorize()) {
                 throw new WpAiBridgeTargetConnectionException('forbidden', 'WordPress control authority changed.');
             }
             $current = Target::query()->find($target->getKey());
+            $settings = $this->configuration((string) $target->getKey());
             if (! $current instanceof Target || $current->connector_type !== 'wp_ai_bridge'
-                || ! hash_equals($baseUrl, (string) $this->configuration((string) $target->getKey())->base_url)) {
+                || (bool) $settings->verify_tls !== (bool) $configuration->verify_tls
+                || ! hash_equals((string) $configuration->base_url, (string) $settings->base_url)) {
                 throw new WpAiBridgeTargetConnectionException('target_changed', 'WordPress Target changed before discovery.');
             }
             $this->assertCurrentRoute($target, $current);
@@ -1926,15 +1937,21 @@ final readonly class WpAiBridgeTargetConnectionService
      *
      * @param  array<string, scalar|null>  $form
      */
-    private function postOAuthForm(string $url, array $form, ?LocalSocks5Route $relay, Closure $beforeDispatch, ?OperationTiming $timing = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
+    private function postOAuthForm(string $recordId, string $url, array $form, ?LocalSocks5Route $relay, Closure $beforeDispatch, ?OperationTiming $timing = null, ?OutboundHttpBudget $budget = null): SafeHttpResponse
     {
         try {
-            $endpoint = OAuthEndpoint::fromUrl($url);
+            $config = $this->configuration($recordId);
+            $base = (string) $config->base_url;
+            $this->assertStoredSameOrigin($url, $base);
+            $endpoint = OAuthEndpoint::fromUrl($url, allowHttp: str_starts_with($base, 'http://'));
+            $exchange = $this->oauthExchange->forWebEndpoint($base, (bool) $config->verify_tls);
+        } catch (WpAiBridgeTargetConnectionException $exception) {
+            throw new OutboundRequestException($exception->reason, 'WordPress OAuth binding changed.', [], true);
         } catch (UnsafeOutboundTarget $exception) {
             throw new OutboundRequestException('unsafe_target', 'WordPress OAuth endpoint failed outbound security policy.', $exception->diagnostics(), true);
         }
 
-        return $this->oauthExchange->postForm($endpoint, $form, fn (): array => [
+        return $exchange->postForm($endpoint, $form, fn (): array => [
             'form' => [
                 'client_assertion_type' => GatewayBridgeClientIdentity::ASSERTION_TYPE,
                 'client_assertion' => $this->identity->downstreamAssertion($this->identity->clientId(), $endpoint),
@@ -2005,12 +2022,14 @@ final readonly class WpAiBridgeTargetConnectionService
     {
         $url = parse_url($endpoint);
         $base = parse_url($baseUrl);
+        $scheme = strtolower((string) ($base['scheme'] ?? ''));
+        $defaultPort = $scheme === 'https' ? 443 : 80;
         if (! is_array($url) || ! is_array($base)
-            || strtolower((string) ($url['scheme'] ?? '')) !== 'https'
-            || strtolower((string) ($base['scheme'] ?? '')) !== 'https'
+            || ! in_array($scheme, ['http', 'https'], true)
+            || strtolower((string) ($url['scheme'] ?? '')) !== $scheme
             || (string) ($url['host'] ?? '') === ''
             || ! hash_equals(strtolower((string) $base['host']), strtolower((string) $url['host']))
-            || (int) ($base['port'] ?? 443) !== (int) ($url['port'] ?? 443)
+            || (int) ($base['port'] ?? $defaultPort) !== (int) ($url['port'] ?? $defaultPort)
             || isset($url['user']) || isset($url['pass'])
             || isset($url['fragment'])) {
             throw new WpAiBridgeTargetConnectionException('target_changed', 'WordPress remote credential endpoint no longer matches its approved origin.');

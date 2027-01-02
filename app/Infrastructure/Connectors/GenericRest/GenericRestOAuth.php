@@ -64,7 +64,7 @@ final readonly class GenericRestOAuth
             self::fail('oauth_target_unavailable', 'Select an OAuth authentication mode first.');
         }
 
-        return $this->discovery->issuerMetadata($issuer,
+        return $this->discovery->forWebEndpoint($config->base_url, $config->verify_tls)->issuerMetadata($issuer,
             $this->authority->guard($target, $config, $route, $authorize, allowPaused: true),
             $route, $this->budget());
     }
@@ -97,8 +97,8 @@ final readonly class GenericRestOAuth
         $route = $this->authority->route($target);
         $guard = $this->authority->guard($target, $config, $route, $authorize, allowPaused: true);
         $guard();
-        $issuerEndpoint = OAuthEndpoint::fromUrl($issuer);
-        $this->policy->assertOAuthEndpointSyntax($issuerEndpoint);
+        $issuerEndpoint = OAuthEndpoint::fromUrl($issuer, allowHttp: true);
+        $this->policy->forWebEndpoint($config->base_url, $config->verify_tls)->assertOAuthEndpointSyntax($issuerEndpoint);
         if ($issuerEndpoint->query !== null || ($metadata['issuer'] ?? null) !== $issuer) {
             self::fail('oauth_issuer_mismatch', 'The registered issuer must match the provider configuration.');
         }
@@ -128,7 +128,7 @@ final readonly class GenericRestOAuth
         }
         $budget = $this->budget();
         if ($config->auth_mode === 'user_oauth') {
-            $provider = DownstreamOAuthProvider::fromMetadata($issuer, $metadata, $this->policy);
+            $provider = DownstreamOAuthProvider::fromMetadata($issuer, $metadata, $this->policy->forWebEndpoint($config->base_url, $config->verify_tls));
             $registration = DownstreamOAuthRegistration::preRegistered($provider, $clientId,
                 DownstreamOAuthClientDocument::redirectUri($key), $method, $secret, $audience);
             $providerMaterial = $provider->material();
@@ -139,7 +139,7 @@ final readonly class GenericRestOAuth
                 || ! is_string($metadata['token_endpoint'] ?? null)) {
                 self::fail('oauth_registration_unavailable', 'The provider configuration must support client_credentials.');
             }
-            $token = OAuthEndpoint::fromUrl($metadata['token_endpoint']);
+            $token = OAuthEndpoint::fromUrl($metadata['token_endpoint'], allowHttp: true);
             $providerMaterial = ['issuer' => $issuer, 'token_endpoint' => $token->url,
                 'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => $methods];
             $registrationMaterial = ['issuer' => $issuer, 'client_id' => $clientId,
@@ -148,7 +148,7 @@ final readonly class GenericRestOAuth
         }
         foreach ($endpoints as $endpoint) {
             if ($endpoint !== null) {
-                $this->policy->validateOAuthEndpoint($endpoint, $budget->deadlineNs);
+                $this->policy->forWebEndpoint($config->base_url, $config->verify_tls)->validateOAuthEndpoint($endpoint, $budget->deadlineNs);
             }
         }
         $material = ['state' => 'ready', 'mode' => $config->auth_mode, 'provider' => $providerMaterial,
@@ -212,7 +212,7 @@ final readonly class GenericRestOAuth
         }
         $profile = $this->profile($target, $config);
         $data = $profile->encrypted_profile;
-        $provider = DownstreamOAuthProvider::fromMetadata($data['provider']['issuer'], $data['provider'], $this->policy);
+        $provider = DownstreamOAuthProvider::fromMetadata($data['provider']['issuer'], $data['provider'], $this->policy->forWebEndpoint($config->base_url, $config->verify_tls));
         $registration = DownstreamOAuthRegistration::fromMaterial($data['registration'], $provider);
         if ($registration->redirectUri !== DownstreamOAuthClientDocument::redirectUri($profile->callback_key)) {
             self::fail('oauth_profile_changed', 'The Gateway callback URL changed. Review the provider registration.');
@@ -223,7 +223,8 @@ final readonly class GenericRestOAuth
 
         return new DownstreamOAuthBinding($target, $user, self::PURPOSE, $config->base_url, $data['grant_binding'],
             $provider, $registration, $route, $this->budget(), $guard,
-            sendResource: $data['resource_indicator'] !== null, resourceIndicator: $data['resource_indicator']);
+            sendResource: $data['resource_indicator'] !== null, resourceIndicator: $data['resource_indicator'],
+            webEndpoint: $config->base_url, verifyCertificate: $config->verify_tls);
     }
 
     public function link(Target $target, User $user, Closure $authorize, string $session): string
@@ -344,7 +345,7 @@ final readonly class GenericRestOAuth
             $profileGuard = $this->profileGuard($profile, $target, $this->authority->guard($target, $config, $route, $authorize));
             $grant = $this->machine->ready($target, $data['grant_binding'], $config->base_url,
                 [...$data['registration'], 'token_endpoint' => $data['provider']['token_endpoint'],
-                    'scopes' => $data['scopes'], 'resource_indicator' => $data['resource_indicator']], $route, $this->budget(), $profileGuard);
+                    'scopes' => $data['scopes'], 'resource_indicator' => $data['resource_indicator']], $route, $this->budget(), $profileGuard, $config->verify_tls);
             $guard = fn () => $this->machine->assertGrant($target, $data['grant_binding'], $grant, $profileGuard);
             $observe = function (SafeHttpResponse $response) use ($target, $grant): void {
                 if ($response->status === 401 && OAuthBearerChallenge::fromResponse($response)?->error === 'invalid_token') {

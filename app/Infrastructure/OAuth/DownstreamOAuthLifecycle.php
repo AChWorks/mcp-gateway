@@ -24,6 +24,12 @@ final readonly class DownstreamOAuthLifecycle
         private OutboundTargetPolicy $policy,
     ) {}
 
+    private function exchangeFor(DownstreamOAuthBinding $binding): DownstreamOAuthExchange
+    {
+        return $binding->webEndpoint === null ? $this->exchange
+            : $this->exchange->forWebEndpoint($binding->webEndpoint, $binding->verifyCertificate);
+    }
+
     /** @param list<string>|null $scopes */
     public function start(DownstreamOAuthBinding $binding, string $session, ?array $scopes, int $ttlSeconds,
         bool $supersedeConsumed): string
@@ -31,7 +37,8 @@ final readonly class DownstreamOAuthLifecycle
         $binding->assertCurrent();
         // Browser redirect uses the exact reviewed endpoint, not a URL
         // inferred from an untrusted callback or the provider's error body.
-        $this->policy->validateOAuthEndpoint($binding->provider->authorization, $binding->budget->deadlineNs);
+        $policy = $binding->webEndpoint === null ? $this->policy : $this->policy->forWebEndpoint($binding->webEndpoint);
+        $policy->validateOAuthEndpoint($binding->provider->authorization, $binding->budget->deadlineNs);
         $pkce = DownstreamOAuthPkce::generate();
         $scopes = $scopes === null ? null : OAuthScopeSet::fromList($scopes);
         $parameters = [
@@ -120,7 +127,7 @@ final readonly class DownstreamOAuthLifecycle
             self::fail('oauth_authorization_not_completed', 'The provider did not complete account authorization.');
         }
         try {
-            $response = $this->exchange->postForm($binding->provider->token, [
+            $response = $this->exchangeFor($binding)->postForm($binding->provider->token, [
                 'grant_type' => 'authorization_code', 'code' => $code,
                 'redirect_uri' => $binding->registration->redirectUri, 'code_verifier' => $context['verifier'],
                 ...$binding->resourceParameters(),
@@ -227,7 +234,7 @@ final readonly class DownstreamOAuthLifecycle
         }
 
         try {
-            $response = $this->exchange->postForm($binding->provider->token, [
+            $response = $this->exchangeFor($binding)->postForm($binding->provider->token, [
                 'grant_type' => 'refresh_token', 'refresh_token' => $grant->tokens->refreshToken(), ...$binding->resourceParameters(),
             ], fn () => $binding->registration->authentication($binding->provider, $binding->provider->token, $this->signer),
                 $binding->relay, function () use ($binding, $refresh, $grant): void {
@@ -339,7 +346,7 @@ final readonly class DownstreamOAuthLifecycle
                 if ($endpoint === null) {
                     self::fail('oauth_revocation_unavailable', 'Provider revocation is unavailable.');
                 }
-                $response = $this->exchange->postForm($endpoint, ['token' => $token, 'token_type_hint' => $hint],
+                $response = $this->exchangeFor($binding)->postForm($endpoint, ['token' => $token, 'token_type_hint' => $hint],
                     fn () => $binding->registration->authentication($binding->provider, $endpoint, $this->signer, true),
                     $binding->relay, function () use ($binding, $grant, $intent): void {
                         $binding->assertCurrent();

@@ -5,7 +5,7 @@ namespace App\Application\Targets;
 use InvalidArgumentException;
 
 /**
- * Browser authorization is allowed only to the HTTPS origin that a trusted
+ * Browser authorization is allowed only to the registered web origin that a trusted
  * connector has already verified. Never derive verifiedOrigin from the URL
  * being validated or from an Admin form field.
  */
@@ -22,14 +22,16 @@ final class ExternalAuthorizationDestination
         $destination = parse_url($url);
         $origin = is_string($verifiedOrigin) ? parse_url($verifiedOrigin) : false;
 
+        $scheme = strtolower((string) ($origin['scheme'] ?? ''));
         if (! is_array($destination) || ! is_array($origin)
-            || strtolower((string) ($destination['scheme'] ?? '')) !== 'https'
-            || strtolower((string) ($origin['scheme'] ?? '')) !== 'https'
+            || ! in_array($scheme, ['http', 'https'], true)
+            || strtolower((string) ($destination['scheme'] ?? '')) !== $scheme
             || isset($destination['user']) || isset($destination['pass']) || isset($destination['fragment'])
             || isset($origin['user']) || isset($origin['pass']) || isset($origin['query']) || isset($origin['fragment'])) {
             throw new InvalidArgumentException('Untrusted external authorization destination.');
         }
 
+        $defaultPort = $scheme === 'https' ? 443 : 80;
         $host = strtolower((string) ($destination['host'] ?? ''));
         $trustedHost = strtolower((string) ($origin['host'] ?? ''));
 
@@ -37,7 +39,7 @@ final class ExternalAuthorizationDestination
             || (filter_var($host, FILTER_VALIDATE_IP) === false
                 && filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false)
             || ! hash_equals($trustedHost, $host)
-            || ($destination['port'] ?? 443) !== ($origin['port'] ?? 443)) {
+            || ($destination['port'] ?? $defaultPort) !== ($origin['port'] ?? $defaultPort)) {
             throw new InvalidArgumentException('External authorization destination origin mismatch.');
         }
 

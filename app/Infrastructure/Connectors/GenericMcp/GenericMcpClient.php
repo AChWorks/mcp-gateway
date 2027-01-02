@@ -126,7 +126,7 @@ final readonly class GenericMcpClient
                     });
             }
             $connection = new OutboundMcpConnection($config->endpoint_url, $authorization,
-                CorrelationId::current(), $relay, httpBudget: $budget, allowCompletedSse: true);
+                CorrelationId::current(), $relay, httpBudget: $budget, allowCompletedSse: true, verifyCertificate: $config->verify_tls);
 
             return $this->transport->withConnection($connection, (string) $target->getKey(), $scope,
                 $guard, $cleanup,
@@ -163,12 +163,12 @@ final readonly class GenericMcpClient
                 static fn (?string $secret): bool => $secret !== null && $secret !== ''));
             $connection = new OutboundMcpConnection($config->endpoint_url, 'Bearer '.$grant->tokens->accessToken(),
                 CorrelationId::current(), $binding->relay, httpBudget: $binding->budget, allowCompletedSse: true,
-                extraSecrets: $secrets, responseObserver: function (SafeHttpResponse $response) use ($binding, $grant): void {
+                verifyCertificate: $config->verify_tls, extraSecrets: $secrets, responseObserver: function (SafeHttpResponse $response) use ($binding, $grant): void {
                     if (! in_array($response->status, [401, 403], true)) {
                         return;
                     }
                     try {
-                        $challenge = OAuthBearerChallenge::fromResponse($response);
+                        $challenge = OAuthBearerChallenge::fromResponse($response, allowHttp: str_starts_with($binding->resource, 'http://'));
                     } catch (OutboundRequestException|UnsafeOutboundTarget) {
                         return; // preserve the original HTTP rejection
                     }
