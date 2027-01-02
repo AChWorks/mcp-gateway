@@ -48,10 +48,10 @@ final class ApiHttpBudgetsTest extends TestCase
         $api = $profiles->apiRequest();
         self::assertSame([4, 21, 12345, null], [$api->connectSeconds, $api->requestSeconds, $api->responseBytes, $api->deadlineNs]);
         $doc = $profiles->arvanDocument();
-        self::assertSame([4, 21, 23456, null], [$doc->connectSeconds, $doc->requestSeconds, $doc->responseBytes, $doc->deadlineNs]);
+        self::assertSame([4, 60, 23456, null], [$doc->connectSeconds, $doc->requestSeconds, $doc->responseBytes, $doc->deadlineNs]);
         $now = hrtime(true);
         $rest = $profiles->restCatalog(45678);
-        self::assertSame([2, 11, 45678], [$rest->connectSeconds, $rest->requestSeconds, $rest->responseBytes]);
+        self::assertSame([2, 60, 45678], [$rest->connectSeconds, $rest->requestSeconds, $rest->responseBytes]);
         self::assertGreaterThanOrEqual($now + 90_000_000_000, $rest->deadlineNs);
         self::assertLessThanOrEqual(hrtime(true) + 90_000_000_000, $rest->deadlineNs);
         self::assertSame(34567, $profiles->restOAuth()->responseBytes);
@@ -80,9 +80,13 @@ final class ApiHttpBudgetsTest extends TestCase
         $this->app->forgetInstance(OperationalSettings::class);
         $profiles = app(ApiHttpBudgets::class);
         self::assertSame(5, $profiles->apiRequest()->requestSeconds);
-        self::assertSame(5, $profiles->arvanDocument()->requestSeconds);
-        self::assertSame(5, $profiles->restCatalog(1024)->requestSeconds);
+        self::assertSame(60, $profiles->arvanDocument()->requestSeconds);
+        self::assertSame(60, $profiles->restCatalog(1024)->requestSeconds);
         self::assertSame(5, $profiles->restOAuth()->requestSeconds);
+        self::assertSame(95, $profiles->arvanDocument(95)->requestSeconds);
+        self::assertSame(75, $profiles->restCatalog(1024, 75)->requestSeconds);
+        self::assertSame(1, $profiles->restCatalog(1024, 1)->connectSeconds);
+        self::assertSame(1, $profiles->arvanDocument(1)->connectSeconds);
     }
 
     public static function invalidExplicitValues(): array

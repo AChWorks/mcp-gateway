@@ -85,6 +85,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             'rest_extra_auth.*.name' => ['nullable', 'string'],
             'rest_extra_auth.*.username' => ['nullable', 'string'],
             'rest_extra_auth.*.secret' => ['nullable', 'string'],
+            'rest_spec_timeout' => ApiHttpBudgets::openApiTimeoutRules(),
             'rest_spec_url' => ['nullable', 'string', 'url:http,https'],
             'rest_spec_file' => ['nullable', 'file'],
             'rest_spec_entry' => ['nullable', 'string'],
@@ -475,6 +476,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         }
         $source = $input['rest_spec_source'] ?? 'none';
         $spec = ['spec_url' => null, 'document_auth' => null];
+        if (array_key_exists('rest_spec_timeout', $input)) {
+            $spec['openapi_timeout_seconds'] = $input['rest_spec_timeout'];
+        }
         $origins = [];
         try {
             if ($source === 'url') {

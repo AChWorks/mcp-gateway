@@ -1,11 +1,13 @@
 # MCP Gateway v3.13.1
 
-**Stable v3.13.1 — AI guidance labels and inventory counts**
+**Stable v3.13.1 — OpenAPI downloads and Admin refinements**
 
+- Allow 60 seconds per OpenAPI download by default. Change the timeout in Add or Edit Target for Generic REST and ArvanCloud. Ordinary API and OAuth timeouts stay unchanged.
+- Report download failures with the observed network stage or HTTP status. A partial response no longer appears as an unsent request.
 - Clarify the preset names in Add Target and Edit Target. The guidance text stays unchanged.
 - Align the count badges with the Targets and Connection Relays headings.
 
-No database migration or Relay reinstall is required from v3.13.0.
+Back up the application, configuration, keys, storage and database together before updating. Migration 000028 adds optional Target timeouts. Restore the matching backup for rollback. No Relay reinstall is required from v3.13.0.
 
 # MCP Gateway v3.13.0
 

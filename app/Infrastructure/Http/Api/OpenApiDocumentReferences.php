@@ -118,6 +118,13 @@ final class OpenApiDocumentReferences
                             ...$exception->details, 'request_not_sent' => $exception->preDispatch,
                         ]),
                     ]);
+                } elseif (isset($exception->details['openapi_timeout_seconds'])) {
+                    $this->recordReferenceFailure('reference_transport', [
+                        'reason' => $exception->reason,
+                        ...OperationDiagnostics::publicFailureEvidence([
+                            ...$exception->details, 'request_not_sent' => $exception->preDispatch,
+                        ]),
+                    ]);
                 } elseif (in_array($exception->reason, ['document_json_decode_failed', 'document_inspection_failed'], true)) {
                     $kind = $exception->reason === 'document_json_decode_failed' ? 'reference_decode' : 'reference_inspection';
                     $this->recordReferenceFailure($kind, OperationDiagnostics::representationFailureContext(
@@ -210,7 +217,7 @@ final class OpenApiDocumentReferences
      */
     public static function projectedEvidence(array $result): array
     {
-        return array_intersect_key($result, ['reference_capacity' => true, 'reference_decode' => true, 'reference_inspection' => true, 'document_representation' => true]);
+        return array_intersect_key($result, ['reference_capacity' => true, 'reference_transport' => true, 'reference_decode' => true, 'reference_inspection' => true, 'document_representation' => true]);
     }
 
     /** @param array<string,mixed> $evidence */

@@ -167,6 +167,8 @@ async function documentEditor(page, variant) {
         assert.equal(await tls.isVisible(), false);
         await create('rest_base_url').fill('https://rest.browser.test/v1');
     }
+    assert.equal(await create('rest_spec_timeout').getAttribute('placeholder'), '60');
+    await create('rest_spec_timeout').fill('85');
     await tls.uncheck();
     await create('rest_doc_auth_mode').selectOption('api_key');
     await create('rest_doc_key_name').fill('X-Document-Fixture');
@@ -178,6 +180,7 @@ async function documentEditor(page, variant) {
     await page.goto(target + '/edit?section=api-connection');
     await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
     assert.equal(await tls.isChecked(), false);
+    assert.equal(await page.locator('#rest-edit-rest_spec_timeout').inputValue(), '85');
     const apiReuse = page.getByLabel('Reuse saved credential for compatible connection changes', {exact: true});
     const docReuse = page.getByLabel('Reuse saved document credential', {exact: true});
     assert.equal(await apiReuse.isChecked(), false);

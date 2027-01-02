@@ -93,9 +93,27 @@ final class SafeHttpClient
     {
         $budget = (int) config('bridge.http.api_document_max_bytes', 2097152);
 
-        return $this->send('GET', $url, $headers, [], 'none',
-            min(self::bufferedResponseCeilingBytes(), max(1024, $budget)), relay: $relay,
-            beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget, apiDocument: true);
+        try {
+            return $this->send('GET', $url, $headers, [], 'none',
+                min(self::bufferedResponseCeilingBytes(), max(1024, $budget)), relay: $relay,
+                beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget, apiDocument: true);
+        } catch (UnsafeOutboundTarget $exception) {
+            throw new OutboundRequestException('unsafe_target', 'OpenAPI URL rejected by outbound policy.', [
+                'failure_origin' => 'gateway_admission', 'failure_stage' => 'admission',
+                'openapi_timeout_seconds' => $requestBudget?->requestSeconds,
+            ], true);
+        } catch (OutboundRequestException $exception) {
+            if (! in_array($exception->reason, ['network_failure', 'tls_failure', 'unsafe_redirect'], true)) {
+                throw $exception;
+            }
+            $redirect = $exception->reason === 'unsafe_redirect';
+            throw new OutboundRequestException($exception->reason, $exception->getMessage(), [
+                'openapi_timeout_seconds' => $requestBudget?->requestSeconds,
+                'failure_origin' => $redirect ? 'downstream_http' : 'gateway_transport',
+                'failure_stage' => $redirect ? 'remote_http' : 'response_transfer',
+                ...$exception->details,
+            ], $exception->preDispatch);
+        }
     }
 
     /** The connector has selected its saved read-only probe, not an operation-supplied URL.

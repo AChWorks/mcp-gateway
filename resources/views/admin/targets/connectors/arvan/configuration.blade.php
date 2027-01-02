@@ -30,6 +30,7 @@
         @error('api_spec_url')<p class="field-error" role="alert" id="arvan-edit-api-spec-url-error">{{ $message }}</p>@enderror
         @include('admin.targets.partials.web-tls', ['name' => 'api_spec_verify_tls', 'urlName' => 'api_spec_url', 'savedUrl' => $arvanConfig->spec_url, 'verified' => $arvanConfig?->spec_verify_tls ?? true, 'apiField' => 'api_base_url'])
     </div>
+    @include('admin.targets.partials.openapi-timeout', ['id' => 'arvan-edit-spec-timeout', 'name' => 'api_spec_timeout', 'seconds' => $arvanConfig->openapi_timeout_seconds])
     <div class="field">
         <label for="arvan-edit-api-probe-path">{{ __('Read-only GET probe path (optional)') }}</label>
         <input id="arvan-edit-api-probe-path" type="text" name="api_probe_path" maxlength="1024"

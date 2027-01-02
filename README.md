@@ -83,7 +83,7 @@ See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported con
 
 ### Generic REST API
 
-Add a **Generic REST API** Target with the registered HTTP or HTTPS base and supported static or personal/service OAuth authentication. Optionally configure an OpenAPI description. Use `capabilities-discover` / `capability-detail` to inspect available definitions and `rest-api-request` for authorized requests. See the [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) for enrollment, request formats, document credentials and effect boundaries.
+Add a **Generic REST API** Target with the registered HTTP or HTTPS base and supported static or personal/service OAuth authentication. Optionally configure an OpenAPI description. Generic REST and ArvanCloud default to 60 seconds per document download. Adjust [OpenAPI timeout](docs/CONFIGURATION.md#rest-api-and-openapi-http-budgets) for a slower Target. Use `capabilities-discover` / `capability-detail` to inspect available definitions and `rest-api-request` for authorized requests. See the [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) for enrollment, request formats, document credentials and effect boundaries.
 
 ## Connect an MCP client
 

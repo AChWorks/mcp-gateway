@@ -221,7 +221,7 @@ final readonly class RestApiOperations
                         $capacityReason = $catalogError['code'] ?? null;
                         $diagnostics = OperationDiagnostics::publicFailureEvidence((array) ($catalogError['diagnostics'] ?? []));
                         if ($diagnostics !== [] && (isset($diagnostics['representation_failure'])
-                            || in_array($capacityReason, ['response_too_large', 'document_graph_budget_exhausted'], true))) {
+                            || isset($diagnostics['openapi_timeout_seconds']) || in_array($capacityReason, ['response_too_large', 'document_graph_budget_exhausted'], true))) {
                             $evidence = ['catalog_error_code' => $capacityReason, 'diagnostics' => $diagnostics];
                         }
                     }

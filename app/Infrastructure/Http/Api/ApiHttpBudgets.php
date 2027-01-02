@@ -10,6 +10,14 @@ use App\Infrastructure\Http\SafeHttpClient;
 /** API connector policy, independent of the shared HTTP transport. */
 final readonly class ApiHttpBudgets
 {
+    public const OPENAPI_DEFAULT_SECONDS = 60;
+
+    /** @return list<string> */
+    public static function openApiTimeoutRules(): array
+    {
+        return ['nullable', 'integer', 'min:1', 'max:'.intdiv(PHP_INT_MAX - hrtime(true), 1_000_000_000)];
+    }
+
     public function __construct(private OperationalSettings $settings) {}
 
     public function apiRequest(): OutboundHttpBudget
@@ -42,15 +50,15 @@ final readonly class ApiHttpBudgets
         ];
     }
 
-    public function arvanDocument(): OutboundHttpBudget
+    public function arvanDocument(?int $timeout = null): OutboundHttpBudget
     {
-        return $this->api(max(1024, (int) config('bridge.http.api_document_max_bytes', 2097152)));
+        return $this->api(max(1024, (int) config('bridge.http.api_document_max_bytes', 2097152)), $timeout ?? self::OPENAPI_DEFAULT_SECONDS);
     }
 
-    private function api(int $bytes): OutboundHttpBudget
+    private function api(int $bytes, ?int $documentTimeout = null): OutboundHttpBudget
     {
         $connect = config('api_http.api.connect_seconds');
-        $request = config('api_http.api.request_seconds');
+        $request = $documentTimeout ?? config('api_http.api.request_seconds');
         // Only absent components inherit the installed WP-effective values.
         // Fully explicit API settings do not consult WP operational settings.
         $legacy = $connect === null || $request === null ? $this->settings->httpTimeoutsSeconds() : [];
@@ -59,12 +67,16 @@ final readonly class ApiHttpBudgets
             ? max($connectSeconds, self::positiveInteger($legacy['request']))
             : self::positiveInteger($request);
 
+        if ($documentTimeout !== null) {
+            $connectSeconds = min($connectSeconds, $documentTimeout);
+        }
+
         return self::budget($connectSeconds, $requestSeconds, $bytes);
     }
 
-    public function restCatalog(int $bytes): OutboundHttpBudget
+    public function restCatalog(int $bytes, ?int $timeout = null): OutboundHttpBudget
     {
-        return $this->restOperation($bytes);
+        return $this->restOperation($bytes, $timeout ?? self::OPENAPI_DEFAULT_SECONDS);
     }
 
     public function restOAuth(): OutboundHttpBudget
@@ -72,13 +84,16 @@ final readonly class ApiHttpBudgets
         return $this->restOperation((int) config('bridge.http.max_response_bytes'));
     }
 
-    private function restOperation(int $bytes): OutboundHttpBudget
+    private function restOperation(int $bytes, ?int $documentTimeout = null): OutboundHttpBudget
     {
         // Preserve the old graph/OAuth path's deployment (not Admin) values,
         // including its normalization when the request/aggregate is absent.
         $connect = self::positiveInteger(config('api_http.rest_operation.connect_seconds')
             ?? (int) config('bridge.http.connect_timeout_seconds'));
-        $request = config('api_http.rest_operation.request_seconds');
+        if ($documentTimeout !== null) {
+            $connect = min($connect, $documentTimeout);
+        }
+        $request = $documentTimeout ?? config('api_http.rest_operation.request_seconds');
         $request = $request === null
             ? max($connect, (int) config('bridge.http.request_timeout_seconds'))
             : self::positiveInteger($request);
