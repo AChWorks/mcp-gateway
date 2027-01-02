@@ -90,15 +90,17 @@ final readonly class ApiHttpBudgets
         // including its normalization when the request/aggregate is absent.
         $connect = self::positiveInteger(config('api_http.rest_operation.connect_seconds')
             ?? (int) config('bridge.http.connect_timeout_seconds'));
-        if ($documentTimeout !== null) {
-            $connect = min($connect, $documentTimeout);
-        }
-        $request = $documentTimeout ?? config('api_http.rest_operation.request_seconds');
+        $request = config('api_http.rest_operation.request_seconds');
         $request = $request === null
             ? max($connect, (int) config('bridge.http.request_timeout_seconds'))
             : self::positiveInteger($request);
         $aggregate = config('api_http.rest_operation.aggregate_seconds');
         $duration = self::positiveInteger($aggregate ?? max($request, (int) config('generic_mcp.operation_timeout_seconds')));
+        // A Target controls one download, never the deployment-wide graph deadline.
+        if ($documentTimeout !== null) {
+            $request = $documentTimeout;
+            $connect = min($connect, $request);
+        }
         $now = hrtime(true);
         if ($duration > intdiv(PHP_INT_MAX - $now, 1_000_000_000)) {
             self::invalid();

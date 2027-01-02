@@ -244,6 +244,7 @@ async function documentEditor(page, variant) {
             await page.locator('#rest-create-extra-0-secret').fill('browser-rest-extra');
             await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
             await field('rest_spec_source').selectOption('upload');
+            await field('rest_spec_timeout').fill('32');
             await field('rest_spec_file').setInputFiles({
                 name: 'fixture.json', mimeType: 'application/json',
                 buffer: Buffer.from(JSON.stringify({openapi: '3.1.0', info: {title: 'REST fixture', version: '1'}, paths: {'/health': {get: {operationId: 'health', responses: {'200': {description: 'OK'}}}}}})),
@@ -274,6 +275,12 @@ async function documentEditor(page, variant) {
             assert.equal(await saved.getByLabel('Replacement credential value').inputValue(), '');
             assert.equal(await saved.getByLabel('Remove this saved binding').isChecked(), false);
             assert.equal(await page.getByLabel('Reuse saved credential for compatible connection changes').isChecked(), false);
+            await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
+            const uploadTimeout = page.locator('#rest-edit-rest_spec_timeout');
+            assert.equal(await uploadTimeout.inputValue(), '32');
+            assert.equal(await uploadTimeout.isEnabled(), true);
+            await uploadTimeout.fill('45');
+            await page.getByText('OpenAPI description and connection verification (optional)', {exact: true}).click();
             const documentMode = page.locator('#rest-edit-rest_doc_auth_mode');
             assert.equal(await documentMode.locator('option[value="api_credentials"]').count(), 1);
             // Inspect the editor without saving any changed destination or binding.

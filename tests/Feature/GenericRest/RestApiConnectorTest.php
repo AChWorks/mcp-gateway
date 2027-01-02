@@ -172,7 +172,7 @@ final class RestApiConnectorTest extends TestCase
         Http::fake(static function () use ($timeout, &$attempts) {
             $attempts++;
             if ($timeout) {
-                throw new ConnectionException('cURL error 28: timeout during download PRIVATE_MARKER');
+                throw new ConnectionException('cURL error 28: timeout during download PRIVATE_MARKER for https://tls.example.test/spec');
             }
 
             return Http::response('PRIVATE_MARKER', 503);

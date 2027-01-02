@@ -101,7 +101,6 @@
         <div class="form-stack form-stack-wide" data-rest-spec-for="url">
             @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_url', 'label' => __('Description URL'), 'type' => 'url', 'value' => old('rest_spec_url', $restConfig?->spec_url), 'required' => false, 'help' => __('Fetched on demand with the selected document authentication. Reused API credentials are not forwarded to references.')])
             @include('admin.targets.partials.web-tls', ['name' => 'rest_spec_verify_tls', 'urlName' => 'rest_spec_url', 'savedUrl' => $restConfig?->spec_url, 'verified' => $restConfig?->spec_verify_tls ?? true, 'apiField' => 'rest_base_url'])
-            @include('admin.targets.partials.openapi-timeout', ['id' => $prefix.'rest_spec_timeout', 'name' => 'rest_spec_timeout', 'seconds' => $restConfig?->openapi_timeout_seconds])
             <div class="form-grid" data-rest-doc-for="api_key">
                 <div class="field">
                     <label for="{{ $prefix }}rest_doc_key_location">{{ __('Document key location') }}</label>
@@ -142,6 +141,9 @@
         </div>
         <div class="form-stack form-stack-wide" data-rest-spec-for="upload">
             @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_entry', 'label' => __('Root document inside ZIP (optional)'), 'type' => 'text', 'value' => old('rest_spec_entry', $restConfig?->spec_entrypoint), 'required' => false, 'help' => __('Leave empty to detect the only OpenAPI root automatically, or enter its relative archive path.')])
+        </div>
+        <div data-rest-spec-for="url upload">
+            @include('admin.targets.partials.openapi-timeout', ['id' => $prefix.'rest_spec_timeout', 'name' => 'rest_spec_timeout', 'seconds' => $restConfig?->openapi_timeout_seconds])
         </div>
         <div class="field">
             <label for="{{ $prefix }}rest_reference_origins">{{ __('Additional document origins') }}</label>

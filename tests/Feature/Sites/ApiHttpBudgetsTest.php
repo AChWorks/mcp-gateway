@@ -69,6 +69,19 @@ final class ApiHttpBudgetsTest extends TestCase
         self::assertGreaterThan(hrtime(true) + 11_000_000_000, $rest->deadlineNs);
     }
 
+    public function test_target_overrides_cannot_change_an_inherited_graph_deadline(): void
+    {
+        config()->set('generic_mcp.operation_timeout_seconds', 90);
+        foreach ([[7, 240, 90], [120, 10, 120]] as [$deployment, $target, $total]) {
+            config()->set('api_http.rest_operation.request_seconds', $deployment);
+            $start = hrtime(true);
+            $budget = app(ApiHttpBudgets::class)->restCatalog(1024, $target);
+            self::assertSame($target, $budget->requestSeconds);
+            self::assertGreaterThanOrEqual($start + $total * 1_000_000_000, $budget->deadlineNs);
+            self::assertLessThanOrEqual(hrtime(true) + $total * 1_000_000_000, $budget->deadlineNs);
+        }
+    }
+
     public function test_fully_explicit_profiles_do_not_consult_wordpress_operational_state(): void
     {
         config()->set([
