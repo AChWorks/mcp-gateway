@@ -31,6 +31,65 @@ final readonly class ConnectionRelayAdministration
         }, 3);
     }
 
+    /** Resolve a proposed parent under row locks held through the save.
+     * A concurrent edit or deletion must not invalidate the cycle check.
+     */
+    public static function parentFor(?string $id, ?string $self = null): ?ConnectionRelay
+    {
+        $parent = null;
+        $seen = [];
+        while ($id !== null) {
+            if ($id === $self || isset($seen[$id])) {
+                throw ValidationException::withMessages(['via_relay_id' => __('Choose a different Relay. This path would form a loop.')]);
+            }
+            $seen[$id] = true;
+            $node = ConnectionRelay::query()->whereKey($id)->lockForUpdate()->first();
+            if (! $node) {
+                throw ValidationException::withMessages(['via_relay_id' => __('The selected Relay no longer exists. Choose an available route.')]);
+            }
+            $parent ??= $node;
+            $id = $node->via_relay_id;
+        }
+
+        return $parent;
+    }
+
+    /** Rotate only dependent paths. Preserve each child's own enabled choice.
+     * Called in the same transaction as a toggle or upstream replacement.
+     */
+    public function refreshBindings(ConnectionRelay $root): void
+    {
+        $children = ConnectionRelay::query()->whereNotNull('via_relay_id')->orderBy('id')
+            ->lockForUpdate()->get(['id', 'enabled', 'via_relay_id', 'via_generation'])->groupBy('via_relay_id');
+        $queue = [$root];
+        $seen = [];
+        $available = $unavailable = [];
+        for ($i = 0; $i < count($queue); $i++) {
+            $node = $queue[$i];
+            if (isset($seen[$node->id])) {
+                throw new TargetConnectorFailure(__('Relay dependency loop detected.'), 'via_relay_id');
+            }
+            $seen[$node->id] = true;
+            if ($node->available()) {
+                $available[] = $node->id;
+            } else {
+                $unavailable[] = $node->id;
+            }
+            foreach ($children->get($node->id, []) as $child) {
+                $child->via_generation = $node->available() ? bin2hex(random_bytes(16)) : null;
+                DB::table('connection_relays')->where('id', $child->id)->update(['via_generation' => $child->via_generation]);
+                if ($child->enabled) {
+                    $queue[] = $child;
+                }
+            }
+        }
+        foreach ([$unavailable, $available] as $enabled => $ids) {
+            if ($ids !== []) {
+                $this->bindings->changeBoundTargetsAvailability(Target::query()->whereIn('relay_record_id', $ids), (bool) $enabled);
+            }
+        }
+    }
+
     public function setEnabled(ConnectionRelay $relay, int $expectedRevision, bool $enabled): bool
     {
         return DB::transaction(function () use ($relay, $expectedRevision, $enabled): bool {
@@ -52,7 +111,7 @@ final readonly class ConnectionRelayAdministration
                 'updated_at' => now(),
             ]);
 
-            $this->bindings->changeBoundTargetsAvailability(Target::query()->where('relay_record_id', $locked->getKey()), $enabled);
+            $this->refreshBindings($locked->refresh());
             $this->activity->recordRequired(CorrelationId::current(), $enabled ? 'connection-relay-enable' : 'connection-relay-disable', 'success');
 
             return true;

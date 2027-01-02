@@ -13,3 +13,4 @@ mcp-sessions/
 relay.sock
 relay.sock.lock
 relay-sync.lock
+relay-via-*.lock

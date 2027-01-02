@@ -2,7 +2,6 @@
 
 namespace App\Application\Targets;
 
-use App\Domain\Targets\Target;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\RelayEngine;
@@ -18,7 +17,6 @@ final readonly class ImportedRelayService
     public function __construct(
         private RelayEngine $engine,
         private ConnectionRelayAdministration $administration,
-        private TargetTransportBinding $bindings,
         private ActivityRecorder $activity,
     ) {}
 
@@ -95,7 +93,7 @@ final readonly class ImportedRelayService
             'protocol' => $result['Protocol'], 'generation' => $generation, 'local_socks_port' => $port, 'enabled' => $enabled, 'updated_at' => now()];
         $committed = false;
         try {
-            DB::transaction(function () use ($relay, $id, $revision, $values, $enabled, $enable): void {
+            DB::transaction(function () use ($relay, $id, $revision, $values, $enable): void {
                 if (! $relay) {
                     DB::table('connection_relays')->insert($values + [
                         'id' => $id, 'relay_id' => 'relay-'.strtolower($id), 'created_at' => now(),
@@ -106,7 +104,7 @@ final readonly class ImportedRelayService
                         throw $this->stale();
                     }
                     DB::table('connection_relays')->where('id', $id)->update($values + ['lifecycle_revision' => $revision + 1]);
-                    $this->bindings->changeBoundTargetsAvailability(Target::query()->where('relay_record_id', $id), $enabled);
+                    $this->administration->refreshBindings($current->refresh());
                 }
                 $this->activity->recordRequired(CorrelationId::current(), $enable ? 'connection-relay-enable' : ($relay ? 'connection-relay-update' : 'connection-relay-register'), 'success');
             }, 3);

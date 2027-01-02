@@ -14,6 +14,12 @@ return new class extends Migration
             $table->string('control_user', 128)->nullable()->change();
             $table->text('control_host_key')->nullable()->change();
             // MariaDB commits each ALTER before the migration ledger entry.
+            if (! Schema::hasColumn('connection_relays', 'via_relay_id')) {
+                $table->ulid('via_relay_id')->nullable();
+            }
+            if (! Schema::hasColumn('connection_relays', 'via_generation')) {
+                $table->string('via_generation', 32)->nullable();
+            }
             if (! Schema::hasColumn('connection_relays', 'protocol')) {
                 $table->string('protocol', 32)->nullable();
             }

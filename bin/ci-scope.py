@@ -197,6 +197,9 @@ DOWNSTREAM_OAUTH_TESTS = WP_TESTS + REST_TESTS + GENERIC_MCP_TESTS + (
 SHARED_RELAY_INPUTS = (
     "resources/relay/*",
     "app/Infrastructure/Connectors/Relay/RelayEngine.php",
+    "app/Infrastructure/Connectors/Relay/RelayBridge.php",
+    "app/Infrastructure/Connectors/Relay/Runtime/hop.php",
+    "app/Infrastructure/Connectors/Relay/Socks5Stream.php",
     "app/Console/Commands/SyncConnectionRelays.php",
     "app/Application/Targets/ImportedRelayService.php",
     "app/Http/Controllers/Admin/ImportedRelayController.php",

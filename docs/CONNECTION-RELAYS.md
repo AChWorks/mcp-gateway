@@ -39,6 +39,16 @@ Gateway PHP → localhost SOCKS5 → native OpenSSH on the Gateway → existing 
 4. Copy **Command 2 — run on Gateway server** and run it in a trusted shell on the Gateway, never on the intermediary. It selects an already-installed compatible PHP CLI and runs the Gateway's own Artisan installer with sudo. This reads the encrypted login key locally, writes a protected SSH identity and independently pinned server key under /etc/mcp-gateway-relays/ID, installs an OpenSSH systemd service, starts it and enables startup after reboot. Neither command requires a manual key copy between machines or an open terminal afterward.
 5. Select **Test local Relay connection**, then **Enable Relay for Targets**, and verify the actual Target separately with its own connector-specific identity/authentication check. An Enabled registration is only a route choice; local SOCKS5 success is not Target authentication.
 
+### Reach one SSH Relay through another
+
+Keep **Via Relay → Direct** for the first Relay. When adding the next SSH Relay, choose the first one in **Via Relay** and follow the same two host commands for this new Relay. Pick only the last Relay on each Target. Each SSH hop has its own account, independent host-key pin and loopback port. An existing imported Relay can also be the first hop if the provider supports the next SSH port.
+
+To change an existing route, disable that SSH Relay, edit **Via Relay**, save and rerun its Gateway command. Reuse the existing public login key if the account has not changed. Repeat the Target check after enabling the Relay. A path cannot include itself or create a loop. Reassign dependent Relays before removing a parent.
+
+The Gateway uses its native OpenSSH service and a local PHP ProxyCommand for each dependent Relay. The helper needs Linux `/usr/bin/setpriv`, a compatible CLI PHP and the non-root worker identity that owns `storage/framework/views`. The worker needs the usual application and database access. Use simple absolute installation paths. The helper reads the selected parent locally, including any current proxy credential. No private key or proxy password is copied to the intermediary or embedded in a command.
+
+The helper checks the path every five seconds. Disabling an upstream Relay immediately blocks new Target dispatches through that path. Replacement or recovery invalidates stale sessions and systemd retries the dependent services. Downstream selections are retained and deliberately disabled children stay disabled. Allow time for each dependent service to reconnect. An interrupted operation can have an unknown remote outcome. Check it before retrying. There is no fallback to Direct.
+
 ### Prerequisites and expected failures
 
 The Relay host must already have SSHD, the named Unix account, permission for public-key login, and TCP forwarding. The Gateway host must already have OpenSSH client, an application-compatible CLI PHP, a functioning systemd service manager and the appropriate sudo rights. The two commands do not install/change SSHD, firewall or user accounts. Missing prerequisites generate explicit errors; do not claim unattended setup where they are absent.

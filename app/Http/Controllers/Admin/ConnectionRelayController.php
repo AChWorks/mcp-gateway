@@ -11,6 +11,7 @@ use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
+use App\Infrastructure\Connectors\Relay\RelayBridge;
 use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
@@ -34,8 +35,17 @@ final class ConnectionRelayController extends Controller
 
         $relays = ConnectionRelay::query()->orderBy('display_name')->get();
 
+        $used = $relays->keyBy('local_socks_port');
+        $suggestedPort = 46081;
+        while ($suggestedPort <= 60999 && $used->has($suggestedPort)) {
+            $suggestedPort++;
+        }
+
         return view('admin.connection-relays.index', [
+            'suggestedPort' => $suggestedPort <= 60999 ? $suggestedPort : '',
             'relays' => $relays,
+            'byId' => $relays->keyBy('id'),
+            'dependents' => $relays->whereNotNull('via_relay_id')->groupBy('via_relay_id'),
             'commands' => $relays->mapWithKeys(
                 fn (ConnectionRelay $relay): array => [$relay->id => $onboarding->commands($relay)],
             ),
@@ -57,7 +67,9 @@ final class ConnectionRelayController extends Controller
 
         try {
             DB::transaction(static function () use ($fields, $endpoint, $pin, $activity, $onboarding): void {
-                $relay = ConnectionRelay::query()->create([
+                $parent = ConnectionRelayAdministration::parentFor($fields['via_relay_id'] ?? null);
+                $relay = new ConnectionRelay([
+                    'via_relay_id' => $parent?->id,
                     'relay_id' => $fields['relay_id'],
                     'display_name' => $fields['display_name'],
                     'control_host' => $endpoint->host,
@@ -66,6 +78,8 @@ final class ConnectionRelayController extends Controller
                     'control_host_key' => $pin->canonicalLine(),
                     'local_socks_port' => (int) $fields['local_socks_port'],
                 ]);
+                $relay->via_generation = $parent?->available() ? bin2hex(random_bytes(16)) : null;
+                $relay->save();
                 $onboarding->prepare($relay);
                 $activity->recordRequired(CorrelationId::current(), 'connection-relay-register', 'success');
             }, 3);
@@ -118,6 +132,9 @@ final class ConnectionRelayController extends Controller
         if ($relay->imported()) {
             return back()->with('status', $this->imports->test($relay));
         }
+        if ($relay->via_relay_id !== null && ! RelayBridge::active($relay->id, $relay->via_generation)) {
+            return back()->withErrors(['relay' => __('The upstream Relay is unavailable. Check it and run the current Gateway command for this connection.')]);
+        }
         // The same simple listener check works before and after enabling.
         // Target-specific SSH/TLS credentials are tested on the Target page.
         $port = (int) $relay->local_socks_port;
@@ -165,7 +182,10 @@ final class ConnectionRelayController extends Controller
                 if ((int) $current->lifecycle_revision >= 4294967295) {
                     throw ValidationException::withMessages(['relay_revision' => __('Relay revision is exhausted.')]);
                 }
+                $via = array_key_exists('via_relay_id', $fields) ? $fields['via_relay_id'] : $current->via_relay_id;
+                $parent = ConnectionRelayAdministration::parentFor($via, $current->id);
                 $values = [
+                    'via_relay_id' => $parent?->id,
                     'display_name' => (string) $fields['display_name'],
                     'control_host' => $endpoint->host,
                     'control_port' => $endpoint->port,
@@ -183,6 +203,7 @@ final class ConnectionRelayController extends Controller
                 }
                 DB::table('connection_relays')->where('id', $current->getKey())->update([
                     ...$values,
+                    'via_generation' => $parent?->available() ? bin2hex(random_bytes(16)) : null,
                     'lifecycle_revision' => (int) $current->lifecycle_revision + 1,
                     'updated_at' => now(),
                 ]);
@@ -241,6 +262,9 @@ final class ConnectionRelayController extends Controller
             }
             if (DB::table('targets')->where('relay_record_id', $current->getKey())->exists()) {
                 throw ValidationException::withMessages(['relay' => __('Reassign or detach assigned Targets first.')]);
+            }
+            if (ConnectionRelay::query()->where('via_relay_id', $current->id)->lockForUpdate()->first()) {
+                throw ValidationException::withMessages(['relay' => __('Change the dependent Relays to another route before deleting this Relay.')]);
             }
             $current->delete();
             $activity->recordRequired(CorrelationId::current(), 'connection-relay-delete-registration', 'success');
@@ -319,6 +343,7 @@ final class ConnectionRelayController extends Controller
         return [
             'relay_id' => ['required', 'string', 'max:64', 'regex:/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D'],
             'display_name' => ['required', 'string', 'max:160'],
+            'via_relay_id' => ['nullable', 'string', 'ulid'],
             'control_host' => ['required', 'string', 'max:253'],
             'control_port' => ['required', 'integer', 'min:1', 'max:65535'],
             'control_user' => ['required', 'string', 'max:128', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,127}$/D'],

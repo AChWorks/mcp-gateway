@@ -890,7 +890,7 @@ foreach ($data['rows'] as $table => $before) {
     if ($table === 'connection_relays' && $before !== [] && ! array_key_exists('protocol', $before[0])
         && Schema::hasColumn('connection_relays', 'protocol')) {
         foreach ($after as &$relayRow) {
-            foreach (['protocol', 'generation', 'configuration_encrypted'] as $column) {
+            foreach (['protocol', 'generation', 'configuration_encrypted', 'via_relay_id', 'via_generation'] as $column) {
                 requireFixture(array_key_exists($column, $relayRow) && $relayRow[$column] === null,
                     'An existing SSH Relay must not acquire an imported configuration.');
                 unset($relayRow[$column]);

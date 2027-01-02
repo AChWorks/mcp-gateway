@@ -13,7 +13,7 @@ final class ConnectionRelay extends Model
     /** @var list<string> */
     protected $fillable = [
         'relay_id', 'display_name', 'control_host', 'control_port',
-        'control_user', 'control_host_key', 'local_socks_port',
+        'control_user', 'control_host_key', 'local_socks_port', 'via_relay_id',
     ];
 
     /** @var list<string> */
@@ -22,6 +22,11 @@ final class ConnectionRelay extends Model
     public function imported(): bool
     {
         return $this->protocol !== null;
+    }
+
+    public function available(): bool
+    {
+        return $this->enabled && ($this->via_relay_id === null || $this->via_generation !== null);
     }
 
     protected function casts(): array
@@ -41,7 +46,7 @@ final class ConnectionRelay extends Model
             // routing identity, status or generation through a transaction.
             foreach ([
                 'relay_id', 'control_host', 'control_port', 'control_user',
-                'control_host_key', 'local_socks_port', 'enabled',
+                'control_host_key', 'local_socks_port', 'via_relay_id', 'via_generation', 'enabled',
                 'lifecycle_revision', 'protocol', 'configuration_encrypted', 'generation',
             ] as $field) {
                 if ($relay->exists && $relay->isDirty($field)) {

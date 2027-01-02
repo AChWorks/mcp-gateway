@@ -37,6 +37,75 @@ final class ConnectionRelayAdminTest extends TestCase
 
     private const PASSWORD = 'StrongPassword!234';
 
+    public function test_dependent_ssh_relays_recover_without_losing_intent_or_reusing_a_stale_route(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $path = '/admin/settings/connection-relays';
+        $add = function (int $n, ?ConnectionRelay $via) use ($path): ConnectionRelay {
+            $this->post($path, [
+                'relay_id' => 'hop-'.$n, 'local_socks_port' => 46400 + $n, 'display_name' => 'Hop '.$n,
+                'via_relay_id' => $via?->id, 'current_password' => self::PASSWORD,
+            ] + $this->relayFields())->assertSessionHasNoErrors();
+
+            return ConnectionRelay::query()->where('relay_id', 'hop-'.$n)->firstOrFail();
+        };
+        $toggle = function (ConnectionRelay $r, bool $enabled) use ($path): void {
+            $this->post($path.'/'.$r->id.'/toggle', [
+                'enable' => $enabled ? '1' : '0', 'relay_revision' => $r->refresh()->lifecycle_revision,
+                'current_password' => self::PASSWORD,
+            ])->assertSessionHasNoErrors();
+            $r->refresh();
+        };
+        $first = $add(1, null);
+        $second = $add(2, $first);
+        $third = $add(3, $second);
+        $this->get($path)->assertOk()->assertSee('Via Relay')->assertSee('Upstream unavailable');
+        $fields = ['relay_id' => 'hop-1', 'local_socks_port' => 46401, 'current_password' => self::PASSWORD, 'relay_revision' => 1] + $this->relayFields();
+        foreach ([$first->id, $third->id, (string) Str::ulid()] as $id) {
+            $this->put($path.'/'.$first->id, ['via_relay_id' => $id] + $fields)->assertSessionHasErrors('via_relay_id');
+        }
+        self::assertNull($first->refresh()->via_relay_id);
+        $this->delete($path.'/'.$first->id, ['confirm_relay_id' => 'hop-1'] + $fields)->assertSessionHasErrors('relay');
+        $toggle($third, true);
+        $toggle($second, true);
+        self::assertFalse($third->refresh()->available());
+        $toggle($first, true);
+        self::assertTrue($third->refresh()->available());
+        $routes = app(ConnectionRelayRoutes::class);
+        self::assertCount(3, $routes->selectable());
+        $generation = $third->via_generation;
+        $target = Target::query()->create(['target_id' => 'hop-check', 'display_name' => 'Hop Target', 'connector_type' => 'ssh_direct']);
+        DB::table('targets')->where('id', $target->id)->update(['relay_record_id' => $third->id, 'last_tested_at' => now()]);
+        $epoch = $target->refresh()->transport_revision;
+        try {
+            $routes->httpRouteForTarget($target);
+            self::fail('A legacy Direct tunnel cannot stand in for a missing bridge.');
+        } catch (OutboundRequestException $e) {
+            self::assertTrue($e->preDispatch);
+        }
+        $toggle($first, false);
+        self::assertTrue($third->refresh()->enabled);
+        self::assertFalse($third->available());
+        self::assertCount(0, $routes->selectable());
+        self::assertSame($epoch + 1, $target->refresh()->transport_revision);
+        self::assertNull($target->last_tested_at);
+        $toggle($first, true);
+        self::assertSame($third->id, $target->refresh()->relay_record_id);
+        self::assertSame($epoch + 2, $target->transport_revision);
+        self::assertTrue($third->refresh()->available());
+        self::assertNotSame($generation, $third->via_generation);
+        $toggle($second, false);
+        $toggle($first, false);
+        $toggle($first, true);
+        self::assertFalse($second->refresh()->enabled);
+        self::assertFalse($third->refresh()->available());
+        $this->put($path.'/'.$second->id, [
+            'relay_id' => 'hop-2', 'local_socks_port' => 46402,
+            'via_relay_id' => '', 'relay_revision' => $second->lifecycle_revision,
+        ] + $fields)->assertSessionHasNoErrors();
+        self::assertNull($second->refresh()->via_relay_id);
+    }
+
     public function test_owner_can_add_enable_and_view_native_ssh_commands_without_host_manifests(): void
     {
         $this->actingAs($this->user('owner'));

@@ -31,9 +31,17 @@
                 @if ($relay->imported())
                     <div><dt>{{ __('Protocol') }}</dt><dd>{{ match ($relay->protocol) { 'socks' => 'SOCKS5', 'hysteria' => 'Hysteria2', 'wireguard' => 'WireGuard', 'vmess' => 'VMess', 'shadowsocks' => 'Shadowsocks', 'trojan' => 'Trojan', default => strtoupper($relay->protocol) } }}</dd></div>
                 @else
+                @if ($relay->via_relay_id !== null)
+                    <div><dt>{{ __('Via Relay') }}</dt><dd>{{ $byId->get($relay->via_relay_id)?->display_name ?? __('Unavailable') }}
+                        @if (! $relay->via_generation)<span class="badge badge-neutral">{{ __('Upstream unavailable') }}</span>@endif
+                    </dd></div>
+                @endif
                 <div><dt>{{ __('Relay SSH') }}</dt><dd><code>{{ $relay->control_user.'@'.$relay->control_host.':'.$relay->control_port }}</code></dd></div>
                 @endif
                 <div><dt>{{ __('Local SOCKS5') }}</dt><dd><code>127.0.0.1:{{ $relay->local_socks_port }}</code></dd></div>
+                @if ($dependents->has($relay->id))
+                    <div><dt>{{ __('Used by Relays') }}</dt><dd>{{ $dependents->get($relay->id)->pluck('display_name')->join(', ') }}</dd></div>
+                @endif
                 <div><dt>{{ __('Assigned Targets') }}</dt><dd>{{ $counts[$relay->id] ?? 0 }}</dd></div>
             </dl>
 
@@ -142,7 +150,7 @@
                 </details>
 
                 @endunless
-                @if ((int) ($counts[$relay->id] ?? 0) === 0)
+                @if ((int) ($counts[$relay->id] ?? 0) === 0 && ! $dependents->has($relay->id))
                     <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'delete' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
                         <summary>{{ __('Delete Relay') }}</summary>
                         <p class="field-help">{{ $relay->imported() ? __('This removes the saved configuration and the Relay registration.') : __('This removes the Gateway record. Stop its old SSH tunnel separately if it is still running. No connection to the intermediary is required to delete the record.') }}</p>
@@ -163,6 +171,8 @@
                             <button class="button button-danger" type="submit">{{ __('Delete Relay') }}</button>
                         </form>
                     </details>
+                @elseif ($dependents->has($relay->id))
+                    <p class="field-help">{{ __('Change the dependent Relays to another route before deleting this Relay.') }}</p>
                 @else
                     <p class="field-help">{{ __('Reassign or detach :count Target(s) before deleting this Relay.', ['count' => $counts[$relay->id]]) }}</p>
                     <a href="{{ route('admin.targets.index') }}">{{ __('Manage Targets') }}</a>

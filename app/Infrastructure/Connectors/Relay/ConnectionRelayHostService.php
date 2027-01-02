@@ -37,6 +37,7 @@ final class ConnectionRelayHostService
             ."[Unit]\nDescription=MCP Gateway OpenSSH Relay ".$id."\nAfter=network-online.target\nWants=network-online.target\n\n"
             ."[Service]\nType=simple\nExecStart=/usr/bin/ssh"
             .' -N -T -D 127.0.0.1:'.$socks
+            .($relay->via_relay_id === null ? '' : $this->proxyOption($relay))
             .' -p '.$port
             .' -i '.$base.'/id_ed25519'
             .' -o IdentitiesOnly=yes'
@@ -50,6 +51,24 @@ final class ConnectionRelayHostService
             .' -l '.$relay->control_user.' '.$relay->control_host."\n"
             ."Restart=always\nRestartSec=5\nNoNewPrivileges=yes\n\n"
             ."[Install]\nWantedBy=multi-user.target\n";
+    }
+
+    private function proxyOption(ConnectionRelay $relay): string
+    {
+        $helper = __DIR__.'/Runtime/hop.php';
+        $uid = fileowner(storage_path('framework/views'));
+        $gid = filegroup(storage_path('framework/views'));
+        if (! $uid || ! $gid || ! is_executable('/usr/bin/setpriv')
+            || ! preg_match('/^[a-z0-9]{26}$/iD', (string) $relay->id)
+            || ! preg_match('~^/[a-zA-Z0-9_./-]+$~D', PHP_BINARY)
+            || ! preg_match('~^/[a-zA-Z0-9_./-]+$~D', $helper)) {
+            throw new RuntimeException('SSH via Relay needs a non-root PHP worker, setpriv and simple absolute paths.');
+        }
+
+        // The host service retains its root-owned SSH identity. Run the
+        // application bridge with the worker identity and no extra groups.
+        return ' -F /dev/null -o "ProxyCommand=/usr/bin/setpriv --reuid='.$uid.' --regid='.$gid
+            .' --clear-groups '.PHP_BINARY.' '.$helper.' '.$relay->id.' '.RelayBridge::fingerprint($relay).'"';
     }
 
     public function install(ConnectionRelay $relay, string $privateKey): void
