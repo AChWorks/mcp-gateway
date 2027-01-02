@@ -130,6 +130,9 @@ func parse(raw, hint string) (p profile, err error) {
 	if (hint == "http" || hint == "socks") && !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "{") {
 		raw = hint + "://" + raw
 	}
+	if scheme, rest, ok := strings.Cut(raw, "://"); ok && !strings.ContainsAny(scheme, "{[ \t\r\n") {
+		raw = strings.ToLower(scheme) + "://" + rest
+	}
 	xrayJSON := strings.HasPrefix(raw, "{")
 	switch {
 	case xrayJSON:

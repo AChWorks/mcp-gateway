@@ -132,7 +132,7 @@
                     group.querySelectorAll('input,textarea,button').forEach(field => { field.disabled = active; });
                 });
             }
-            const value = text.value.trimStart();
+            const value = text.value.trimStart().replace(/^(?:[#;][^\n]*\n\s*)+/, '');
             const names = { vless: 'VLESS', vmess: 'VMess', ss: 'Shadowsocks', trojan: 'Trojan',
                 hy2: 'Hysteria2', hysteria2: 'Hysteria2', wg: 'WireGuard', wireguard: 'WireGuard',
                 http: 'HTTP', socks: 'SOCKS5', socks5: 'SOCKS5' };

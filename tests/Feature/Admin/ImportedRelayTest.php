@@ -37,6 +37,10 @@ final class ImportedRelayTest extends TestCase
 
             public int $discards = 0;
 
+            public int $snapshots = 0;
+
+            public int $probes = 0;
+
             public function stage(string $generation, int $port, string $input, string $hint): array
             {
                 $this->started++;
@@ -46,6 +50,8 @@ final class ImportedRelayTest extends TestCase
 
             public function sync(): bool
             {
+                $this->snapshots++;
+
                 return true;
             }
 
@@ -56,7 +62,9 @@ final class ImportedRelayTest extends TestCase
 
             public function test(ConnectionRelay $relay): string
             {
-                return 'ok';
+                $this->probes++;
+
+                return $this->code;
             }
         };
         $this->app->instance(RelayEngine::class, $this->runtime);
@@ -118,7 +126,14 @@ final class ImportedRelayTest extends TestCase
         self::assertSame(1, $this->runtime->started);
         self::assertSame($epoch, $target->fresh()->transport_revision);
         $this->runtime->code = 'tls';
-        $this->put($url, $input)->assertSessionHasErrors('relay_configuration')->assertSessionMissing('_old_input.relay_configuration');
+        $this->put($url, ['current_password' => 'incorrect'] + $input)
+            ->assertSessionHasErrors('current_password')->assertDontSee('private-value');
+        $this->put($url, ['display_name' => 'Edited', 'relay_type' => 'http'] + $input)
+            ->assertStatus(422)->assertHeader('Cache-Control', 'no-store, private')
+            ->assertSee('The TLS probe through the Relay failed')->assertSee($input['relay_configuration'])
+            ->assertSee('data-admin-restored-draft')->assertSee('value="Edited"', false)->assertSee('value="http" selected', false)
+            ->assertDontSee(self::PASSWORD)->assertSessionMissing('_old_input.relay_configuration');
+        $this->get(self::PATH)->assertDontSee('private-value');
         self::assertSame(self::CONFIG, RelayEngine::open($relay->refresh()));
         self::assertSame($before->password(), $routes->httpRouteForTarget($target)->password());
         $this->runtime->code = 'ok';
@@ -140,7 +155,7 @@ final class ImportedRelayTest extends TestCase
         self::assertFalse($relay->enabled);
         $url = self::PATH.'/'.$relay->id;
         $enable = ['current_password' => self::PASSWORD, 'enable' => '1', 'relay_revision' => 1];
-        $this->post($url.'/toggle', $enable)->assertSessionHasErrors('relay_configuration');
+        $this->post($url.'/toggle', $enable)->assertSessionHasErrors('relay');
         self::assertFalse($relay->refresh()->enabled);
         $this->runtime->code = 'ok';
         $this->post($url.'/toggle', $enable)->assertSessionHasNoErrors();
@@ -151,6 +166,25 @@ final class ImportedRelayTest extends TestCase
         self::assertFalse($relay->refresh()->enabled);
         $this->delete($url, ['confirm_relay_id' => $relay->relay_id, 'current_password' => self::PASSWORD, 'relay_revision' => 3])->assertSessionHasNoErrors();
         self::assertSame(0, ConnectionRelay::query()->count());
+    }
+
+    public function test_only_a_missing_listener_triggers_one_restore_with_no_generation_change(): void
+    {
+        $relay = $this->create();
+        $url = self::PATH.'/'.$relay->id.'/test';
+        $generation = $relay->generation;
+        $this->runtime->code = 'missing';
+        $this->post($url)->assertSessionHasErrors('relay');
+        self::assertSame(2, $this->runtime->probes);
+        self::assertSame(2, $this->runtime->snapshots);
+        foreach (['certificate', 'offline', 'timeout', 'dns', 'tls'] as $code) {
+            $this->runtime->code = $code;
+            $this->post($url)->assertSessionHasErrors('relay');
+        }
+        self::assertSame(7, $this->runtime->probes);
+        self::assertSame(2, $this->runtime->snapshots);
+        self::assertSame($generation, $relay->refresh()->generation);
+        self::assertTrue($relay->enabled);
     }
 
     public function test_validation_never_flashes_configuration_or_password(): void

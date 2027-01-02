@@ -1630,6 +1630,7 @@ td input[type="checkbox"] {
 }
 
 .target-subsection h3 {
+    overflow-wrap: anywhere;
     margin: 0;
     font-size: 1rem;
 }

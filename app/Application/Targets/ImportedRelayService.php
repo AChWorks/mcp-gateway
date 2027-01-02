@@ -25,6 +25,12 @@ final readonly class ImportedRelayService
     {
         if ($relay->enabled) {
             $code = $this->engine->test($relay);
+            if ($code === 'missing') {
+                // A service restart may still be restoring listeners. Use a
+                // current snapshot and only recheck the original generation.
+                $this->engine->sync();
+                $code = $this->engine->test($relay);
+            }
         } else {
             $generation = bin2hex(random_bytes(16));
             try {
@@ -69,8 +75,8 @@ final readonly class ImportedRelayService
         $result = $this->engine->stage($generation, $port, $input, $hint);
         $code = $result['Code'];
         $success = $code === 'ok';
-        if (! $success && ($relay || ! in_array($code, ['tls', 'dns', 'connect', 'endpoint', 'start'], true) || ! $result['Protocol'])) {
-            throw ValidationException::withMessages(['relay_configuration' => self::reason($code)]);
+        if (! $success && ($relay || ! in_array($code, ['tls', 'certificate', 'timeout', 'dns', 'connect', 'endpoint', 'start'], true) || ! $result['Protocol'])) {
+            throw ValidationException::withMessages([$enable ? 'relay' : 'relay_configuration' => self::reason($code)]);
         }
         $enabled = $success && ($enable || ! $relay || $relay->enabled);
         $default = trim((string) preg_replace('/[\p{Cc}\p{Cf}]+/u', '', $result['Name']));
@@ -143,6 +149,7 @@ final readonly class ImportedRelayService
     private static function reason(string $code): string
     {
         return match ($code) {
+            'missing' => __('The local Relay listener could not be restored. Refresh and check its port and service.'),
             'offline' => __('Relay service unavailable. Check the Gateway installation and socket permissions.'),
             'ambiguous' => __('Paste one connection or one proxy outbound at a time.'),
             'unsafe' => __('Import a standalone proxy outbound without local files, scripts or host routing directives.'),
@@ -151,7 +158,9 @@ final readonly class ImportedRelayService
             'dns' => __('The Gateway could not resolve its TLS probe host.'),
             'start' => __('The Relay could not start. Check the configuration and local port availability.'),
             'connect' => __('The local Relay did not accept the test connection. Check the Relay service.'),
-            'tls' => __('The TLS probe through the Relay failed. Check upstream credentials, network access and the probe certificate.'),
+            'timeout' => __('The Relay timed out. Test again when the connection recovers.'),
+            'certificate' => __('The probe certificate could not be verified. Check the configured HTTPS host and its certificate.'),
+            'tls' => __('The TLS probe through the Relay failed. Check upstream credentials and network access.'),
             default => __('Unsupported or malformed configuration. Check the link, JSON outbound or WireGuard profile.'),
         };
     }

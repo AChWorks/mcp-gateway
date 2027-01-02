@@ -236,7 +236,7 @@ func (e *engine) handle(q request) (reply result) {
 		current := e.live[r.Generation]
 		e.mu.Unlock()
 		if current == nil || current.port != r.Port {
-			return result{Code: "offline"}
+			return result{Code: "missing"}
 		}
 		return result{Code: probe(r, q.Host, q.Port)}
 	case "stage":
@@ -285,9 +285,47 @@ func probe(r route, host string, port int) string {
 	if err != nil {
 		return "start"
 	}
+	// Only the credential-free handshake is safe to repeat. Keep the slow
+	// attempt alive so a slow but working route still gets the full budget.
+	results := make(chan string, 2)
+	attempt := func(offset int) {
+		results <- probeAddresses(ctx, dial.(proxy.ContextDialer), host, port, ips, offset)
+	}
+	go attempt(0)
+	retry := time.NewTimer(2 * time.Second)
+	defer retry.Stop()
+	next := retry.C
+	completed := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return "timeout"
+		case <-next:
+			go attempt(1)
+			next = nil
+		case code := <-results:
+			completed++
+			if ctx.Err() != nil {
+				return "timeout"
+			}
+			if code == "ok" || code == "certificate" || completed == 2 {
+				return code
+			}
+			if next != nil {
+				retry.Reset(300 * time.Millisecond)
+			}
+		}
+	}
+}
+
+func probeAddresses(ctx context.Context, dial proxy.ContextDialer, host string, port int, ips []net.IPAddr, offset int) string {
 	code := "connect"
-	for _, ip := range ips {
-		conn, err := dial.(proxy.ContextDialer).DialContext(ctx, "tcp", net.JoinHostPort(ip.IP.String(), strconv.Itoa(port)))
+	for i := range ips {
+		if ctx.Err() != nil {
+			return "timeout"
+		}
+		ip := ips[(i+offset)%len(ips)]
+		conn, err := dial.DialContext(ctx, "tcp", net.JoinHostPort(ip.IP.String(), strconv.Itoa(port)))
 		if err != nil {
 			continue
 		}
@@ -296,6 +334,10 @@ func probe(r route, host string, port int) string {
 		conn.Close()
 		if err == nil {
 			return "ok"
+		}
+		var certErr *tls.CertificateVerificationError
+		if errors.As(err, &certErr) {
+			return "certificate"
 		}
 		code = "tls"
 	}

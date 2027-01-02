@@ -1940,7 +1940,13 @@ async function connectionRelays(browser) {
         for (const draft of [false, true]) {
             await page.goto(base + '/admin/settings/connection-relays');
             prompts.length = 0;
-            if (draft) await page.locator('#relay-configuration').pressSequentially('http://relay.test:8080');
+            if (draft) {
+                const config = page.locator('#relay-configuration');
+                await config.fill('# comment\n  ; comment\n[Interface]\n');
+                assert.equal(await page.locator('#relay-format').innerText(), 'Detected WireGuard');
+                await config.fill('HTTP://relay.test:8080');
+                assert.equal(await page.locator('#relay-format').innerText(), 'Detected HTTP');
+            }
             await page.locator('#relay-type').press('End');
             assert.equal(await page.locator('#relay-type').inputValue(), 'ssh');
             assert.equal(await page.locator('#relay-configuration').isVisible(), false);

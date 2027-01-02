@@ -88,6 +88,8 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="relay_type"]/option[@value="auto"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//textarea[@name="relay_configuration" and @autocomplete="off"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//label[@for="relay-configuration"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//textarea[@id="relay-configuration" and @dir="ltr" and @aria-describedby="relay-format"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//article[@aria-labelledby="relay-title-'.$relay->getKey().'"]//h3[@id="relay-title-'.$relay->getKey().'"])'));
         $url = '/settings/connection-relays/'.$relay->getKey();
 
         self::assertSame(1, (int) $xpath->evaluate('count(//a[@href="#relay-add-heading"])'));

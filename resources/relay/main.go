@@ -33,6 +33,7 @@ func main() {
 	defer listener.Close()
 	e := engine{live: map[string]*running{}}
 	go func() {
+		delay := 5 * time.Second
 		for {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			// The CLI sends the snapshot directly over the private socket. Neither
@@ -41,7 +42,11 @@ func main() {
 			cancel()
 			if err != nil {
 				os.Stderr.WriteString("Relay reconciliation failed. Check gateway:relay-sync.\n")
+				time.Sleep(delay)
+				delay = min(2*delay, time.Minute)
+				continue
 			}
+			delay = 5 * time.Second
 			time.Sleep(time.Minute)
 		}
 	}()

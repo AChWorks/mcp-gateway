@@ -22,6 +22,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,7 +82,19 @@ func TestRelayTraffic(t *testing.T) {
 		}
 		w.Write(data)
 	}))
-	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	// Stall only the next handshake. All normal transfers must still
+	// complete once, including traffic after the delayed probe is canceled.
+	var stall atomic.Bool
+	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if stall.Swap(false) {
+			select {
+			case <-hello.Context().Done():
+			case <-time.After(4 * time.Second):
+				return nil, fmt.Errorf("handshake stalled")
+			}
+		}
+		return nil, nil
+	}}
 	origin.StartTLS()
 	defer origin.Close()
 	host := "127.0.0.1"
@@ -157,6 +170,13 @@ func TestRelayTraffic(t *testing.T) {
 			if !e.sync([]route{r}) {
 				t.Fatal("reconcile")
 			}
+			if strings.HasPrefix(tc.raw, "http://") {
+				stall.Store(true)
+				reply := e.handle(request{Action: "test", Route: r, Host: "192.0.2.41", Port: port})
+				if reply.Code != "ok" || stall.Load() {
+					t.Fatal("did not recover from a stalled TLS handshake", reply.Code)
+				}
+			}
 			payload := bytes.Repeat([]byte("Gateway\x00"), 32768)
 			doVia := func(r route) error {
 				u, _ := url.Parse(fmt.Sprintf("socks5://gateway:%s@127.0.0.1:%d", r.Password, r.Port))
@@ -199,7 +219,7 @@ func TestRelayTraffic(t *testing.T) {
 					alt.Config += "&mtu=1320"
 				}
 				// The upstream is live, but the TLS certificate lacks this IP.
-				if code := stage("192.0.2.42"); code != "tls" {
+				if code := stage("192.0.2.42"); code != "certificate" {
 					t.Fatal("expected rejected TLS stage", code)
 				}
 				time.Sleep(35 * time.Millisecond)
@@ -253,6 +273,13 @@ func TestRelayTraffic(t *testing.T) {
 				t.Fatal("reached origin after peer outage")
 			}
 		})
+	}
+}
+
+func TestImportWithComments(t *testing.T) {
+	p, err := parse("\ufeff# comment\n ; more\n HTTP://127.0.0.1:8080#Example", "auto")
+	if err != nil || p.Protocol != "http" || p.Name != "Example" {
+		t.Fatal("scheme normalization changed profile", err)
 	}
 }
 
