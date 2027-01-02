@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Connectors\Relay;
 
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
+use Closure;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -14,19 +15,45 @@ final class ConnectionRelayHostService
         return 'mcp-gateway-relay-'.$this->safeId($relay->relay_id).'.service';
     }
 
-    /** A stopped managed parent must not be replaced by another listener.
-     * Manually provisioned SSH parents have no Gateway systemd unit.
+    /** Verify the accepted TCP peer before sending any SOCKS data.
+     * Type=simple is active even before SSH binds. A port check alone also
+     * leaves a race if another process takes over while we connect.
      */
-    public function parentRunning(ConnectionRelay $relay): bool
+    public function parentPeerGuard(ConnectionRelay $parent): ?Closure
     {
-        $unit = $this->unitName($relay);
-        if (! is_file('/etc/systemd/system/'.$unit)) {
-            return true;
+        if ($parent->imported()) {
+            return null;
         }
-        $status = new Process(['/usr/bin/systemctl', 'is-active', '--quiet', $unit]);
-        $status->setTimeout(2);
+        $unit = $this->unitName($parent);
+        if (! is_file('/etc/systemd/system/'.$unit)) {
+            // A manually provisioned loopback tunnel has no managed unit.
+            return null;
+        }
+        $status = new Process(['/usr/bin/systemctl', 'show', '--property=ControlGroup', '--value', $unit]);
+        $status->setTimeout(2)->mustRun();
+        $group = trim($status->getOutput());
+        if (! str_ends_with($group, '/'.$unit)) {
+            throw new ConnectionRelayUnavailable;
+        }
 
-        return $status->run() === 0;
+        return $this->socketGuard($parent->local_socks_port, $group);
+    }
+
+    private function socketGuard(int $port, string $group): Closure
+    {
+        return static function ($socket) use ($port, $group): void {
+            $local = stream_socket_get_name($socket, false);
+            if (! is_string($local) || ! preg_match('/^127\.0\.0\.1:([0-9]+)$/D', $local, $matches)) {
+                throw new ConnectionRelayUnavailable;
+            }
+            $filter = 'src 127.0.0.1 sport = :'.$port.' and dst 127.0.0.1 dport = :'.$matches[1];
+            $peer = new Process(['ss', '-Hnt4', '--cgroup', $filter]);
+            $peer->setTimeout(2)->mustRun();
+            $row = trim($peer->getOutput());
+            if (! str_starts_with($row, 'ESTAB ') || ! str_ends_with($row, ' cgroup:'.$group)) {
+                throw new ConnectionRelayUnavailable;
+            }
+        };
     }
 
     public function unitText(ConnectionRelay $relay): string
@@ -60,7 +87,7 @@ final class ConnectionRelayHostService
             .' -o StrictHostKeyChecking=yes'
             .' -o UserKnownHostsFile='.$base.'/known_hosts'
             .' -o HostKeyAlias='.$alias
-            .' -o ExitOnForwardFailure=yes'
+            .' -o ExitOnForwardFailure=yes -o ConnectTimeout=20'
             .' -o ServerAliveInterval=30'
             .' -o ServerAliveCountMax=3'
             .' -l '.$relay->control_user.' '.$relay->control_host."\n"
@@ -88,7 +115,7 @@ final class ConnectionRelayHostService
         // run as the application worker with no supplementary groups.
         $worker = '/usr/bin/setpriv --reuid='.$uid.' --regid='.$gid.' --clear-groups ';
 
-        return ' -F /dev/null -o ConnectTimeout=20 -o PermitLocalCommand=yes'
+        return ' -F /dev/null -o PermitLocalCommand=yes'
             .' -o "ProxyCommand='.$worker.PHP_BINARY.' '.$helper.' '.$relay->id.' '.RelayBridge::fingerprint($relay).'"'
             .' -o "LocalCommand='.$worker.'/usr/bin/mv -fT -- '.$pending.' '.$active.'"';
     }
@@ -308,9 +335,9 @@ final class ConnectionRelayHostService
     private function waitForManagedSocks(string $unitName, ConnectionRelay $relay): bool
     {
         $port = (int) $relay->local_socks_port;
-        // The unit retries after five seconds. Allow two restart intervals
-        // before reporting failure, while verifying ownership on every poll.
-        $deadline = hrtime(true) + ($relay->via_relay_id === null ? 15 : 30) * 1_000_000_000;
+        // Allow a stalled handshake and one restart, checking actual
+        // listener ownership on each poll.
+        $deadline = hrtime(true) + 30_000_000_000;
         do {
             $listeners = $this->listeningInodes($port);
             if ($listeners !== [] && $this->managedServiceOwnsSockets($unitName, $listeners)

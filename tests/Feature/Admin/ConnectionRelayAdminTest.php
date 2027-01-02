@@ -172,6 +172,7 @@ final class ConnectionRelayAdminTest extends TestCase
         $unit = app(ConnectionRelayHostService::class)->unitText($relay);
         self::assertStringContainsString('ssh -N -T -D 127.0.0.1:46081', $unit);
         self::assertStringContainsString('StrictHostKeyChecking=yes', $unit);
+        self::assertStringContainsString('ConnectTimeout=20', $unit);
         self::assertStringContainsString('Restart=always', $unit);
         self::assertStringContainsString('WantedBy=multi-user.target', $unit);
 

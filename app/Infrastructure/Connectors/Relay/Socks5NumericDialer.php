@@ -2,6 +2,7 @@
 
 namespace App\Infrastructure\Connectors\Relay;
 
+use Closure;
 use RuntimeException;
 
 /**
@@ -19,6 +20,7 @@ final class Socks5NumericDialer
     public function connect(
         int $loopbackPort, string $destinationIp, int $destinationPort,
         int $timeoutSeconds = 5, ?int $overallDeadlineNs = null, #[\SensitiveParameter] ?string $password = null,
+        ?Closure $verifyPeer = null,
     ): mixed {
         $packed = @inet_pton($destinationIp);
         $startedNs = hrtime(true);
@@ -53,6 +55,9 @@ final class Socks5NumericDialer
             $peer = @stream_socket_get_name($socket, true);
             if ($peer !== '127.0.0.1:'.$loopbackPort) {
                 throw new RuntimeException('relay_peer_mismatch');
+            }
+            if ($verifyPeer !== null) {
+                $verifyPeer($socket);
             }
             $method = $password === null ? "\x00" : "\x02";
             $this->write($socket, "\x05\x01".$method, $deadlineNs);

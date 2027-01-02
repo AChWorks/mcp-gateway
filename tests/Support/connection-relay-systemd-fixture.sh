@@ -135,6 +135,7 @@ while True:
         try:
             peer.settimeout(1.0)
             if peer.recv(3) == b"\x05\x01\x00":
+                print("Foreign listener received SOCKS data", flush=True)
                 peer.sendall(b"\x05\x00")
         except OSError:
             pass
@@ -277,6 +278,28 @@ if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/47533' 2>/dev/null; then
   echo 'Dependent Relay stayed open with no upstream' >&2; exit 1
 fi
 check_hop blocked
+# Freeze only the disposable onboarding SSH daemon during a parent restart.
+# systemd already reports active while a foreign process owns the port.
+onboarding_pid="$(cat "$SSH_FIXTURE_ROOT/sshd-relay-onboarding.pid")"
+[[ "$onboarding_pid" =~ ^[1-9][0-9]*$ ]]
+sudo grep -aFq "$SSH_FIXTURE_ROOT/sshd-relay-onboarding.conf" "/proc/$onboarding_pid/cmdline"
+start_foreign 47532
+trap 'sudo kill -CONT "$onboarding_pid" || true; cleanup' EXIT
+sudo kill -STOP "$onboarding_pid"
+sudo systemctl start "$unit"
+sudo systemctl restart "$hop_unit"
+sleep 2
+sudo systemctl is-active --quiet "$unit"
+check_hop blocked
+if grep -q 'Foreign listener received SOCKS data' "$root/foreign.log"; then
+  echo 'Unexpected SOCKS handshake on unrelated parent port' >&2; exit 1
+fi
+sudo systemctl stop "$unit"
+sudo kill -CONT "$onboarding_pid"
+trap cleanup EXIT
+stop_foreign
+echo 'PASS: stalled first hop did not send SOCKS data to the foreign listener.'
+
 start_foreign 47533
 sudo systemctl start "$unit"
 # Leave the unrelated listener in place through a complete restart interval.
