@@ -55,7 +55,7 @@
             <tbody>
             @foreach ($rows as $relay)
                 @php($manage = route('admin.connection-relays.index', ['manage' => $relay->id, ...$filters]))
-                @php($status = $relay->routingStatus())
+                @php($status = $relay->routingStatus($unavailable))
                 @php($count = (int) ($counts[$relay->id] ?? 0))
                 <tr>
                     <td><div class="route-identity">
@@ -107,11 +107,12 @@
 @endif
 
 
-<section class="panel panel-wide relay-add" id="relay-add-heading" @if ($errors->any() && !$managed) data-add-error @endif aria-labelledby="relay-add-title" data-admin-draft-scope>
+<section class="panel panel-wide relay-add" id="relay-add-heading" @if ($errors->any() && !$managed && ($addingSsh || $addingConfig || old('relay_action') === 'add')) data-add-error @endif aria-labelledby="relay-add-title" data-admin-draft-scope>
     <h2 id="relay-add-title">{{ __('Add Connection Relay') }}</h2>
     <p class="field-help">{{ __('Save to test the route and enable it on success. Configurations are encrypted and can be viewed by an Owner.') }}</p>
     <form class="form-stack form-stack-wide" method="post" action="{{ route('admin.connection-relays.import') }}" autocomplete="off" @if ($addingConfig) data-admin-restored-draft @endif>
         @csrf
+        <input type="hidden" name="relay_action" value="add">
         @include('admin.connection-relays.partials.configuration', ['editing' => false, 'type' => $addingConfig ? old('relay_type') : 'auto', 'name' => $addingConfig ? old('display_name', '') : ''])
     </form>
     <details class="target-help-details" data-relay-ssh @if ($addingSsh) open @endif>
@@ -119,6 +120,7 @@
     <p class="field-help">{{ __('Before saving, obtain the PUBLIC SSH host key from the trusted console of the intermediary server and check its fingerprint. The form creates the Gateway client login identity separately. After saving, you will receive two complete host-specific setup commands; no private login key will be displayed.') }}</p>
     <form class="form-stack" method="post" action="{{ route('admin.connection-relays.store') }}" autocomplete="off" @if ($addingSsh) data-admin-restored-draft @endif>
         @csrf
+        <input type="hidden" name="relay_action" value="add">
         @include('admin.connection-relays.partials.fields', ['prefix' => 'add', 'editing' => false, 'relay' => null])
         <div class="field">
             <label for="relay-add-password">{{ __('Current Owner password') }}</label>

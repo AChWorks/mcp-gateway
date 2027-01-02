@@ -299,11 +299,11 @@ SH
         $html = $this->get($location ?? '/admin/settings/connection-relays')->assertOk()->getContent();
 
         self::assertMatchesRegularExpression(
-            '/<details class="target-help-details"\s+open\s*>\s*<summary>Edit Relay connection<\/summary>/',
+            '/<details name="relay-action" class="target-help-details"\s+open\s*>\s*<summary>Edit Relay connection<\/summary>/',
             $html,
         );
         self::assertMatchesRegularExpression(
-            '/<details class="target-help-details"\s*>\s*<summary>Delete Relay<\/summary>/',
+            '/<details name="relay-action" class="target-help-details"\s*>\s*<summary>Delete Relay<\/summary>/',
             $html,
         );
     }
@@ -335,7 +335,7 @@ SH
             foreach (['rename' => 'Rename Relay', 'edit' => 'Edit Relay connection', 'delete' => 'Delete Relay'] as $candidate => $summary) {
                 $opening = $candidate === $action ? '\s+open' : '';
                 self::assertMatchesRegularExpression(
-                    '/<details class="target-help-details"'.$opening.'\s*>\s*<summary>'
+                    '/<details name="relay-action" class="target-help-details"'.$opening.'\s*>\s*<summary>'
                         .preg_quote($summary, '/').'<\/summary>/',
                     $html,
                     $action.' error must reveal its own panel, not '.$candidate,
@@ -929,6 +929,10 @@ SH
         $this->get($url)->assertOk()->assertSeeInOrder(['Connection route', 'Entry node', 'VLESS', 'Iran shared relay', 'Path example'])
             ->assertDontSee('Direct public SSH TCP')->assertSee('deploy@1.1.1.1:22')->assertDontSee('ssh-secret');
         $this->get('/admin/settings/connection-relays?manage='.$relay->id)->assertOk()->assertSee('Path example');
+        DB::table('connection_relays')->where('id', $relay->id)->update(['via_relay_id' => (string) Str::ulid()]);
+        $this->get('/admin/targets?check=verified')->assertOk()->assertDontSee('Path example');
+        $this->get($url)->assertOk()->assertSee('Incomplete Relay chain')->assertSee('Route unavailable');
+        DB::table('connection_relays')->where('id', $relay->id)->update(['via_relay_id' => $first->id]);
         TargetCheckEvidence::recordLocked($target, TargetCheckEvidence::SSH_LOGIN, 'connection_timeout');
         $this->get('/admin/targets?check=failed')->assertOk()->assertSee('Check failed')->assertSee('connection_timeout');
         $this->get('/admin/targets?check=verified')->assertOk()->assertDontSee('Path example');

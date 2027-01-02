@@ -126,7 +126,7 @@
                                     @if ($path['via'])
                                         <span class="target-meta">{{ $path['via']->display_name }} · {{ $path['via']->protocolLabel() }}@if (count($path['chain']) > 1) · {{ count($path['chain']) }} {{ __('hops') }}@endif</span>
                                     @elseif ($path['mode'])
-                                        <span class="target-meta">{{ $path['mode'] }} · {{ $target->reverse_listener_port }}</span>
+                                        <span class="target-meta">{{ $path['mode'] }} · {{ __('Gateway listener') }} {{ $target->reverse_listener_port }}</span>
                                     @endif
                                 </div>
                             </td>

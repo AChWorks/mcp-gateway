@@ -69,9 +69,16 @@
             <dt>{{ __('Saved connection') }}</dt><dd>{{ str_replace('_', ' ', ucfirst($target->connection_state->value)) }}</dd>
             <dt>{{ __('Current route') }}</dt><dd>@include('admin.targets.route-check')</dd>
             <dt>{{ __('Last check') }}</dt><dd>{{ $health['observed'] ? substr($health['observed'],0,19).' UTC' : __('No current result') }}</dd>
-            @foreach ($health['checks'] as $check)
-                <dt>{{ $check['kind'] }}</dt><dd>{{ $check['label'] }}</dd>
-            @endforeach
+            @if ($health['observed'] || count($health['checks']) === 1)
+                <dt>{{ __('Check type') }}</dt>
+                <dd>
+                    @foreach ($health['checks'] as $check)
+                        @if ($check['time'] === $health['observed'])
+                            <div>{{ $check['kind'] }}@if (count($health['checks']) > 1) · {{ $check['error'] ? __('Failed') : __('Succeeded') }}@endif</div>
+                        @endif
+                    @endforeach
+                </dd>
+            @endif
         </dl>
         <p class="field-help">{{ __('Verification reflects recorded checks, not a live heartbeat.') }}</p>
     </section>

@@ -33,9 +33,41 @@ final class ConnectionRelay extends Model
         };
     }
 
-    public function routingStatus(): string
+    /** @param array<string,true> $unavailable */
+    public function routingStatus(array $unavailable = []): string
     {
-        return ! $this->enabled ? 'disabled' : ($this->available() ? 'enabled' : 'unavailable');
+        return ! $this->enabled ? 'disabled' : ($this->available() && ! isset($unavailable[$this->id]) ? 'enabled' : 'unavailable');
+    }
+
+    /**
+     * Resolve stored upstream links without probing the network. A dangling
+     * reference or cycle cannot be rescued by a stale generation marker.
+     *
+     * @param  iterable<self>  $relays
+     * @return array<string,true>
+     */
+    public static function unavailablePaths(iterable $relays): array
+    {
+        $byId = collect($relays)->keyBy('id');
+        $resolved = [];
+        foreach ($byId as $relay) {
+            $id = $relay->id;
+            $seen = [];
+            while ($id !== null && ! isset($resolved[$id]) && ! isset($seen[$id])) {
+                $seen[$id] = true;
+                $item = $byId->get($id);
+                if (! $item?->available()) {
+                    break;
+                }
+                $id = $item->via_relay_id;
+            }
+            $unavailable = $id !== null && ($resolved[$id] ?? true);
+            foreach ($seen as $key => $_) {
+                $resolved[$key] = $unavailable;
+            }
+        }
+
+        return array_filter($resolved);
     }
 
     public function available(): bool

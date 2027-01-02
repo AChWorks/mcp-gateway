@@ -85,10 +85,13 @@ final class TargetInventory
                 'direct' => $query->whereNull('relay_record_id')->whereNull('reverse_listener_port')->whereNotIn('id', $private),
             };
         }
+        if ($check !== null) {
+            $unavailable = $this->availability->forInventory((clone $query)->select('targets.id'));
+        }
         if ($check === 'unavailable') {
-            $query->whereIn('targets.id', $this->availability->unavailable());
+            $query->whereIn('targets.id', $unavailable);
         } elseif ($check !== null) {
-            $query->whereNotIn('targets.id', $this->availability->unavailable());
+            $query->whereNotIn('targets.id', $unavailable);
             $current = TargetCheckEvidence::currentObservations()
                 ->where(fn ($slot) => $slot->where('kind', '!=', TargetCheckEvidence::REST_AUTH)
                     ->orWhereIn('target_record_id', DB::table('generic_rest_target_configs')->select('target_record_id')

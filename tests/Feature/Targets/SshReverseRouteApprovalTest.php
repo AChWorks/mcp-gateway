@@ -95,7 +95,7 @@ final class SshReverseRouteApprovalTest extends TestCase
         self::assertSame('disconnected', $target->connection_state->value);
         self::assertSame('password-secret-fixture', app(SshTargetVault::class)
             ->open($target, $config, TargetCredential::query()->sole())['secret']);
-        $this->get('/admin/targets?route=reverse')->assertOk()->assertSee('Manual · '.self::PORT);
+        $this->get('/admin/targets?route=reverse')->assertOk()->assertSee('Manual · Gateway listener '.self::PORT);
         $this->get('/admin/targets/reverse-target')->assertOk()->assertSee('Gateway listener')->assertSee('Manual')
             ->assertSee('Owner-approved Reverse SSH')
             ->assertSee('127.0.0.1:'.self::PORT)

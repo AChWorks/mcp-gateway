@@ -5,7 +5,7 @@
                 @include('admin.route-icon', ['icon'=>$relay->protocolLabel()])
                 <h3 id="relay-title-{{ $relay->id }}">{{ $relay->display_name }}</h3>
             </div>
-            <p class="relay-state" role="status"><span class="badge {{ $relay->available() ? 'badge-success' : 'badge-neutral' }}">{{ $relay->available() ? __('Enabled for Targets') : ($relay->enabled ? __('Unavailable') : __('Disabled for Targets')) }}</span> <span class="field-help">{{ __('This status is a routing setting, not proof that the local tunnel is running.') }}</span></p>
+            <p class="relay-state" role="status"><span class="badge {{ !isset($unavailable[$relay->id]) ? 'badge-success' : 'badge-neutral' }}">{{ !isset($unavailable[$relay->id]) ? __('Enabled for Targets') : ($relay->enabled ? __('Unavailable') : __('Disabled for Targets')) }}</span> <span class="field-help">{{ __('This status is a routing setting, not proof that the local tunnel is running.') }}</span></p>
         </div>
     </div>
     <dl class="summary-list summary-grid">
@@ -70,15 +70,20 @@
             <p class="field-help">{{ __('After both commands succeed, Test local Relay connection and verify SSH/SFTP or WordPress on the actual Target. Enabled is a routing choice, not a live host health probe.') }}</p>
         @else
             <p class="field-help">{{ __('This Relay was registered before the two-command setup. Prepare a new encrypted Gateway client key and matching public-key command. Your existing manual tunnel is not stopped by this action.') }}</p>
-            <form method="post" class="form-stack" action="{{ route('admin.connection-relays.prepare', ['relay' => $relay->id]) }}">
-                @csrf
-                <input type="hidden" name="relay_revision" value="{{ $relay->lifecycle_revision }}">
-                <div class="field">
-                    <label for="relay-prepare-password-{{ $relay->id }}">{{ __('Current Owner password') }}</label>
-                    <input id="relay-prepare-password-{{ $relay->id }}" type="password" name="current_password" data-admin-requires-intent autocomplete="current-password" maxlength="255" required>
-                </div>
-                <button class="button button-secondary" type="submit">{{ __('Prepare the two complete setup commands') }}</button>
-            </form>
+            <details name="relay-action" class="target-help-details" @if ($errors->any() && old('relay_action') === 'prepare') open @endif>
+                <summary>{{ __('Prepare setup commands') }}</summary>
+                <form method="post" class="form-stack" action="{{ route('admin.connection-relays.prepare', ['relay' => $relay->id]) }}">
+                    @csrf
+                    <input type="hidden" name="relay_action" value="prepare">
+                    <input type="hidden" name="relay_action_id" value="{{ $relay->id }}">
+                    <input type="hidden" name="relay_revision" value="{{ $relay->lifecycle_revision }}">
+                    <div class="field">
+                        <label for="relay-prepare-password-{{ $relay->id }}">{{ __('Current Owner password') }}</label>
+                        <input id="relay-prepare-password-{{ $relay->id }}" type="password" name="current_password" data-admin-requires-intent autocomplete="current-password" maxlength="255" required>
+                    </div>
+                    <button class="button button-secondary" type="submit">{{ __('Prepare the two complete setup commands') }}</button>
+                </form>
+            </details>
         @endif
     </details>
 
@@ -89,7 +94,7 @@
     </form>
 
     @endif
-    <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'toggle') open @endif>
+    <details name="relay-action" class="target-help-details" @if ($errors->any() && old('relay_action') === 'toggle') open @endif>
         <summary>{{ $relay->enabled ? __('Disable Relay') : __('Enable Relay for Targets') }}</summary>
         <form method="post" class="form-stack" action="{{ route('admin.connection-relays.toggle', ['relay' => $relay->id]) }}">
             @csrf
@@ -105,7 +110,7 @@
         </form>
     </details>
 
-    <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'rename' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
+    <details name="relay-action" class="target-help-details" @if ($errors->any() && old('relay_action') === 'rename' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
         <summary>{{ __('Rename Relay') }}</summary>
         <form method="post" class="form-stack" action="{{ route('admin.connection-relays.rename', ['relay' => $relay->id]) }}" autocomplete="off">
             @csrf
@@ -127,7 +132,7 @@
 
     @if (! $relay->enabled)
         @unless ($relay->imported())
-        <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'edit' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
+        <details name="relay-action" class="target-help-details" @if ($errors->any() && old('relay_action') === 'edit' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
             <summary>{{ __('Edit Relay connection') }}</summary>
             <p class="field-help">{{ __('Change the host, SSH account, pinned host key or local port. After saving, rerun the two displayed host commands to reconcile the persistent SSH service. Assigned Targets stay selected and can be retested normally.') }}</p>
             <form class="form-stack" method="post" action="{{ route('admin.connection-relays.update', ['relay' => $relay->id]) }}" autocomplete="off"
@@ -149,7 +154,7 @@
 
         @endunless
         @if ((int) ($counts[$relay->id] ?? 0) === 0 && ! $dependents->has($relay->id))
-            <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'delete' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
+            <details name="relay-action" class="target-help-details" @if ($errors->any() && old('relay_action') === 'delete' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
                 <summary>{{ __('Delete Relay') }}</summary>
                 <p class="field-help">{{ $relay->imported() ? __('This removes the saved configuration and the Relay registration.') : __('This removes the Gateway record. Stop its old SSH tunnel separately if it is still running. No connection to the intermediary is required to delete the record.') }}</p>
                 <form method="post" class="form-stack" action="{{ route('admin.connection-relays.destroy', ['relay' => $relay->id]) }}" autocomplete="off">

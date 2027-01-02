@@ -3,6 +3,7 @@
 namespace Tests\Feature\Admin;
 
 use App\Application\Admin\TargetDashboardOverview;
+use App\Application\Targets\TargetCheckEvidence;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Access\GatewayRole;
 use App\Domain\Access\TargetScopeMode;
@@ -59,6 +60,22 @@ final class AdminUiPresentationTest extends TestCase
             ->assertSee('assertion_key_id_unavailable')
             ->assertSee('JWKS')
             ->assertDontSee('NEVER_INCLUDE_RAW_ASSERTION');
+    }
+
+    public function test_latest_observation_and_unresolved_check_failure_are_independent(): void
+    {
+        $this->actingAs($this->owner());
+        $target = Target::query()->create(['target_id' => 'two-checks', 'display_name' => 'Independent checks', 'connector_type' => 'arvancloud'])->refresh();
+        ArvanApiTargetConfig::query()->create(['target_record_id' => $target->id, 'base_url' => 'https://api.example.test/cdn/4.0', 'probe_path' => '/domains']);
+        foreach ([['10:00', '11:00'], ['11:00', '10:00']] as [$head,$get]) {
+            foreach ([[TargetCheckEvidence::ARVAN_HTTPS, $head, null], [TargetCheckEvidence::ARVAN_AUTH, $get, 'fixture_failure']] as [$kind,$time,$error]) {
+                DB::table('target_check_evidence')->updateOrInsert(['target_record_id' => $target->id, 'kind' => $kind], [
+                    'transport_revision' => $target->transport_revision, 'observed_at' => '2027-01-02 '.$time.':00', 'error_code' => $error,
+                ]);
+            }
+            $this->get('/admin/targets?check=failed')->assertOk()->assertSee('Independent checks')->assertSee('Check failed')->assertSee('2027-01-02 11:00 UTC');
+            $this->get('/admin/targets/two-checks')->assertOk()->assertSee('Check failed')->assertSee('2027-01-02 11:00:00 UTC')->assertSee('fixture_failure');
+        }
     }
 
     public function test_relay_management_uses_native_accessible_forms_without_privileged_host_controls(): void

@@ -50,12 +50,13 @@ final class ConnectionRelayController extends Controller
             'id', 'relay_id', 'display_name', 'local_socks_port', 'enabled', 'protocol', 'via_relay_id', 'via_generation',
         ]);
         $byId = $relays->keyBy('id');
+        $unavailable = ConnectionRelay::unavailablePaths($relays);
         $needle = trim($filters['search'] ?? '');
-        $matches = $relays->filter(static function (ConnectionRelay $relay) use ($filters, $byId, $needle): bool {
+        $matches = $relays->filter(static function (ConnectionRelay $relay) use ($filters, $byId, $needle, $unavailable): bool {
             $parent = $byId->get($relay->via_relay_id);
 
             return (empty($filters['protocol']) || $relay->protocolLabel() === $filters['protocol'])
-                && (empty($filters['status']) || $relay->routingStatus() === $filters['status'])
+                && (empty($filters['status']) || $relay->routingStatus($unavailable) === $filters['status'])
                 && ($needle === '' || mb_stripos(implode(' ', [$relay->display_name, $relay->relay_id,
                     $relay->protocolLabel(), $parent?->display_name]), $needle) !== false);
         });
@@ -77,7 +78,7 @@ final class ConnectionRelayController extends Controller
         return view('admin.connection-relays.index', [
             'suggestedPort' => $suggestedPort <= 60999 ? $suggestedPort : '',
             'relays' => $relays,
-            'byId' => $byId,
+            'byId' => $byId, 'unavailable' => $unavailable,
             'filters' => $filters,
             'page' => $page, 'perPage' => $perPage, 'total' => $matches->count(),
             'rows' => $matches->forPage($page, $perPage),

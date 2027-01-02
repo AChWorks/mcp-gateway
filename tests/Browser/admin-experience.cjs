@@ -1844,6 +1844,10 @@ async function connectionRelays(browser) {
             await page.locator('dialog[open] article').waitFor();
         };
         assert.equal(await page.locator('[data-relay-drawer]').count(), 0);
+        await page.locator('.relay-grid tr').filter({hasText:'Iran intermediary — synthetic browser fixture'})
+            .getByRole('button', {name:/^Test /}).click();
+        await page.locator('[data-admin-feedback]').waitFor();
+        assert.equal(await page.locator('input[type=password]:visible').count(), 0);
         await openRelay('Iran intermediary — synthetic browser fixture');
         const enabledFixture = page.locator('article.target-subsection')
             .filter({hasText:'Iran intermediary — synthetic browser fixture'});
@@ -1855,16 +1859,21 @@ async function connectionRelays(browser) {
         const technical = enabledFixture.locator('details.relay-setup-details').first();
         assert.equal(await technical.evaluate(node => node.open), true,
             'Legacy Relay must open its preparation guidance before two commands exist');
-        await technical.locator('summary').focus();
+        await technical.locator(':scope > summary').focus();
         await page.keyboard.press('Enter');
         assert.equal(await technical.evaluate(node => node.open), false);
         await page.keyboard.press('Enter');
         assert.equal(await technical.evaluate(node => node.open), true);
+        assert.equal(await enabledFixture.locator('input[type=password]:visible').count(), 0);
+        await technical.getByText('Prepare setup commands', {exact:true}).click();
+        assert.equal(await enabledFixture.locator('input[type=password]:visible').count(), 1);
         assert.equal(await technical.getByRole('button',
             {name:'Prepare the two complete setup commands'}).count(), 1);
         assert.equal(await technical.locator('textarea[readonly]').count(), 0,
             'No command may be fabricated before the legacy key is prepared');
 
+        await enabledFixture.getByText('Rename Relay', {exact:true}).click();
+        assert.equal(await enabledFixture.locator('input[type=password]:visible').count(), 1);
         await openRelay('Unverified enabled intermediary');
         const secondEnabledFixture = page.locator('article.target-subsection')
             .filter({hasText:'Unverified enabled intermediary'});
@@ -1879,7 +1888,7 @@ async function connectionRelays(browser) {
         const setup = generated.locator('details.relay-setup-details');
         assert.equal(await setup.evaluate(node => node.open), false,
             'Prepared two-command setup should be collapsible');
-        await setup.locator('summary').click();
+        await setup.locator(':scope > summary').click();
         const generatedCommands = await setup.locator('textarea[readonly]').evaluateAll(controls =>
             controls.map(control => control.value));
         assert.equal(generatedCommands.length, 2, 'One complete command must be shown per host');
