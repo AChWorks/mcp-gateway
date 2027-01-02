@@ -16,7 +16,7 @@
     </div>
 </div>
 
-<section class="panel panel-wide" aria-labelledby="relay-list-heading">
+<section class="panel panel-wide" aria-labelledby="relay-list-heading" data-admin-draft-scope>
     <h2 id="relay-list-heading">{{ __('Registered Relays') }} ({{ $relays->count() }})</h2>
     @forelse ($relays as $relay)
         <article class="target-subsection" aria-labelledby="relay-title-{{ $relay->id }}">
@@ -124,7 +124,8 @@
                 <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'edit' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
                     <summary>{{ __('Edit Relay connection') }}</summary>
                     <p class="field-help">{{ __('Change the host, SSH account, pinned host key or local port. After saving, rerun the two displayed host commands to reconcile the persistent SSH service. Assigned Targets stay selected and can be retested normally.') }}</p>
-                    <form class="form-stack" method="post" action="{{ route('admin.connection-relays.update', ['relay' => $relay->id]) }}" autocomplete="off">
+                    <form class="form-stack" method="post" action="{{ route('admin.connection-relays.update', ['relay' => $relay->id]) }}" autocomplete="off"
+                        @if (old('edit_relay_id') === (string) $relay->getKey()) data-admin-restored-draft @endif>
                         @csrf
                     <input type="hidden" name="relay_action" value="edit">
                     <input type="hidden" name="relay_action_id" value="{{ $relay->getKey() }}">
@@ -175,17 +176,21 @@
     @endforelse
 </section>
 
-<section class="panel panel-wide" aria-labelledby="relay-add-heading">
+@php
+    $addingSsh = ($errors->has('relay_id') || old('control_host') || old('relay_id')) && ! old('edit_relay_id');
+    $addingConfig = old('relay_type') && ! old('relay_revision');
+@endphp
+<section class="panel panel-wide" aria-labelledby="relay-add-heading" data-admin-draft-scope>
     <h2 id="relay-add-heading">{{ __('Add Connection Relay') }}</h2>
     <p class="field-help">{{ __('Save to test the route and enable it on success. Configurations are encrypted and can be viewed by an Owner.') }}</p>
-    <form class="form-stack form-stack-wide" method="post" action="{{ route('admin.connection-relays.import') }}" autocomplete="off">
+    <form class="form-stack form-stack-wide" method="post" action="{{ route('admin.connection-relays.import') }}" autocomplete="off" @if ($addingConfig) data-admin-restored-draft @endif>
         @csrf
-        @include('admin.connection-relays.partials.configuration', ['editing' => false, 'type' => old('relay_type', 'auto'), 'name' => old('relay_type') ? old('display_name', '') : ''])
+        @include('admin.connection-relays.partials.configuration', ['editing' => false, 'type' => $addingConfig ? old('relay_type') : 'auto', 'name' => $addingConfig ? old('display_name', '') : ''])
     </form>
-    <details class="target-help-details" data-relay-ssh @if (old('relay_id') && ! old('edit_relay_id')) open @endif>
+    <details class="target-help-details" data-relay-ssh @if ($addingSsh) open @endif>
         <summary>{{ __('Add SSH Relay') }}</summary>
     <p class="field-help">{{ __('Before saving, obtain the PUBLIC SSH host key from the trusted console of the intermediary server and check its fingerprint. The form creates the Gateway client login identity separately. After saving, you will receive two complete host-specific setup commands; no private login key will be displayed.') }}</p>
-    <form class="form-stack" method="post" action="{{ route('admin.connection-relays.store') }}" autocomplete="off">
+    <form class="form-stack" method="post" action="{{ route('admin.connection-relays.store') }}" autocomplete="off" @if ($addingSsh) data-admin-restored-draft @endif>
         @csrf
         @include('admin.connection-relays.partials.fields', ['prefix' => 'add', 'editing' => false, 'relay' => null])
         <div class="field">

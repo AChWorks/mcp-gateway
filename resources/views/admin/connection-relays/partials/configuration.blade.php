@@ -5,7 +5,7 @@
             @foreach (['auto' => __('Auto-detect'), 'xray' => 'Xray', 'wireguard' => 'WireGuard', 'socks' => 'SOCKS5', 'http' => 'HTTP'] as $value => $label)
                 <option value="{{ $value }}" @selected($type === $value)>{{ $label }}</option>
             @endforeach
-            @unless ($editing)<option value="ssh" hidden disabled>SSH</option>@endunless
+            @unless ($editing)<option value="ssh" data-admin-mode-only hidden disabled>SSH</option>@endunless
         </select>
     </div>
     <div class="field" data-relay-import>

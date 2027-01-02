@@ -72,7 +72,15 @@ func certificate(t *testing.T) (tls.Certificate, object) {
 
 func TestRelayTraffic(t *testing.T) {
 	cert, items := certificate(t)
-	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Consume the entire request before starting the HTTP/1.1 response.
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Write(data)
+	}))
 	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
 	origin.StartTLS()
 	defer origin.Close()
@@ -130,6 +138,12 @@ func TestRelayTraffic(t *testing.T) {
 			e := engine{live: map[string]*running{}}
 			r := route{"one", free(t), strings.Repeat("a", 64), strings.ReplaceAll(tc.raw, "PORT", strconv.Itoa(peerPort)), "auto"}
 			defer e.close(r.Generation)
+			if strings.HasPrefix(tc.raw, "{") {
+				if _, err := parse(r.Config, "auto"); err != nil {
+					t.Fatal("auto-detect Xray JSON", err)
+				}
+				r.Hint = "xray"
+			}
 			reply := e.handle(request{Action: "stage", Route: r, Host: "192.0.2.41", Port: port})
 			if reply.Code != "ok" || reply.Protocol != tc.proto {
 				t.Fatalf("stage %s, protocol %s", reply.Code, reply.Protocol)
@@ -178,7 +192,9 @@ func TestInvalidInputs(t *testing.T) {
 			t.Fatal("unexpected import")
 		}
 	}
-	if _, err := parse("http://127.0.0.1:8080", "wireguard"); err != mismatch {
-		t.Fatal("type mismatch")
+	for _, hint := range []string{"wireguard", "xray"} {
+		if _, err := parse("http://127.0.0.1:8080", hint); err != mismatch {
+			t.Fatal("type mismatch", hint)
+		}
 	}
 }

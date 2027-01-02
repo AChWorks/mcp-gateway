@@ -13,9 +13,16 @@ return new class extends Migration
             $table->unsignedSmallInteger('control_port')->nullable()->change();
             $table->string('control_user', 128)->nullable()->change();
             $table->text('control_host_key')->nullable()->change();
-            $table->string('protocol', 32)->nullable();
-            $table->string('generation', 32)->nullable();
-            $table->longText('configuration_encrypted')->nullable();
+            // MariaDB commits each ALTER before the migration ledger entry.
+            if (! Schema::hasColumn('connection_relays', 'protocol')) {
+                $table->string('protocol', 32)->nullable();
+            }
+            if (! Schema::hasColumn('connection_relays', 'generation')) {
+                $table->string('generation', 32)->nullable();
+            }
+            if (! Schema::hasColumn('connection_relays', 'configuration_encrypted')) {
+                $table->longText('configuration_encrypted')->nullable();
+            }
         });
     }
 

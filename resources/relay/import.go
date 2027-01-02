@@ -130,8 +130,9 @@ func parse(raw, hint string) (p profile, err error) {
 	if (hint == "http" || hint == "socks") && !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "{") {
 		raw = hint + "://" + raw
 	}
+	xrayJSON := strings.HasPrefix(raw, "{")
 	switch {
-	case strings.HasPrefix(raw, "{"):
+	case xrayJSON:
 		raw, err = selectOutbound(raw)
 	case strings.HasPrefix(raw, "http://"):
 		raw, err = proxyURL(raw)
@@ -186,7 +187,7 @@ func parse(raw, hint string) (p profile, err error) {
 	if family(proto) == "" {
 		return p, invalid
 	}
-	if hint != "" && hint != "auto" && hint != family(proto) {
+	if hint != "" && hint != "auto" && hint != family(proto) && !(hint == "xray" && xrayJSON) {
 		return p, mismatch
 	}
 	settings, _ := out["settings"].(object)

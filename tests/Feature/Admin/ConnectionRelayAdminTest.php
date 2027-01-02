@@ -486,6 +486,17 @@ SH
             ->assertSessionHas('_old_input.connection_relay_id', 'iran-1');
     }
 
+    public function test_missing_ssh_id_keeps_native_form_open_and_error_visible(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $response = $this->from('/admin/settings/connection-relays')->post('/admin/settings/connection-relays', [
+            ...$this->relayFields(), 'relay_id' => '', 'current_password' => self::PASSWORD,
+        ])->assertSessionHasErrors('relay_id');
+        $this->get((string) $response->headers->get('Location'))->assertOk()
+            ->assertSee('data-relay-ssh  open', false)
+            ->assertSee('id="relay-add-id-error"', false);
+    }
+
     public function test_relay_create_and_edit_validation_report_the_actual_invalid_field(): void
     {
         $this->actingAs($this->user('owner'));

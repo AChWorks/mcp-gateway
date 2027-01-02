@@ -1,7 +1,7 @@
 @php
     $restore = $editing
         ? old('edit_relay_id') === (string) $relay->getKey()
-        : old('edit_relay_id') === null;
+        : $addingSsh;
     $draft = static fn (string $name, mixed $saved = ''): mixed => $restore ? old($name, $saved) : $saved;
 @endphp
 <div class="target-field-grid">
