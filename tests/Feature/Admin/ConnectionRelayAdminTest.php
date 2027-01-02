@@ -16,6 +16,7 @@ use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayHostService;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
+use App\Infrastructure\Connectors\Relay\RelayBridge;
 use App\Infrastructure\Connectors\SshDirect\SshDirectTargetAdapter;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
@@ -36,6 +37,44 @@ final class ConnectionRelayAdminTest extends TestCase
     use RefreshDatabase;
 
     private const PASSWORD = 'StrongPassword!234';
+
+    public function test_rejected_parent_requires_an_explicit_route_on_retry(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $path = '/admin/settings/connection-relays';
+        $fields = ['current_password' => self::PASSWORD] + $this->relayFields();
+        foreach ([(string) Str::ulid(), 'invalid', '0'] as $missing) {
+            $result = $this->from($path)->post($path, ['via_relay_id' => $missing] + $fields)->assertSessionHasErrors('via_relay_id');
+            $this->get((string) $result->headers->get('Location'))->assertOk()->assertSee('<option selected value="invalid">Choose another Relay</option>', false);
+            self::assertSame(0, ConnectionRelay::query()->count());
+        }
+        $this->post($path, ['via_relay_id' => ''] + $fields)->assertSessionHasNoErrors();
+        self::assertNull(ConnectionRelay::query()->sole()->via_relay_id);
+    }
+
+    public function test_only_the_authenticated_listener_can_publish_a_live_path(): void
+    {
+        $id = (string) Str::ulid();
+        $pending = RelayBridge::path($id, true);
+        $active = RelayBridge::path($id);
+        $generation = bin2hex(random_bytes(16));
+        $handle = fopen($pending, 'xb');
+        self::assertIsResource($handle);
+        try {
+            self::assertTrue(flock($handle, LOCK_EX));
+            self::assertSame(32, fwrite($handle, $generation));
+            fflush($handle);
+            self::assertFalse(RelayBridge::active($id, $generation));
+            self::assertTrue(rename($pending, $active));
+            self::assertFalse(RelayBridge::active($id, bin2hex(random_bytes(16))));
+            self::assertTrue(RelayBridge::active($id, $generation));
+            self::assertTrue(flock($handle, LOCK_UN));
+            self::assertFalse(RelayBridge::active($id, $generation));
+        } finally {
+            fclose($handle);
+            File::delete([$pending, $active]);
+        }
+    }
 
     public function test_dependent_ssh_relays_recover_without_losing_intent_or_reusing_a_stale_route(): void
     {
@@ -65,6 +104,7 @@ final class ConnectionRelayAdminTest extends TestCase
             $this->put($path.'/'.$first->id, ['via_relay_id' => $id] + $fields)->assertSessionHasErrors('via_relay_id');
         }
         self::assertNull($first->refresh()->via_relay_id);
+        self::assertSame(1, $first->lifecycle_revision);
         $this->delete($path.'/'.$first->id, ['confirm_relay_id' => 'hop-1'] + $fields)->assertSessionHasErrors('relay');
         $toggle($third, true);
         $toggle($second, true);

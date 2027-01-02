@@ -254,8 +254,19 @@ foreach ($onboarding->commands($second->fresh()) as $host => $command) {
     file_put_contents(getenv("RELAY_CI_ROOT")."/hop-".$host.".sh", "#!/bin/sh\n".$command."\n");
 }
 '
+check_hop() {
+  php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$relay = \App\Infrastructure\Connectors\Relay\ConnectionRelay::where("relay_id", getenv("RELAY_CI_ID")."-hop")->firstOrFail();
+$ready = \App\Infrastructure\Connectors\Relay\RelayBridge::active($relay->id, $relay->via_generation);
+exit($ready === ($argv[1] === "ready") ? 0 : 1);
+' "$1"
+}
 bash "$root/hop-relay.sh"
 bash "$root/hop-gateway.sh"
+check_hop ready
 verify_target_banner 47533
 sudo systemctl stop "$unit"
 for _ in {1..40}; do
@@ -265,11 +276,19 @@ done
 if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/47533' 2>/dev/null; then
   echo 'Dependent Relay stayed open with no upstream' >&2; exit 1
 fi
+check_hop blocked
+start_foreign 47533
 sudo systemctl start "$unit"
-for _ in {1..80}; do
-  timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/47533' 2>/dev/null && break
-  sleep 0.25
+# Leave the unrelated listener in place through a complete restart interval.
+sleep 6
+check_hop blocked
+kill -0 "$(cat "$root/foreign.pid")"
+stop_foreign
+for _ in {1..40}; do
+  check_hop ready && break
+  sleep 0.5
 done
+check_hop ready
 verify_target_banner 47533
 echo 'PASS: dependent OpenSSH service automatically recovered with no Direct fallback.'
 

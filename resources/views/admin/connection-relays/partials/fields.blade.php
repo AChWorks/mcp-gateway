@@ -58,9 +58,9 @@
         <select id="relay-{{ $prefix }}-via" name="via_relay_id"
             aria-describedby="relay-{{ $prefix }}-via-help{{ $restore && $errors->has('via_relay_id') ? ' relay-'.$prefix.'-via-error' : '' }}"
             @if($restore && $errors->has('via_relay_id')) aria-invalid="true" @endif>
-            <option value="" @selected(! $via)>{{ __('Direct') }}</option>
-            @if ($via && (! is_string($via) || ! $byId->has($via) || $via === $relay?->id))
-                <option selected disabled value="">{{ __('Choose another Relay') }}</option>
+            <option value="" @selected($via === null || $via === '')>{{ __('Direct') }}</option>
+            @if ($via !== null && $via !== '' && (! is_string($via) || ! $byId->has($via) || $via === $relay?->id))
+                <option selected value="invalid">{{ __('Choose another Relay') }}</option>
             @endif
             @foreach ($relays as $choice)
                 @continue($choice->id === $relay?->id)

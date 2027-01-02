@@ -30,9 +30,10 @@ final class Socks5Stream
             $now = hrtime(true);
             if ($validate !== null && $now >= $nextCheck) {
                 $validate();
+                $now = hrtime(true);
                 $nextCheck = $now + 5_000_000_000;
             }
-            $remaining = ($validate === null ? $deadline : $nextCheck) - hrtime(true);
+            $remaining = ($validate === null ? $deadline : $nextCheck) - $now;
             if ($remaining <= 0) {
                 throw new RuntimeException('proxy_deadline_exceeded');
             }
@@ -67,6 +68,11 @@ final class Socks5Stream
                 if ($stream === STDIN) {
                     $outbound .= $chunk;
                     $inputClosed = feof(STDIN);
+                    if ($inputClosed && $validate !== null) {
+                        // The persistent OpenSSH process exited. Release readiness
+                        // immediately even when the remote peer is unresponsive.
+                        return;
+                    }
                 } else {
                     $inbound .= $chunk;
                     $remoteClosed = feof($socket);

@@ -2023,7 +2023,8 @@ async function connectionRelays(browser) {
         assert.ok(await page.getByText(/cannot be used.*Choose Direct/).count() > 0);
         await page.goto(base + '/admin/settings/connection-relays');
         const disabledFixture = page.locator('article.target-subsection')
-            .filter({hasText:'Unusable saved intermediary'});
+            .filter({has:page.getByRole('heading', {name:'Unusable saved intermediary', exact:true})});
+        assert.equal(await disabledFixture.count(), 1);
         assert.equal(await disabledFixture.getByText('Disabled for Targets', {exact:true}).count(), 1,
             'A saved disabled Relay is labelled as routing-disabled, not disconnected');
         assert.ok(await disabledFixture.getByText('Test local Relay connection', {exact:false}).count(),

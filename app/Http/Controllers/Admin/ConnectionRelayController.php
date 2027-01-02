@@ -60,7 +60,7 @@ final class ConnectionRelayController extends Controller
         ConnectionRelayOnboarding $onboarding,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
-        $fields = $request->validate($this->rules());
+        $fields = $request->validate($this->rules(), $this->routeMessages());
         $password->confirm($request);
         [$endpoint, $pin] = $this->validatedEndpointAndPin($fields);
         $this->assertUnique($fields);
@@ -166,7 +166,7 @@ final class ConnectionRelayController extends Controller
         abort_if($relay->imported(), 404);
         $fields = $request->validate([
             ...$this->rules(), 'relay_revision' => ['required', 'integer', 'min:1'],
-        ]);
+        ], $this->routeMessages());
         $password->confirm($request);
         [$endpoint, $pin] = $this->validatedEndpointAndPin($fields);
 
@@ -335,6 +335,12 @@ final class ConnectionRelayController extends Controller
 
         return redirect()->route('admin.connection-relays.index')
             ->with('status', __('Two complete Relay setup commands are ready. Run the Relay command first.'));
+    }
+
+    /** @return array<string, string> */
+    private function routeMessages(): array
+    {
+        return ['via_relay_id.*' => __('Choose an available Relay or select Direct.')];
     }
 
     /** @return array<string,array<int,string>> */

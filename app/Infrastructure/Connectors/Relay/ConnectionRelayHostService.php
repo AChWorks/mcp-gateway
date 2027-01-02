@@ -14,6 +14,21 @@ final class ConnectionRelayHostService
         return 'mcp-gateway-relay-'.$this->safeId($relay->relay_id).'.service';
     }
 
+    /** A stopped managed parent must not be replaced by another listener.
+     * Manually provisioned SSH parents have no Gateway systemd unit.
+     */
+    public function parentRunning(ConnectionRelay $relay): bool
+    {
+        $unit = $this->unitName($relay);
+        if (! is_file('/etc/systemd/system/'.$unit)) {
+            return true;
+        }
+        $status = new Process(['/usr/bin/systemctl', 'is-active', '--quiet', $unit]);
+        $status->setTimeout(2);
+
+        return $status->run() === 0;
+    }
+
     public function unitText(ConnectionRelay $relay): string
     {
         $id = $this->safeId($relay->relay_id);
@@ -58,17 +73,24 @@ final class ConnectionRelayHostService
         $helper = __DIR__.'/Runtime/hop.php';
         $uid = fileowner(storage_path('framework/views'));
         $gid = filegroup(storage_path('framework/views'));
-        if (! $uid || ! $gid || ! is_executable('/usr/bin/setpriv')
-            || ! preg_match('/^[a-z0-9]{26}$/iD', (string) $relay->id)
-            || ! preg_match('~^/[a-zA-Z0-9_./-]+$~D', PHP_BINARY)
-            || ! preg_match('~^/[a-zA-Z0-9_./-]+$~D', $helper)) {
-            throw new RuntimeException('SSH via Relay needs a non-root PHP worker, setpriv and simple absolute paths.');
+        $pending = RelayBridge::path($relay->id, true);
+        $active = RelayBridge::path($relay->id);
+        if (! $uid || ! $gid || ! is_executable('/usr/bin/setpriv') || ! is_executable('/usr/bin/mv')) {
+            throw new RuntimeException('SSH via Relay needs a non-root PHP worker, setpriv and mv.');
+        }
+        foreach ([PHP_BINARY, $helper, $pending, $active] as $path) {
+            if (! preg_match('~^/[a-zA-Z0-9_./-]+$~D', $path)) {
+                throw new RuntimeException('SSH via Relay needs simple absolute paths.');
+            }
         }
 
-        // The host service retains its root-owned SSH identity. Run the
-        // application bridge with the worker identity and no extra groups.
-        return ' -F /dev/null -o "ProxyCommand=/usr/bin/setpriv --reuid='.$uid.' --regid='.$gid
-            .' --clear-groups '.PHP_BINARY.' '.$helper.' '.$relay->id.' '.RelayBridge::fingerprint($relay).'"';
+        // Only OpenSSH needs the root-owned SSH identity. Both commands
+        // run as the application worker with no supplementary groups.
+        $worker = '/usr/bin/setpriv --reuid='.$uid.' --regid='.$gid.' --clear-groups ';
+
+        return ' -F /dev/null -o ConnectTimeout=20 -o PermitLocalCommand=yes'
+            .' -o "ProxyCommand='.$worker.PHP_BINARY.' '.$helper.' '.$relay->id.' '.RelayBridge::fingerprint($relay).'"'
+            .' -o "LocalCommand='.$worker.'/usr/bin/mv -fT -- '.$pending.' '.$active.'"';
     }
 
     public function install(ConnectionRelay $relay, string $privateKey): void
@@ -118,7 +140,7 @@ final class ConnectionRelayHostService
         if ($existing !== null && $changed) {
             $this->run(['systemctl', 'restart', $unitName]);
         }
-        if (! $this->waitForManagedSocks($unitName, (int) $relay->local_socks_port)) {
+        if (! $this->waitForManagedSocks($unitName, $relay)) {
             throw new RuntimeException('Relay service was installed, but its active OpenSSH process was not verified '
                 .'as the owner of the expected SOCKS5 listener. Check: systemctl status '
                 .$unitName.' and journalctl -u '.$unitName.' --no-pager. '
@@ -283,14 +305,16 @@ final class ConnectionRelayHostService
         return true;
     }
 
-    private function waitForManagedSocks(string $unitName, int $port): bool
+    private function waitForManagedSocks(string $unitName, ConnectionRelay $relay): bool
     {
+        $port = (int) $relay->local_socks_port;
         // The unit retries after five seconds. Allow two restart intervals
         // before reporting failure, while verifying ownership on every poll.
-        $deadline = hrtime(true) + 15_000_000_000;
+        $deadline = hrtime(true) + ($relay->via_relay_id === null ? 15 : 30) * 1_000_000_000;
         do {
             $listeners = $this->listeningInodes($port);
             if ($listeners !== [] && $this->managedServiceOwnsSockets($unitName, $listeners)
+                && ($relay->via_relay_id === null || RelayBridge::active($relay->id, $relay->via_generation))
                 && $this->socksResponds($port)) {
                 return true;
             }

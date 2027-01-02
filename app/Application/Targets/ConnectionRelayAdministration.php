@@ -39,14 +39,15 @@ final readonly class ConnectionRelayAdministration
         $parent = null;
         $seen = [];
         while ($id !== null) {
-            if ($id === $self || isset($seen[$id])) {
-                throw ValidationException::withMessages(['via_relay_id' => __('Choose a different Relay. This path would form a loop.')]);
-            }
-            $seen[$id] = true;
             $node = ConnectionRelay::query()->whereKey($id)->lockForUpdate()->first();
             if (! $node) {
                 throw ValidationException::withMessages(['via_relay_id' => __('The selected Relay no longer exists. Choose an available route.')]);
             }
+            // Compare the locked identity, including on case-insensitive databases.
+            if ($node->id === $self || isset($seen[$node->id])) {
+                throw ValidationException::withMessages(['via_relay_id' => __('Choose a different Relay. This path would form a loop.')]);
+            }
+            $seen[$node->id] = true;
             $parent ??= $node;
             $id = $node->via_relay_id;
         }

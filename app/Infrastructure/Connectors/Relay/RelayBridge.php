@@ -14,6 +14,7 @@ final readonly class RelayBridge
         private Socks5NumericDialer $dialer,
         private SshDeadlineDnsResolver $dns,
         private RelayEngine $engine,
+        private ConnectionRelayHostService $host,
     ) {}
 
     /** Bind a unit to this SSH configuration, without putting keys in argv. */
@@ -43,13 +44,37 @@ final readonly class RelayBridge
         }
     }
 
-    private static function path(string $id): string
+    public static function path(string $id, bool $pending = false): string
     {
         if (! preg_match('/^[a-z0-9]{26}$/iD', $id)) {
             throw new ConnectionRelayUnavailable;
         }
 
-        return storage_path('framework/relay-via-'.$id.'.lock');
+        return storage_path('framework/relay-via-'.$id.($pending ? '-pending' : '').'.lock');
+    }
+
+    /**
+     * @param  list<string>  $addresses
+     * @return resource
+     */
+    private function openThrough(LocalSocks5Route $route, array $addresses, int $port, int $deadline): mixed
+    {
+        // Vary the first choice on reconnect in case TCP works but SSH stalls.
+        shuffle($addresses);
+        foreach ($addresses as $i => $address) {
+            $now = hrtime(true);
+            if ($now >= $deadline) {
+                break;
+            }
+            $until = $now + intdiv($deadline - $now, count($addresses) - $i);
+            try {
+                return $this->dialer->connect($route->loopbackPort, $address, $port, 15, $until, $route->password());
+            } catch (RuntimeException) {
+                // Only retry the initial CONNECT through the same parent.
+            }
+        }
+
+        throw new ConnectionRelayUnavailable;
     }
 
     public function run(string $id, string $fingerprint): void
@@ -63,6 +88,9 @@ final readonly class RelayBridge
         if (! $parent->available() || ($parent->via_relay_id !== null && ! self::active($parent->id, $parent->via_generation))) {
             throw new ConnectionRelayUnavailable;
         }
+        if (! $parent->imported() && $parent->via_relay_id === null && ! $this->host->parentRunning($parent)) {
+            throw new ConnectionRelayUnavailable;
+        }
         $route = LocalSocks5Route::fromApprovedBinding($parent->relay_id, $parent->local_socks_port, $parent->generation);
         $endpoint = SshRegisteredEndpoint::fromInput($relay->control_host, $relay->control_port, $relay->control_user);
         $deadline = hrtime(true) + 15_000_000_000;
@@ -72,7 +100,7 @@ final readonly class RelayBridge
         if ($addresses === [] || ($parent->imported() && ! $this->engine->ready($route, $deadline))) {
             throw new ConnectionRelayUnavailable;
         }
-        $socket = $this->dialer->connect($parent->local_socks_port, $addresses[0], $endpoint->port, 15, $deadline, $route->password());
+        $socket = $this->openThrough($route, $addresses, $endpoint->port, $deadline);
         $check = static function () use ($id, $relay): void {
             $current = DB::table('connection_relays')->where('id', $id)->value('via_generation');
             DB::disconnect();
@@ -80,7 +108,9 @@ final readonly class RelayBridge
                 throw new ConnectionRelayUnavailable;
             }
         };
-        $file = @fopen(self::path($id), 'c+b');
+        // LocalCommand atomically publishes this locked inode only after
+        // successful SSH authentication and binding of the dynamic listener.
+        $file = @fopen(self::path($id, true), 'c+b');
         try {
             $check();
             if (! $file || ! flock($file, LOCK_EX | LOCK_NB) || ! ftruncate($file, 0)
