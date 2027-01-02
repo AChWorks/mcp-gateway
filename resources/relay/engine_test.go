@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/xtls/xray-core/common/platform/filesystem"
 	"github.com/xtls/xray-core/core"
 )
 
@@ -123,7 +124,7 @@ func TestRelayTraffic(t *testing.T) {
 		{"trojan", object{"users": []object{{"password": "abc"}}}, "trojan://abc@127.0.0.1:PORT?security=tls&sni=relay.test", true},
 		{"shadowsocks", object{"method": "aes-128-gcm", "password": "demo"}, "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:demo")) + "@127.0.0.1:PORT", false},
 		{"hysteria", object{"version": 2, "users": []object{{"auth": "abc"}}}, "hy2://abc@127.0.0.1:PORT?sni=relay.test", true},
-		{"wireguard", wg, wgText, false},
+		{"wireguard", wg, strings.Replace(wgText, "[Peer]", "# [Peer] settings\n[Peer]", 1), false},
 		{"wireguard", wg, "wg://" + url.PathEscape(b64(clientKey.Bytes())) + "@127.0.0.1:PORT?publickey=" + url.QueryEscape(b64(serverKey.PublicKey().Bytes())) + "&address=10.33.0.2", false},
 		{"http", object{}, `{"inbounds":[{"listen":"0.0.0.0"}],"outbounds":[{"protocol":"http","settings":{"servers":[{"address":"127.0.0.1","port":PORT}]}},{"protocol":"freedom"}]}`, false},
 	}
@@ -167,8 +168,17 @@ func TestRelayTraffic(t *testing.T) {
 			if reply.Code != "ok" || reply.Protocol != tc.proto {
 				t.Fatalf("stage %s, protocol %s", reply.Code, reply.Protocol)
 			}
+			if strings.HasPrefix(tc.raw, "[Interface]") && reply.Name != "" {
+				t.Fatal("use a distinct generated name for each unnamed WireGuard file")
+			}
 			if !e.sync([]route{r}) {
 				t.Fatal("reconcile")
+			}
+			ready := func(route route) bool {
+				return e.handle(request{Action: "ready", Route: route}).Code == "ok"
+			}
+			if !ready(r) || ready(route{Generation: r.Generation, Port: r.Port + 1}) || ready(route{Generation: "old", Port: r.Port}) {
+				t.Fatal("readiness must match both generation and port")
 			}
 			if strings.HasPrefix(tc.raw, "http://") {
 				stall.Store(true)
@@ -264,7 +274,7 @@ func TestRelayTraffic(t *testing.T) {
 				check(t, doVia(winner))
 				time.Sleep(35 * time.Millisecond)
 			}
-			if !e.sync([]route{}) || !e.sync([]route{r}) {
+			if !e.sync([]route{}) || ready(r) || !e.sync([]route{r}) {
 				t.Fatal("restore")
 			}
 			check(t, do())
@@ -281,6 +291,50 @@ func TestImportWithComments(t *testing.T) {
 	if err != nil || p.Protocol != "http" || p.Name != "Example" {
 		t.Fatal("scheme normalization changed profile", err)
 	}
+}
+
+func TestKeepConnectionLinksOutOfNames(t *testing.T) {
+	const first = "http://127.0.0.1:8080#Home"
+	for _, separator := range []string{"\n", "\r\n", "\r"} {
+		if _, err := parse(first+separator+"http://test:pass@127.0.0.1:8081", "auto"); err != ambiguous {
+			t.Fatal("expected ambiguous HTTP links")
+		}
+	}
+	for _, raw := range []string{
+		first + "%0Ahttp%3A%2F%2Ftest%3Apass%40127.0.0.1%3A8081",
+		first + " socks5://test:pass@127.0.0.1:8081",
+		`{"protocol":"http","tag":"socks5://test:pass@127.0.0.1:8081","settings":{"address":"127.0.0.1","port":8080}}`,
+	} {
+		p, err := parse(raw, "auto")
+		if err != nil || p.Name != "" {
+			t.Fatal("expected generated display name", err)
+		}
+	}
+}
+
+func TestTransportPreflight(t *testing.T) {
+	if _, err := filesystem.NewFileReader("fixture"); err != unsafe {
+		t.Fatal("expected an inline-only engine")
+	}
+	for _, option := range []string{
+		`{"script":"fixture.lua"}`,
+		`{"settings":{"certificateFile":"fixture.pem"}}`,
+		`{"settings":{"keyFile":"fixture.key"}}`,
+	} {
+		for _, key := range []string{"Extra", "fm"} {
+			if err := validateShareOptions("vless://fixture?" + key + "=" + url.QueryEscape(option)); err != unsafe {
+				t.Fatal("transport JSON must be checked before conversion", err)
+			}
+			for _, value := range []any{option, json.RawMessage(option)} {
+				body, err := json.Marshal(object{key: value})
+				check(t, err)
+				if err := validateShareOptions("vmess://" + base64.RawURLEncoding.EncodeToString(body)); err != unsafe {
+					t.Fatal("QR transport must be checked before conversion", err)
+				}
+			}
+		}
+	}
+	check(t, validateShareOptions("vless://fixture?type=xhttp&extra="+url.QueryEscape(`{"headers":{"X-Test":"value"}}`)))
 }
 
 func TestInvalidInputs(t *testing.T) {

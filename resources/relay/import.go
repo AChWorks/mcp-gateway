@@ -22,40 +22,6 @@ var unsafe = errors.New("unsafe")
 var mismatch = errors.New("mismatch")
 var ambiguous = errors.New("ambiguous")
 
-// A pasted client profile is data, never an Xray configuration to execute.
-// Validate before libXray's Build (which can read certificate files), and
-// again after projection (URI transport options can include nested JSON).
-func portable(value any) bool {
-	switch v := value.(type) {
-	case []any:
-		for _, child := range v {
-			if !portable(child) {
-				return false
-			}
-		}
-	case object:
-		seen := map[string]bool{}
-		for key, child := range v {
-			k := strings.ToLower(key)
-			if seen[k] {
-				return false
-			}
-			seen[k] = true
-			if child == nil || child == "" || child == false {
-				continue
-			}
-			switch k {
-			case "masterkeylog", "certificatefile", "keyfile", "script", "dialerproxy", "proxysettings", "sockopt", "sendthrough", "reverse", "fallbacks", "tun", "targetstrategy", "externalproxy":
-				return false
-			}
-			if !portable(child) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 func family(protocol string) string {
 	switch protocol {
 	case "http", "socks", "wireguard":
@@ -127,22 +93,23 @@ func parse(raw, hint string) (p profile, err error) {
 		_, raw, _ = strings.Cut(raw, "\n")
 		raw = strings.TrimSpace(raw)
 	}
-	if (hint == "http" || hint == "socks") && !strings.Contains(raw, "://") && !strings.HasPrefix(raw, "{") {
+	xrayJSON := strings.HasPrefix(raw, "{")
+	wgFile := strings.HasPrefix(strings.ToLower(raw), "[interface]")
+	if (hint == "http" || hint == "socks") && !xrayJSON && !wgFile && !strings.Contains(raw, "://") {
 		raw = hint + "://" + raw
 	}
 	if scheme, rest, ok := strings.Cut(raw, "://"); ok && !strings.ContainsAny(scheme, "{[ \t\r\n") {
 		raw = strings.ToLower(scheme) + "://" + rest
 	}
-	xrayJSON := strings.HasPrefix(raw, "{")
 	switch {
 	case xrayJSON:
 		raw, err = selectOutbound(raw)
-	case strings.HasPrefix(raw, "http://"):
-		raw, err = proxyURL(raw)
-	case strings.HasPrefix(strings.ToLower(raw), "[interface]"):
+	case wgFile:
 		// No wg-quick execution. libXray projects peers to separate outbounds.
 	case strings.ContainsAny(raw, "\r\n"):
 		return p, ambiguous
+	case strings.HasPrefix(raw, "http://"):
+		raw, err = proxyURL(raw)
 	default:
 		scheme, _, ok := strings.Cut(raw, "://")
 		if !ok {
@@ -150,6 +117,7 @@ func parse(raw, hint string) (p profile, err error) {
 		}
 		switch strings.ToLower(scheme) {
 		case "vless", "vmess", "ss", "trojan", "hysteria2", "hy2", "wg", "wireguard", "socks", "socks5":
+			err = validateShareOptions(raw)
 		default:
 			return p, invalid
 		}
@@ -165,8 +133,21 @@ func parse(raw, hint string) (p profile, err error) {
 	if json.Unmarshal(data, &parsed) != nil || len(parsed.Outbounds) == 0 {
 		return p, invalid
 	}
-	if strings.HasPrefix(strings.ToLower(raw), "[interface]") {
-		if strings.Count(strings.ToLower(raw), "[peer]") != len(parsed.Outbounds) {
+	if wgFile {
+		// Match the INI parser's section headers, not mentions in comments.
+		interfaces, sections := 0, 0
+		for line := range strings.SplitSeq(raw, "\n") {
+			switch strings.ToLower(strings.TrimSpace(line)) {
+			case "[interface]":
+				interfaces++
+			case "[peer]":
+				sections++
+			}
+		}
+		if interfaces > 1 {
+			return p, ambiguous
+		}
+		if sections != len(parsed.Outbounds) {
 			return p, invalid
 		}
 		// libXray projects one node per Peer. Restore the interface's full
@@ -204,6 +185,12 @@ func parse(raw, hint string) (p profile, err error) {
 		return p, unsafe
 	}
 	name, _ := out["tag"].(string)
+	// A decoded fragment or JSON tag may itself contain a pasted link.
+	// Never turn it into a public display name. Unnamed WireGuard files
+	// also need distinct generated names instead of the same "Peer 1".
+	if wgFile || strings.ContainsAny(name, "\r\n") || strings.Contains(name, "://") {
+		name = ""
+	}
 	// Keep only the isolated outbound, never arbitrary routing, logs or listeners.
 	out["tag"] = "relay"
 	return profile{out, proto, name}, nil

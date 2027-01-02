@@ -3,6 +3,7 @@
 namespace Tests\Feature\Sites;
 
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\DnsResolver;
@@ -533,6 +534,26 @@ final class SafeHttpClientTest extends TestCase
         self::assertIsCallable($progress);
         self::assertFalse($progress(0, 1024, 0, 0));
         self::assertTrue($progress(0, 1025, 0, 0));
+    }
+
+    public function test_http_requires_the_exact_imported_listener_before_dispatch(): void
+    {
+        Http::fake(fn () => Http::response('ok'));
+        $route = LocalSocks5Route::fromApprovedBinding('imported', 49103, 'test-generation');
+        $runtime = $this->createMock(RelayEngine::class);
+        $runtime->expects(self::exactly(2))->method('ready')->with($route, self::isInt())->willReturn(false, true);
+        $this->app->instance(RelayEngine::class, $runtime);
+        $client = app(SafeHttpClient::class);
+        try {
+            $client->postJson('https://wp.example.test/mcp', ['id' => 1], relay: $route);
+            self::fail('A listener of unknown identity must not receive the request.');
+        } catch (OutboundRequestException $error) {
+            self::assertTrue($error->preDispatch);
+            self::assertSame('network_failure', $error->reason);
+        }
+        Http::assertNothingSent();
+        self::assertSame(200, $client->get('https://wp.example.test/mcp', relay: $route)->status);
+        Http::assertSentCount(1);
     }
 
     public function test_explicit_target_relay_keeps_numeric_dns_pin_tls_and_ignores_ambient_proxy(): void

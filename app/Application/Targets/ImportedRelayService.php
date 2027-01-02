@@ -11,6 +11,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 final readonly class ImportedRelayService
 {
@@ -20,6 +21,15 @@ final readonly class ImportedRelayService
         private TargetTransportBinding $bindings,
         private ActivityRecorder $activity,
     ) {}
+
+    public function configuration(ConnectionRelay $relay): string
+    {
+        try {
+            return RelayEngine::open($relay);
+        } catch (RuntimeException $e) {
+            throw ValidationException::withMessages(['relay' => $e->getMessage()]);
+        }
+    }
 
     public function test(ConnectionRelay $relay): string
     {
@@ -34,7 +44,7 @@ final readonly class ImportedRelayService
         } else {
             $generation = bin2hex(random_bytes(16));
             try {
-                $code = $this->engine->stage($generation, $this->port(), RelayEngine::open($relay), $this->hint($relay->protocol))['Code'];
+                $code = $this->engine->stage($generation, $this->port(), $this->configuration($relay), $this->hint($relay->protocol))['Code'];
             } finally {
                 $this->engine->discard($generation);
             }
@@ -48,7 +58,7 @@ final readonly class ImportedRelayService
 
     public function enable(ConnectionRelay $relay, int $revision): string
     {
-        return $this->save($relay, $revision, RelayEngine::open($relay), $relay->protocol, $relay->display_name, true);
+        return $this->save($relay, $revision, $this->configuration($relay), $relay->protocol, $relay->display_name, true);
     }
 
     public function save(?ConnectionRelay $relay, int $revision, #[\SensitiveParameter] string $input, string $type, ?string $name, bool $enable = false): string
@@ -57,7 +67,7 @@ final readonly class ImportedRelayService
             throw $this->stale();
         }
         if ($relay && ! $enable && ($type === 'auto' || $type === $relay->protocol)
-            && hash_equals(str_replace("\r\n", "\n", RelayEngine::open($relay)), str_replace("\r\n", "\n", $input))) {
+            && hash_equals(str_replace("\r\n", "\n", $this->configuration($relay)), str_replace("\r\n", "\n", $input))) {
             if ($name === null || $name === $relay->display_name) {
                 return __('No Relay settings changed.');
             }

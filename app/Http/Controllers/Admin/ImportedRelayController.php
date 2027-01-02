@@ -8,7 +8,6 @@ use App\Domain\Access\GatewayPermission;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
-use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Support\CorrelationId;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -18,7 +17,6 @@ use Illuminate\Support\MessageBag;
 use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
-use RuntimeException;
 
 final class ImportedRelayController extends Controller
 {
@@ -33,11 +31,7 @@ final class ImportedRelayController extends Controller
         Gate::authorize(GatewayPermission::SecurityManage->value);
         abort_unless($relay->imported(), 404);
         $this->password->confirm($request);
-        try {
-            $configuration = RelayEngine::open($relay);
-        } catch (RuntimeException $e) {
-            throw ValidationException::withMessages(['relay' => $e->getMessage()]);
-        }
+        $configuration = $this->imports->configuration($relay);
         $activity->recordRequired(CorrelationId::current(), 'connection-relay-view-configuration', 'success');
 
         return view('admin.connection-relays.edit', compact('relay', 'configuration'));

@@ -231,12 +231,15 @@ func (e *engine) handle(q request) (reply result) {
 			return result{Code: "sync"}
 		}
 		return result{Code: "ok"}
-	case "test":
+	case "test", "ready":
 		e.mu.Lock()
 		current := e.live[r.Generation]
 		e.mu.Unlock()
 		if current == nil || current.port != r.Port {
 			return result{Code: "missing"}
+		}
+		if q.Action == "ready" {
+			return result{Code: "ok"}
 		}
 		return result{Code: probe(r, q.Host, q.Port)}
 	case "stage":

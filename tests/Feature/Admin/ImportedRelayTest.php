@@ -168,6 +168,20 @@ final class ImportedRelayTest extends TestCase
         self::assertSame(0, ConnectionRelay::query()->count());
     }
 
+    public function test_unreadable_configuration_reports_the_same_error_without_using_a_route(): void
+    {
+        $this->runtime->code = 'timeout';
+        $relay = $this->create();
+        $url = self::PATH.'/'.$relay->id;
+        DB::table('connection_relays')->where('id', $relay->id)->update(['configuration_encrypted' => 'unreadable-blob']);
+        foreach (['configuration', 'test', 'toggle'] as $action) {
+            $this->post($url.'/'.$action, ['current_password' => self::PASSWORD, 'enable' => '1', 'relay_revision' => 1])
+                ->assertSessionHasErrors('relay')->assertDontSee('unreadable-blob');
+        }
+        self::assertSame(1, $this->runtime->started);
+        self::assertFalse($relay->refresh()->enabled);
+    }
+
     public function test_only_a_missing_listener_triggers_one_restore_with_no_generation_change(): void
     {
         $relay = $this->create();

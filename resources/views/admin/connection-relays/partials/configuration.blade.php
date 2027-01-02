@@ -21,7 +21,8 @@
             autocomplete="off" spellcheck="false" autocapitalize="off" dir="ltr" data-relay-input
             placeholder="{{ __('Paste a share link, Xray JSON, WireGuard profile or proxy URL') }}"
             aria-describedby="relay-format{{ $errors->has('relay_configuration') ? ' relay-configuration-error' : '' }}"
-            @error('relay_configuration') aria-invalid="true" @enderror>{{ $configuration ?? '' }}</textarea>
+            @error('relay_configuration') aria-invalid="true" @enderror>
+{{ $configuration ?? '' }}</textarea>
         <p id="relay-format" class="field-help" role="status" data-relay-format data-prefix="{{ __('Detected') }}">{{ __('VLESS, VMess, Trojan, Shadowsocks, Hysteria2, Xray JSON, WireGuard, SOCKS5 or HTTP.') }}</p>
         @error('relay_configuration')<p class="field-error" role="alert" id="relay-configuration-error">{{ $message }}</p>@enderror
     </div>

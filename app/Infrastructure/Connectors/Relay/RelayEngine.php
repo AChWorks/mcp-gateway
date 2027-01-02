@@ -39,6 +39,14 @@ class RelayEngine
         $this->call(['Action' => 'discard', 'Route' => ['Generation' => $generation]]);
     }
 
+    /** Check the runtime identity without opening a connection to the upstream. */
+    public function ready(LocalSocks5Route $route, int $deadlineNs): bool
+    {
+        return $this->call(['Action' => 'ready', 'Route' => [
+            'Generation' => $route->generation, 'Port' => $route->loopbackPort,
+        ]], $deadlineNs)['Code'] === 'ok';
+    }
+
     public function test(ConnectionRelay $relay): string
     {
         return $this->call(['Action' => 'test', 'Route' => $this->route(
@@ -85,14 +93,18 @@ class RelayEngine
     /** @param array<string,mixed> $request
      * @return array{Code:string,Protocol:string,Name:string}
      */
-    private function call(#[\SensitiveParameter] array $request): array
+    private function call(#[\SensitiveParameter] array $request, ?int $deadlineNs = null): array
     {
         $offline = ['Code' => 'offline', 'Name' => '', 'Protocol' => ''];
         $path = storage_path('framework/relay.sock');
         if (@filetype($path) !== 'socket' || (fileperms($path) & 0077) !== 0) {
             return $offline;
         }
-        $socket = @stream_socket_client('unix://'.$path, $number, $message, 2);
+        $connect = $deadlineNs === null ? 2 : min(2, ($deadlineNs - hrtime(true)) / 1_000_000_000);
+        if ($connect <= 0) {
+            return $offline;
+        }
+        $socket = @stream_socket_client('unix://'.$path, $number, $message, $connect);
         if (! is_resource($socket)) {
             return $offline;
         }
@@ -101,7 +113,15 @@ class RelayEngine
             $endpoint = is_array($url) && ($url['scheme'] ?? null) === 'https';
             $data = json_encode($request + ['Host' => $endpoint ? trim($url['host'] ?? '', '[]') : '',
                 'Port' => $endpoint ? ($url['port'] ?? 443) : 0], JSON_THROW_ON_ERROR)."\n";
-            stream_set_timeout($socket, 25);
+            if ($deadlineNs === null) {
+                stream_set_timeout($socket, 25);
+            } else {
+                $micros = min(2_000_000, intdiv($deadlineNs - hrtime(true), 1000));
+                if ($micros <= 0) {
+                    return $offline;
+                }
+                stream_set_timeout($socket, intdiv($micros, 1_000_000), $micros % 1_000_000);
+            }
             for ($i = 0; $i < strlen($data); $i += $sent) {
                 $sent = @fwrite($socket, substr($data, $i));
                 if (! $sent) {

@@ -266,14 +266,17 @@ final class ConnectionRelayHostService
 
     private function waitForManagedSocks(string $unitName, int $port): bool
     {
-        for ($attempt = 0; $attempt < 10; $attempt++) {
+        // The unit retries after five seconds. Allow two restart intervals
+        // before reporting failure, while verifying ownership on every poll.
+        $deadline = hrtime(true) + 15_000_000_000;
+        do {
             $listeners = $this->listeningInodes($port);
             if ($listeners !== [] && $this->managedServiceOwnsSockets($unitName, $listeners)
                 && $this->socksResponds($port)) {
                 return true;
             }
             usleep(500000);
-        }
+        } while (hrtime(true) < $deadline);
 
         return false;
     }
