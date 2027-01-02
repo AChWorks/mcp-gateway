@@ -8,6 +8,7 @@ use App\Http\Controllers\Admin\ConnectionRelayController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\DiscoveryController;
 use App\Http\Controllers\Admin\GenericMcpOAuthController;
+use App\Http\Controllers\Admin\ImportedRelayController;
 use App\Http\Controllers\Admin\OAuthClientAuthorizationsController;
 use App\Http\Controllers\Admin\OperationalSettingsController;
 use App\Http\Controllers\Admin\PersonalTokenController;
@@ -173,6 +174,9 @@ Route::middleware(['auth', EnsureLocalUserAccessEnabled::class, 'throttle:admin-
 
     Route::get('/settings/connection-relays', [ConnectionRelayController::class, 'index'])->name('connection-relays.index');
     Route::post('/settings/connection-relays', [ConnectionRelayController::class, 'store'])->name('connection-relays.store');
+    Route::post('/settings/connection-relays/import', [ImportedRelayController::class, 'save'])->name('connection-relays.import');
+    Route::post('/settings/connection-relays/{relay}/configuration', [ImportedRelayController::class, 'reveal'])->name('connection-relays.reveal');
+    Route::put('/settings/connection-relays/{relay}/configuration', [ImportedRelayController::class, 'save'])->name('connection-relays.replace');
     Route::put('/settings/connection-relays/{relay}', [ConnectionRelayController::class, 'update'])->name('connection-relays.update');
     Route::put('/settings/connection-relays/{relay}/name', [ConnectionRelayController::class, 'rename'])->name('connection-relays.rename');
     Route::delete('/settings/connection-relays/{relay}', [ConnectionRelayController::class, 'destroy'])->name('connection-relays.destroy');

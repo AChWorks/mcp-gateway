@@ -207,6 +207,12 @@ assertions, client secrets, passwords, signing keys, arbitrary request bodies
 or payload-derived diagnostic identifiers. A new branch needs a focused test
 for observed reason, public response stability and sensitive-value exclusion.
 
+## Relay qualification
+
+The disposable systemd fixture also verifies two SSH registrations with distinct login identities. It checks a real Target banner through the dependent Relay, stops the upstream unit, verifies that the second listener disappears and checks recovery without an operator restarting the second unit.
+
+Run `go test -v ./...` and `go test -race ./...` inside `resources/relay` with the toolchain specified in go.mod. The tests run real loopback peers, a fixture-only TLS origin, binary round trips, restore, bad input and upstream outage. Run `vendor/bin/phpunit --filter 'ImportedRelayTest|ConnectionRelayAdminTest|AdminUiPresentationTest|TargetTransportMigrationTest'` at the application root. Verify actual Owner add, view, edit, disable, retry, deletion, restart, SSH/SFTP and HTTPS with disposable credentials in isolation. The systemd CI fixture verifies the optional installer alongside the native path. Do not place a test service on a production host.
+
 ## Admin UI foundation
 
 The administration panel uses one small server-rendered visual system in `public/css/admin.css`. New Admin views must reuse this foundation rather than falling back to browser-native controls or creating a second page-specific design system.

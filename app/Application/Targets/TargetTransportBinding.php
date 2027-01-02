@@ -61,7 +61,7 @@ final readonly class TargetTransportBinding
                 return false;
             }
 
-            if ($relay !== null && ! $relay->enabled) {
+            if ($relay !== null && ! $relay->available()) {
                 throw new ConnectionRelayUnavailable;
             }
             // A fixed local Reverse listener and a SOCKS intermediary are

@@ -18,7 +18,7 @@ final class ConnectionRelayOnboarding
 {
     public function prepare(ConnectionRelay $relay): void
     {
-        if ($relay->login_public_key !== null || $relay->login_private_key_encrypted !== null) {
+        if ($relay->imported() || $relay->login_public_key !== null || $relay->login_private_key_encrypted !== null) {
             throw new RuntimeException('This Relay already has an onboarding identity; it was not rotated.');
         }
         $key = EC::createKey('Ed25519');
@@ -38,7 +38,7 @@ final class ConnectionRelayOnboarding
 
     public function privateKey(ConnectionRelay $relay): string
     {
-        if (! is_string($relay->login_private_key_encrypted) || $relay->login_private_key_encrypted === '') {
+        if ($relay->imported() || ! is_string($relay->login_private_key_encrypted) || $relay->login_private_key_encrypted === '') {
             throw new RuntimeException('This Relay needs Owner onboarding preparation first.');
         }
         try {

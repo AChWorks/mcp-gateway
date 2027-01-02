@@ -11,6 +11,7 @@ use App\Infrastructure\Http\OutboundRequestException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use PDO;
 use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
@@ -67,6 +68,15 @@ final class ConnectionRelayConcurrencyTest extends TestCase
         } finally {
             parent::tearDown();
         }
+    }
+
+    public function test_a_case_variant_of_the_same_database_key_cannot_become_a_parent(): void
+    {
+        $id = (string) $this->relay->id;
+        $alias = strtoupper($id);
+        self::assertSame($id, ConnectionRelay::query()->findOrFail($alias)->id);
+        $this->expectException(ValidationException::class);
+        DB::transaction(fn () => ConnectionRelayAdministration::parentFor($alias, $id));
     }
 
     public function test_disable_wins_while_new_binding_waits_and_no_disabled_relay_is_attached(): void

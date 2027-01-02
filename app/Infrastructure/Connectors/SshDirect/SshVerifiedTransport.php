@@ -146,7 +146,7 @@ final readonly class SshVerifiedTransport
             try {
                 $socket = (new Socks5NumericDialer)->connect(
                     $relay->loopbackPort, $ip, $endpoint->port,
-                    $setup->connectSeconds ?? $this->remainingSeconds($deadlineNs), $deadlineNs,
+                    $setup->connectSeconds ?? $this->remainingSeconds($deadlineNs), $deadlineNs, $relay->password(),
                 );
             } catch (\RuntimeException $exception) {
                 $this->assertDeadline($deadlineNs);

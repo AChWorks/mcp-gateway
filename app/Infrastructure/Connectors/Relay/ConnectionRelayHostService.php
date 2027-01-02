@@ -3,6 +3,7 @@
 namespace App\Infrastructure\Connectors\Relay;
 
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
+use Closure;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 
@@ -12,6 +13,47 @@ final class ConnectionRelayHostService
     public function unitName(ConnectionRelay $relay): string
     {
         return 'mcp-gateway-relay-'.$this->safeId($relay->relay_id).'.service';
+    }
+
+    /** Verify the accepted TCP peer before sending any SOCKS data.
+     * Type=simple is active even before SSH binds. A port check alone also
+     * leaves a race if another process takes over while we connect.
+     */
+    public function parentPeerGuard(ConnectionRelay $parent): ?Closure
+    {
+        if ($parent->imported()) {
+            return null;
+        }
+        $unit = $this->unitName($parent);
+        if (! is_file('/etc/systemd/system/'.$unit)) {
+            // A manually provisioned loopback tunnel has no managed unit.
+            return null;
+        }
+        $status = new Process(['/usr/bin/systemctl', 'show', '--property=ControlGroup', '--value', $unit]);
+        $status->setTimeout(2)->mustRun();
+        $group = trim($status->getOutput());
+        if (! str_ends_with($group, '/'.$unit)) {
+            throw new ConnectionRelayUnavailable;
+        }
+
+        return $this->socketGuard($parent->local_socks_port, $group);
+    }
+
+    private function socketGuard(int $port, string $group): Closure
+    {
+        return static function ($socket) use ($port, $group): void {
+            $local = stream_socket_get_name($socket, false);
+            if (! is_string($local) || ! preg_match('/^127\.0\.0\.1:([0-9]+)$/D', $local, $matches)) {
+                throw new ConnectionRelayUnavailable;
+            }
+            $filter = 'src 127.0.0.1 sport = :'.$port.' and dst 127.0.0.1 dport = :'.$matches[1];
+            $peer = new Process(['ss', '-Hnt4', '--cgroup', $filter]);
+            $peer->setTimeout(2)->mustRun();
+            $row = trim($peer->getOutput());
+            if (! str_starts_with($row, 'ESTAB ') || ! str_ends_with($row, ' cgroup:'.$group)) {
+                throw new ConnectionRelayUnavailable;
+            }
+        };
     }
 
     public function unitText(ConnectionRelay $relay): string
@@ -37,6 +79,7 @@ final class ConnectionRelayHostService
             ."[Unit]\nDescription=MCP Gateway OpenSSH Relay ".$id."\nAfter=network-online.target\nWants=network-online.target\n\n"
             ."[Service]\nType=simple\nExecStart=/usr/bin/ssh"
             .' -N -T -D 127.0.0.1:'.$socks
+            .($relay->via_relay_id === null ? '' : $this->proxyOption($relay))
             .' -p '.$port
             .' -i '.$base.'/id_ed25519'
             .' -o IdentitiesOnly=yes'
@@ -44,12 +87,37 @@ final class ConnectionRelayHostService
             .' -o StrictHostKeyChecking=yes'
             .' -o UserKnownHostsFile='.$base.'/known_hosts'
             .' -o HostKeyAlias='.$alias
-            .' -o ExitOnForwardFailure=yes'
+            .' -o ExitOnForwardFailure=yes -o ConnectTimeout=20'
             .' -o ServerAliveInterval=30'
             .' -o ServerAliveCountMax=3'
             .' -l '.$relay->control_user.' '.$relay->control_host."\n"
             ."Restart=always\nRestartSec=5\nNoNewPrivileges=yes\n\n"
             ."[Install]\nWantedBy=multi-user.target\n";
+    }
+
+    private function proxyOption(ConnectionRelay $relay): string
+    {
+        $helper = __DIR__.'/Runtime/hop.php';
+        $uid = fileowner(storage_path('framework/views'));
+        $gid = filegroup(storage_path('framework/views'));
+        $pending = RelayBridge::path($relay->id, true);
+        $active = RelayBridge::path($relay->id);
+        if (! $uid || ! $gid || ! is_executable('/usr/bin/setpriv') || ! is_executable('/usr/bin/mv')) {
+            throw new RuntimeException('SSH via Relay needs a non-root PHP worker, setpriv and mv.');
+        }
+        foreach ([PHP_BINARY, $helper, $pending, $active] as $path) {
+            if (! preg_match('~^/[a-zA-Z0-9_./-]+$~D', $path)) {
+                throw new RuntimeException('SSH via Relay needs simple absolute paths.');
+            }
+        }
+
+        // Only OpenSSH needs the root-owned SSH identity. Both commands
+        // run as the application worker with no supplementary groups.
+        $worker = '/usr/bin/setpriv --reuid='.$uid.' --regid='.$gid.' --clear-groups ';
+
+        return ' -F /dev/null -o PermitLocalCommand=yes'
+            .' -o "ProxyCommand='.$worker.PHP_BINARY.' '.$helper.' '.$relay->id.' '.RelayBridge::fingerprint($relay).'"'
+            .' -o "LocalCommand='.$worker.'/usr/bin/mv -fT -- '.$pending.' '.$active.'"';
     }
 
     public function install(ConnectionRelay $relay, string $privateKey): void
@@ -99,7 +167,7 @@ final class ConnectionRelayHostService
         if ($existing !== null && $changed) {
             $this->run(['systemctl', 'restart', $unitName]);
         }
-        if (! $this->waitForManagedSocks($unitName, (int) $relay->local_socks_port)) {
+        if (! $this->waitForManagedSocks($unitName, $relay)) {
             throw new RuntimeException('Relay service was installed, but its active OpenSSH process was not verified '
                 .'as the owner of the expected SOCKS5 listener. Check: systemctl status '
                 .$unitName.' and journalctl -u '.$unitName.' --no-pager. '
@@ -264,16 +332,21 @@ final class ConnectionRelayHostService
         return true;
     }
 
-    private function waitForManagedSocks(string $unitName, int $port): bool
+    private function waitForManagedSocks(string $unitName, ConnectionRelay $relay): bool
     {
-        for ($attempt = 0; $attempt < 10; $attempt++) {
+        $port = (int) $relay->local_socks_port;
+        // Allow a stalled handshake and one restart, checking actual
+        // listener ownership on each poll.
+        $deadline = hrtime(true) + 30_000_000_000;
+        do {
             $listeners = $this->listeningInodes($port);
             if ($listeners !== [] && $this->managedServiceOwnsSockets($unitName, $listeners)
+                && ($relay->via_relay_id === null || RelayBridge::active($relay->id, $relay->via_generation))
                 && $this->socksResponds($port)) {
                 return true;
             }
             usleep(500000);
-        }
+        } while (hrtime(true) < $deadline);
 
         return false;
     }

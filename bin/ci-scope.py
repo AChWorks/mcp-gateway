@@ -90,7 +90,7 @@ CONNECTOR_COMMON = (
 # bootstrap or other unclassified runtime changes run all application tests.
 SSH_TESTS = CONNECTOR_COMMON + (
     "tests/Feature/Targets/Ssh*", "tests/Feature/Targets/ConnectionRelay*",
-    "tests/Feature/Admin/Ssh*", "tests/Feature/Admin/ConnectionRelay*",
+    "tests/Feature/Admin/Ssh*", "tests/Feature/Admin/ConnectionRelay*", "tests/Feature/Admin/ImportedRelayTest.php",
     "tests/Feature/Mcp/Ssh*", "tests/Unit/Targets/*",
     "tests/Unit/Infrastructure/Connectors/*", "tests/Unit/ConnectionRelayHostServiceTest.php",
     "tests/Unit/VerifiedTransferSpoolTest.php",
@@ -195,6 +195,14 @@ DOWNSTREAM_OAUTH_TESTS = WP_TESTS + REST_TESTS + GENERIC_MCP_TESTS + (
 # as well as native SSH. Host-only service setup and the SSH numeric dialer
 # are deliberately not cross-provider inputs.
 SHARED_RELAY_INPUTS = (
+    "resources/relay/*",
+    "app/Infrastructure/Connectors/Relay/RelayEngine.php",
+    "app/Infrastructure/Connectors/Relay/RelayBridge.php",
+    "app/Infrastructure/Connectors/Relay/Runtime/hop.php",
+    "app/Infrastructure/Connectors/Relay/Socks5Stream.php",
+    "app/Console/Commands/SyncConnectionRelays.php",
+    "app/Application/Targets/ImportedRelayService.php",
+    "app/Http/Controllers/Admin/ImportedRelayController.php",
     "app/Infrastructure/Connectors/Relay/ConnectionRelay.php",
     "app/Infrastructure/Connectors/Relay/ConnectionRelayRoutes.php",
     "app/Infrastructure/Connectors/Relay/ConnectionRelayUnavailable.php",

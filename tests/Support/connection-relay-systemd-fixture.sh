@@ -8,17 +8,37 @@ set -Eeuo pipefail
 
 id="ci-relay-$GITHUB_RUN_ID"
 unit="mcp-gateway-relay-$id.service"
+hop_unit="mcp-gateway-relay-$id-hop.service"
 root="$RUNNER_TEMP/mcp-gateway-relay-systemd-$GITHUB_RUN_ID"
 unit_file="/etc/systemd/system/$unit"
 identity_dir="/etc/mcp-gateway-relays/$id"
 
 cleanup() {
   local status=0 pid
+  if [[ -f "$root/config-unit-owned" ]] && sudo test -f /etc/systemd/system/mcp-gateway-config-relays.service; then
+    if [[ $(sudo head -n1 /etc/systemd/system/mcp-gateway-config-relays.service) == "# Managed by MCP Gateway config Relays $PWD" ]]; then
+      sudo systemctl disable --now mcp-gateway-config-relays.service || status=1
+      sudo rm -f -- /etc/systemd/system/mcp-gateway-config-relays.service
+      sudo systemctl daemon-reload || status=1
+    else
+      status=1
+    fi
+  fi
   if [[ -f "$root/foreign.pid" ]]; then
     pid="$(cat "$root/foreign.pid")"
     if [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] &&
       tr '\0' ' ' <"/proc/$pid/cmdline" | grep -Fq "$root/foreign-socks.py"; then
       kill "$pid" 2>/dev/null || true
+    fi
+  fi
+  if [[ -f "$root/owns-hop" ]] && sudo test -f "/etc/systemd/system/$hop_unit"; then
+    if [[ "$(sudo head -n 1 "/etc/systemd/system/$hop_unit")" == "# Managed by MCP Gateway Relay $id-hop" ]]; then
+      sudo systemctl disable --now "$hop_unit" || status=1
+      sudo rm -f -- "/etc/systemd/system/$hop_unit" "$identity_dir-hop/id_ed25519" "$identity_dir-hop/known_hosts"
+      sudo rmdir -- "$identity_dir-hop" || status=1
+    else
+      echo 'Unexpected dependent Relay unit' >&2
+      status=1
     fi
   fi
   if sudo test -f "$unit_file"; then
@@ -107,6 +127,9 @@ import socket
 import sys
 port = int(sys.argv[1])
 listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+# A stopped SSH listener can have recently closed connections in TIME_WAIT.
+# This never permits binding over a live listener.
+listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", port))
 listener.listen(5)
 while True:
@@ -115,6 +138,7 @@ while True:
         try:
             peer.settimeout(1.0)
             if peer.recv(3) == b"\x05\x01\x00":
+                print("Foreign listener received SOCKS data", flush=True)
                 peer.sendall(b"\x05\x00")
         except OSError:
             pass
@@ -211,3 +235,95 @@ bash "$root/gateway.sh"
 verify_target_banner 47532
 sudo systemctl is-enabled --quiet "$unit"
 echo 'PASS: two host commands, service ownership, conflicts, idempotency, restart, update.'
+
+# Two registrations and distinct keys on the isolated onboarding daemon.
+# Stopping only the first unit must take down the downstream listener.
+! sudo test -e "/etc/systemd/system/$hop_unit" && ! sudo test -e "$identity_dir-hop" || exit 2
+touch "$root/owns-hop"
+php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$first = \App\Infrastructure\Connectors\Relay\ConnectionRelay::where("relay_id", getenv("RELAY_CI_ID"))->firstOrFail();
+\Illuminate\Support\Facades\DB::table("connection_relays")->where("id", $first->id)->update(["enabled" => true]);
+$second = new \App\Infrastructure\Connectors\Relay\ConnectionRelay([
+    "relay_id" => $first->relay_id."-hop", "display_name" => "Via first Relay",
+    "via_relay_id" => $first->id, "local_socks_port" => 47533,
+] + $first->only(["control_host", "control_port", "control_user", "control_host_key"]));
+$second->via_generation = bin2hex(random_bytes(16));
+$second->save();
+$onboarding = app(\App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding::class);
+$onboarding->prepare($second);
+foreach ($onboarding->commands($second->fresh()) as $host => $command) {
+    file_put_contents(getenv("RELAY_CI_ROOT")."/hop-".$host.".sh", "#!/bin/sh\n".$command."\n");
+}
+'
+check_hop() {
+  php -r '
+require "vendor/autoload.php";
+$app = require "bootstrap/app.php";
+$app->make(\Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+$relay = \App\Infrastructure\Connectors\Relay\ConnectionRelay::where("relay_id", getenv("RELAY_CI_ID")."-hop")->firstOrFail();
+$ready = \App\Infrastructure\Connectors\Relay\RelayBridge::active($relay->id, $relay->via_generation);
+exit($ready === ($argv[1] === "ready") ? 0 : 1);
+' "$1"
+}
+bash "$root/hop-relay.sh"
+bash "$root/hop-gateway.sh"
+check_hop ready
+verify_target_banner 47533
+sudo systemctl stop "$unit"
+for _ in {1..40}; do
+  ! timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/47533' 2>/dev/null && break
+  sleep 0.25
+done
+if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/47533' 2>/dev/null; then
+  echo 'Dependent Relay stayed open with no upstream' >&2; exit 1
+fi
+check_hop blocked
+# Freeze only the disposable onboarding SSH daemon during a parent restart.
+# systemd already reports active while a foreign process owns the port.
+onboarding_pid="$(cat "$SSH_FIXTURE_ROOT/sshd-relay-onboarding.pid")"
+[[ "$onboarding_pid" =~ ^[1-9][0-9]*$ ]]
+sudo grep -aFq "$SSH_FIXTURE_ROOT/sshd-relay-onboarding.conf" "/proc/$onboarding_pid/cmdline"
+start_foreign 47532
+trap 'sudo kill -CONT "$onboarding_pid" || true; cleanup' EXIT
+sudo kill -STOP "$onboarding_pid"
+sudo systemctl start "$unit"
+sudo systemctl restart "$hop_unit"
+sleep 2
+sudo systemctl is-active --quiet "$unit"
+check_hop blocked
+if grep -q 'Foreign listener received SOCKS data' "$root/foreign.log"; then
+  echo 'Unexpected SOCKS handshake on unrelated parent port' >&2; exit 1
+fi
+sudo systemctl stop "$unit"
+sudo kill -CONT "$onboarding_pid"
+trap cleanup EXIT
+stop_foreign
+echo 'PASS: stalled first hop did not send SOCKS data to the foreign listener.'
+
+start_foreign 47533
+sudo systemctl start "$unit"
+# Leave the unrelated listener in place through a complete restart interval.
+sleep 6
+check_hop blocked
+kill -0 "$(cat "$root/foreign.pid")"
+stop_foreign
+for _ in {1..40}; do
+  check_hop ready && break
+  sleep 0.5
+done
+check_hop ready
+verify_target_banner 47533
+echo 'PASS: dependent OpenSSH service automatically recovered with no Direct fallback.'
+
+# Qualify the second provider on the same disposable Gateway. All peer
+# fixtures bind to loopback. No external proxy credentials are used.
+! sudo test -e /etc/systemd/system/mcp-gateway-config-relays.service || exit 2
+touch "$root/config-unit-owned"
+sudo bash resources/relay/install.sh "$(id -un)" "$(command -v php)"
+sudo systemctl is-enabled --quiet mcp-gateway-config-relays.service
+sudo systemctl is-active --quiet mcp-gateway-config-relays.service
+php artisan gateway:relay-sync
+(cd resources/relay && GOTOOLCHAIN=auto go test -mod=readonly -timeout=180s -v .)

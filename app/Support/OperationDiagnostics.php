@@ -810,7 +810,7 @@ final class OperationDiagnostics
             'reverse_route_not_approved' => __('Check the installed NL operator allowlist against the exact Target ID, listener port and tunnel identity. Do not enable arbitrary loopback access.'),
             'reverse_listener_conflict' => __('Choose an independent NL loopback port per Target and update the separate operator approval before registration or reconfiguration.'),
             'reverse_listener_unavailable' => __('On the approved test host, inspect the restricted outbound OpenSSH tunnel, local loopback port, systemd status and logs; do not switch to an unverified listener or retry an effectful Job.'),
-            'relay_unavailable' => __('Check that the selected Relay is enabled and its native OpenSSH SOCKS5 tunnel is reachable. Retry the Target or explicitly select another Relay; do not automatically use Direct.'),
+            'relay_unavailable' => __('Check that the selected Relay is enabled and its OpenSSH SOCKS5 tunnel or configuration Relay service is reachable. Retry the Target or explicitly select another Relay; do not automatically use Direct.'),
             'relay_disabled' => __('Ask the Owner to re-enable the Relay or explicitly change the Target route. Do not resume stale SSH Jobs.'),
             'relay_reverse_conflict' => __('Select either the shared Connection Relay or the existing approved Reverse SSH route. Do not combine them.'),
             'probe_auth_query_conflict' => __('Remove the conflicting authentication parameter from the verification URI; use the configured credential field instead.'),

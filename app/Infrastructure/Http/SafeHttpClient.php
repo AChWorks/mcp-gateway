@@ -4,6 +4,7 @@ namespace App\Infrastructure\Http;
 
 use App\Application\Operations\OperationalSettings;
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
+use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Support\OperationTiming;
 use Closure;
@@ -30,6 +31,7 @@ final class SafeHttpClient
     public function __construct(
         private readonly OutboundTargetPolicy $targets,
         private readonly OperationalSettings $settings,
+        private readonly RelayEngine $relays,
     ) {}
 
     /** @param array<string, string> $headers */
@@ -317,15 +319,20 @@ final class SafeHttpClient
             // middleware boundary after that work, before the transport,
             // rather than handing a stale relative timeout to the SDK.
             $request->withMiddleware(function (callable $handler) use (
-                $deadlineNs, $connectTimeout, $beforeDispatch, $privateRoute, $privateSocket, $url, $timing,
+                $deadlineNs, $connectTimeout, $beforeDispatch, $privateRoute, $privateSocket, $url, $timing, $relay,
             ): Closure {
                 return function (RequestInterface $wire, array $options) use (
-                    $handler, $deadlineNs, $connectTimeout, $beforeDispatch, $privateRoute, $privateSocket, $url, $timing,
+                    $handler, $deadlineNs, $connectTimeout, $beforeDispatch, $privateRoute, $privateSocket, $url, $timing, $relay,
                 ) {
                     $this->remainingRequestSeconds($deadlineNs);
                     // Recheck exact authority and the selected route after
                     // preparation. Never hold a DB lock across remote I/O.
                     $beforeDispatch?->__invoke();
+                    // A different SOCKS listener might own the port after
+                    // restart. A proxy URL alone cannot prove its identity.
+                    if ($relay?->generation !== null && ! $this->relays->ready($relay, $deadlineNs)) {
+                        throw new OutboundRequestException('network_failure', 'The selected Relay is unavailable.', [], true);
+                    }
                     if ($privateRoute !== null && $privateRoute->socketFor($url) !== $privateSocket) {
                         throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forward changed before dispatch.', [], true);
                     }

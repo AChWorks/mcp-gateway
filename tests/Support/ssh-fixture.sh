@@ -393,7 +393,7 @@ start_daemon relay-control-secondary 46256 \
 # The new disposable two-command flow must authorize its generated login key
 # in the existing OS account and use that same key with an independent SSHD.
 start_daemon relay-onboarding 46257 \
-  "PermitOpen 127.0.0.1:46231" "PermitListen none" "PermitTTY no" "ForceCommand /bin/false" "AllowStreamLocalForwarding no"
+  "PermitOpen 127.0.0.1:46231 127.0.0.1:46257" "PermitListen none" "PermitTTY no" "ForceCommand /bin/false" "AllowStreamLocalForwarding no"
 # Client-initiated OpenSSH -R: listener and actual pinned end-host sshd
 # remain separate SSH authentication and trust domains.
 printf '[127.0.0.1]:%s %s\n' "${ports[11]}" "$(cat "${root}/control_host_ed25519.pin")" > "${root}/reverse_known_hosts"

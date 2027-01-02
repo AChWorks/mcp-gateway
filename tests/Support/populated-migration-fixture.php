@@ -250,6 +250,7 @@ function fixtureInterruptions(): array
         ],
         '0001_01_01_000019_record_ssh_job_capture_budget' => [['alter table ssh_command_jobs add capture_limit_bytes', 1]],
         '0001_01_01_000020_record_ssh_job_stop_receipt' => [['alter table ssh_command_jobs add cancel_stop_acknowledged_at', 1]],
+        '0001_01_01_000026_support_imported_connection_relays' => [['alter table connection_relays add protocol', 1]],
     ];
 }
 
@@ -885,6 +886,17 @@ foreach ($data['rows'] as $table => $before) {
             unset($job['cancel_stop_acknowledged_at']);
         }
         unset($job);
+    }
+    if ($table === 'connection_relays' && $before !== [] && ! array_key_exists('protocol', $before[0])
+        && Schema::hasColumn('connection_relays', 'protocol')) {
+        foreach ($after as &$relayRow) {
+            foreach (['protocol', 'generation', 'configuration_encrypted', 'via_relay_id', 'via_generation'] as $column) {
+                requireFixture(array_key_exists($column, $relayRow) && $relayRow[$column] === null,
+                    'An existing SSH Relay must not acquire an imported configuration.');
+                unset($relayRow[$column]);
+            }
+        }
+        unset($relayRow);
     }
     // The migration may translate exact queued admissions and SSH envelope
     // bindings, but never dispatched evidence, identities or protocol intents.

@@ -4,12 +4,15 @@ namespace App\Http\Controllers\Admin;
 
 use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Targets\ConnectionRelayAdministration;
+use App\Application\Targets\ImportedRelayService;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Access\GatewayPermission;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
+use App\Infrastructure\Connectors\Relay\RelayBridge;
+use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Support\CorrelationId;
@@ -24,14 +27,25 @@ use InvalidArgumentException;
 
 final class ConnectionRelayController extends Controller
 {
+    public function __construct(private readonly ImportedRelayService $imports, private readonly RelayEngine $engine) {}
+
     public function index(ConnectionRelayOnboarding $onboarding): View
     {
         Gate::authorize(GatewayPermission::SecurityManage->value);
 
         $relays = ConnectionRelay::query()->orderBy('display_name')->get();
 
+        $used = $relays->keyBy('local_socks_port');
+        $suggestedPort = 46081;
+        while ($suggestedPort <= 60999 && $used->has($suggestedPort)) {
+            $suggestedPort++;
+        }
+
         return view('admin.connection-relays.index', [
+            'suggestedPort' => $suggestedPort <= 60999 ? $suggestedPort : '',
             'relays' => $relays,
+            'byId' => $relays->keyBy('id'),
+            'dependents' => $relays->whereNotNull('via_relay_id')->groupBy('via_relay_id'),
             'commands' => $relays->mapWithKeys(
                 fn (ConnectionRelay $relay): array => [$relay->id => $onboarding->commands($relay)],
             ),
@@ -46,14 +60,16 @@ final class ConnectionRelayController extends Controller
         ConnectionRelayOnboarding $onboarding,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
-        $fields = $request->validate($this->rules());
+        $fields = $request->validate($this->rules(), $this->routeMessages());
         $password->confirm($request);
         [$endpoint, $pin] = $this->validatedEndpointAndPin($fields);
         $this->assertUnique($fields);
 
         try {
             DB::transaction(static function () use ($fields, $endpoint, $pin, $activity, $onboarding): void {
-                $relay = ConnectionRelay::query()->create([
+                $parent = ConnectionRelayAdministration::parentFor($fields['via_relay_id'] ?? null);
+                $relay = new ConnectionRelay([
+                    'via_relay_id' => $parent?->id,
                     'relay_id' => $fields['relay_id'],
                     'display_name' => $fields['display_name'],
                     'control_host' => $endpoint->host,
@@ -62,6 +78,8 @@ final class ConnectionRelayController extends Controller
                     'control_host_key' => $pin->canonicalLine(),
                     'local_socks_port' => (int) $fields['local_socks_port'],
                 ]);
+                $relay->via_generation = $parent?->available() ? bin2hex(random_bytes(16)) : null;
+                $relay->save();
                 $onboarding->prepare($relay);
                 $activity->recordRequired(CorrelationId::current(), 'connection-relay-register', 'success');
             }, 3);
@@ -87,24 +105,36 @@ final class ConnectionRelayController extends Controller
         $revision = (int) $fields['relay_revision'];
 
         $enabled = $fields['enable'] === '1';
+        if ($enabled && $relay->imported() && ! $relay->enabled) {
+            return back()->with('status', $this->imports->enable($relay, $revision));
+        }
         try {
             $changed = $administration->setEnabled($relay, $revision, $enabled);
         } catch (TargetConnectorFailure $exception) {
             throw ValidationException::withMessages([$exception->field ?? 'relay' => $exception->getMessage()]);
         }
 
+        if ($relay->imported() && ! $this->engine->sync()) {
+            return back()->with('status', __('Routing saved. Check the local Relay service to complete synchronization.'));
+        }
         if (! $enabled) {
             return back()->with('status', $changed
                 ? __('Relay disabled. Assigned Targets and their authorization are preserved; re-enable the Relay or change the route to restore network access.')
                 : __('Relay was already disabled.'));
         }
 
-        return back()->with('status', __('Relay enabled. Test the SSH tunnel and the selected Target normally.'));
+        return back()->with('status', __('Relay enabled. Test the selected Target normally.'));
     }
 
     public function test(Request $request, ConnectionRelay $relay): RedirectResponse
     {
         Gate::authorize(GatewayPermission::SecurityManage->value);
+        if ($relay->imported()) {
+            return back()->with('status', $this->imports->test($relay));
+        }
+        if ($relay->via_relay_id !== null && ! RelayBridge::active($relay->id, $relay->via_generation)) {
+            return back()->withErrors(['relay' => __('The upstream Relay is unavailable. Check it and run the current Gateway command for this connection.')]);
+        }
         // The same simple listener check works before and after enabling.
         // Target-specific SSH/TLS credentials are tested on the Target page.
         $port = (int) $relay->local_socks_port;
@@ -133,9 +163,10 @@ final class ConnectionRelayController extends Controller
         ActivityRecorder $activity,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
+        abort_if($relay->imported(), 404);
         $fields = $request->validate([
             ...$this->rules(), 'relay_revision' => ['required', 'integer', 'min:1'],
-        ]);
+        ], $this->routeMessages());
         $password->confirm($request);
         [$endpoint, $pin] = $this->validatedEndpointAndPin($fields);
 
@@ -151,7 +182,10 @@ final class ConnectionRelayController extends Controller
                 if ((int) $current->lifecycle_revision >= 4294967295) {
                     throw ValidationException::withMessages(['relay_revision' => __('Relay revision is exhausted.')]);
                 }
+                $via = array_key_exists('via_relay_id', $fields) ? $fields['via_relay_id'] : $current->via_relay_id;
+                $parent = ConnectionRelayAdministration::parentFor($via, $current->id);
                 $values = [
+                    'via_relay_id' => $parent?->id,
                     'display_name' => (string) $fields['display_name'],
                     'control_host' => $endpoint->host,
                     'control_port' => $endpoint->port,
@@ -169,6 +203,7 @@ final class ConnectionRelayController extends Controller
                 }
                 DB::table('connection_relays')->where('id', $current->getKey())->update([
                     ...$values,
+                    'via_generation' => $parent?->available() ? bin2hex(random_bytes(16)) : null,
                     'lifecycle_revision' => (int) $current->lifecycle_revision + 1,
                     'updated_at' => now(),
                 ]);
@@ -188,7 +223,7 @@ final class ConnectionRelayController extends Controller
 
     public function rename(
         Request $request, ConnectionRelay $relay, AdministratorPasswordConfirmation $password,
-        ActivityRecorder $activity,
+        ConnectionRelayAdministration $administration,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
         $fields = $request->validate([
@@ -197,21 +232,7 @@ final class ConnectionRelayController extends Controller
         ]);
         $password->confirm($request);
 
-        DB::transaction(static function () use ($relay, $fields, $activity): void {
-            $current = ConnectionRelay::query()->whereKey($relay->getKey())->lockForUpdate()->firstOrFail();
-            if ((int) $current->lifecycle_revision !== (int) $fields['relay_revision']) {
-                throw ValidationException::withMessages(['relay_revision' => __('Relay settings changed. Refresh and retry.')]);
-            }
-            if ($current->display_name === $fields['display_name']) {
-                return;
-            }
-            DB::table('connection_relays')->where('id', $current->getKey())->update([
-                'display_name' => $fields['display_name'],
-                'lifecycle_revision' => (int) $current->lifecycle_revision + 1,
-                'updated_at' => now(),
-            ]);
-            $activity->recordRequired(CorrelationId::current(), 'connection-relay-rename', 'success');
-        }, 3);
+        $administration->rename($relay, (int) $fields['relay_revision'], $fields['display_name']);
 
         return redirect()->route('admin.connection-relays.index')
             ->with('status', __('Relay name updated without interrupting its connection.'));
@@ -242,9 +263,18 @@ final class ConnectionRelayController extends Controller
             if (DB::table('targets')->where('relay_record_id', $current->getKey())->exists()) {
                 throw ValidationException::withMessages(['relay' => __('Reassign or detach assigned Targets first.')]);
             }
+            if (ConnectionRelay::query()->where('via_relay_id', $current->id)->lockForUpdate()->first()) {
+                throw ValidationException::withMessages(['relay' => __('Change the dependent Relays to another route before deleting this Relay.')]);
+            }
             $current->delete();
             $activity->recordRequired(CorrelationId::current(), 'connection-relay-delete-registration', 'success');
         }, 3);
+
+        if ($relay->imported()) {
+            $this->engine->sync();
+
+            return redirect()->route('admin.connection-relays.index')->with('status', __('Relay and saved configuration removed.'));
+        }
 
         return redirect()->route('admin.connection-relays.index')
             ->with('status', __('Relay removed from Gateway. Stop the old SSH tunnel separately if it is still running; no intermediary connection is required.'));
@@ -287,6 +317,7 @@ final class ConnectionRelayController extends Controller
         ConnectionRelayOnboarding $onboarding, ActivityRecorder $activity,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
+        abort_if($relay->imported(), 404);
         $fields = $request->validate(['relay_revision' => ['required', 'integer', 'min:1']]);
         $password->confirm($request);
 
@@ -306,12 +337,19 @@ final class ConnectionRelayController extends Controller
             ->with('status', __('Two complete Relay setup commands are ready. Run the Relay command first.'));
     }
 
+    /** @return array<string, string> */
+    private function routeMessages(): array
+    {
+        return ['via_relay_id.*' => __('Choose an available Relay or select Direct.')];
+    }
+
     /** @return array<string,array<int,string>> */
     private function rules(): array
     {
         return [
             'relay_id' => ['required', 'string', 'max:64', 'regex:/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/D'],
             'display_name' => ['required', 'string', 'max:160'],
+            'via_relay_id' => ['nullable', 'string', 'ulid'],
             'control_host' => ['required', 'string', 'max:253'],
             'control_port' => ['required', 'integer', 'min:1', 'max:65535'],
             'control_user' => ['required', 'string', 'max:128', 'regex:/^[a-zA-Z0-9_][a-zA-Z0-9_.+-]{0,127}$/D'],

@@ -60,6 +60,9 @@
     }
 
     function hasFailedDraft(form) {
+        // Repeated forms can share field names. Only the form that actually
+        // restored submitted values should own the failed draft.
+        if (form.closest('[data-admin-draft-scope]')) return form.hasAttribute('data-admin-restored-draft');
         const fields = failedDraftFields();
         return fields.size > 0 && Array.from(form.elements).some(control =>
             control.name && fields.has(control.name)
@@ -222,6 +225,9 @@
             if (control.dataset.adminOwnerApprovalInput !== undefined) return;
             if (control.disabled && control.closest('[data-user-role-choice]')
                 && control.dataset.adminStagedEdit !== 'true') return;
+            // A mode switch can reveal a separate form. Keep protecting any
+            // actual draft fields in the original form, including hidden ones.
+            if (control.tagName === 'SELECT' && control.selectedOptions[0]?.hasAttribute('data-admin-mode-only')) return;
             let value;
             if (type === 'checkbox' || type === 'radio') value = control.checked;
             else if (type === 'file') value = Array.from(control.files || [],

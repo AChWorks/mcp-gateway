@@ -1932,6 +1932,39 @@ async function connectionRelays(browser) {
             assert.equal(await add.locator('[name="'+name+'"]').count(), 1);
         }
 
+        // A trusted keyboard switch to SSH is a mode choice. Preserve the
+        // beforeunload warning only when the inactive form has a real draft.
+        const prompts = [];
+        const accept = async dialog => { prompts.push(dialog.type()); await dialog.accept(); };
+        page.on('dialog', accept);
+        for (const draft of [false, true]) {
+            await page.goto(base + '/admin/settings/connection-relays');
+            prompts.length = 0;
+            if (draft) {
+                const config = page.locator('#relay-configuration');
+                await config.fill('# comment\n  ; comment\n[Interface]\n');
+                assert.equal(await page.locator('#relay-format').innerText(), 'Detected WireGuard');
+                await config.fill('HTTP://relay.test:8080');
+                assert.equal(await page.locator('#relay-format').innerText(), 'Detected HTTP');
+            }
+            await page.locator('#relay-type').press('End');
+            assert.equal(await page.locator('#relay-type').inputValue(), 'ssh');
+            assert.equal(await page.locator('#relay-configuration').isVisible(), false);
+            for (const [field, value] of Object.entries({id:'0', name:'Browser SSH', host:'relay.example.com',
+                user:'mcp-relay', key:'synthetic invalid host key'})) {
+                await page.locator('#relay-add-' + field).fill(value);
+            }
+            await ownerPassword.fill('isolated-browser-password');
+            await add.locator('[data-admin-owner-approval-input]').check();
+            await Promise.all([page.waitForNavigation(), add.locator('button[type="submit"]').click()]);
+            assert.deepEqual(prompts, draft ? ['beforeunload'] : []);
+            assert.equal(await page.locator('form[action$="/import"]').getAttribute('data-admin-dirty'), null);
+            assert.equal(await page.locator('form[data-admin-dirty]').count(), 1);
+            assert.ok(await page.locator('#relay-add-key-error').isVisible(), 'SSH errors remain visible for ID 0');
+        }
+        await page.goto(base + '/admin/settings/connection-relays');
+        page.off('dialog', accept);
+
         await page.goto(base + '/admin/targets/create?connector_type=ssh_direct');
         const form = page.locator('#target-create-form');
         const relayChoice = page.locator('#connection_relay_id');
@@ -1990,7 +2023,8 @@ async function connectionRelays(browser) {
         assert.ok(await page.getByText(/cannot be used.*Choose Direct/).count() > 0);
         await page.goto(base + '/admin/settings/connection-relays');
         const disabledFixture = page.locator('article.target-subsection')
-            .filter({hasText:'Unusable saved intermediary'});
+            .filter({has:page.getByRole('heading', {name:'Unusable saved intermediary', exact:true})});
+        assert.equal(await disabledFixture.count(), 1);
         assert.equal(await disabledFixture.getByText('Disabled for Targets', {exact:true}).count(), 1,
             'A saved disabled Relay is labelled as routing-disabled, not disconnected');
         assert.ok(await disabledFixture.getByText('Test local Relay connection', {exact:false}).count(),

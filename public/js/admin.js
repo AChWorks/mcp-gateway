@@ -109,7 +109,51 @@
         });
     }
 
+    function initializeRelay(root) {
+        const select = root.querySelector('[data-relay-type]');
+        if (!select || select.dataset.ready) return;
+        select.dataset.ready = '1';
+        const ssh = root.querySelector('[data-relay-ssh]');
+        const text = select.form.querySelector('[data-relay-input]');
+        const help = select.form.querySelector('[data-relay-format]');
+        const fallback = help.textContent;
+        if (ssh) {
+            const option = select.querySelector('option[value="ssh"]');
+            option.disabled = option.hidden = false;
+            if (ssh.open) select.value = 'ssh';
+        }
+        function update() {
+            if (ssh) {
+                const active = select.value === 'ssh';
+                ssh.hidden = !active;
+                ssh.open = active;
+                select.form.querySelectorAll('[data-relay-import]').forEach(group => {
+                    group.hidden = active;
+                    group.querySelectorAll('input,textarea,button').forEach(field => { field.disabled = active; });
+                });
+            }
+            const value = text.value.trimStart().replace(/^(?:[#;][^\n]*\n\s*)+/, '');
+            const names = { vless: 'VLESS', vmess: 'VMess', ss: 'Shadowsocks', trojan: 'Trojan',
+                hy2: 'Hysteria2', hysteria2: 'Hysteria2', wg: 'WireGuard', wireguard: 'WireGuard',
+                http: 'HTTP', socks: 'SOCKS5', socks5: 'SOCKS5' };
+            const scheme = value.match(/^([a-z0-9]+):\/\//i)?.[1].toLowerCase();
+            const label = value.startsWith('{') ? 'Xray JSON' :
+                (/^\[interface\]/i.test(value) ? 'WireGuard' : (Object.hasOwn(names, scheme) ? names[scheme] : ''));
+            help.textContent = label ? help.dataset.prefix + ' ' + label : fallback;
+        }
+        text.addEventListener('input', update);
+        select.addEventListener('change', update);
+        update();
+    }
+
+    // A password-confirmed editor must not remain populated in browser history.
+    window.addEventListener('pagehide', () => {
+        const field = document.querySelector('[data-relay-input]');
+        if (field) field.value = field.defaultValue = '';
+    });
+
     function init(root = document) {
+        initializeRelay(root);
         initializeNavigation(root);
         initializeSelections(root);
         document.dispatchEvent(new CustomEvent('gateway:admin-ready', { detail: { root } }));

@@ -32,7 +32,7 @@ proxy or automatic Direct fallback.
 
 A Target may choose **Direct (default)** or **Reverse SSH**. A Direct-mode
 SSH Target may additionally select an Owner-registered
-[Connection Relay](CONNECTION-RELAYS.md) as its outbound OpenSSH/SOCKS5
+[Connection Relay](CONNECTION-RELAYS.md) as its outbound local SOCKS5
 intermediary. The real Target host key and credentials are still verified,
 and Relay failure never silently becomes Direct. This does not create a new
 connector or change the Reverse SSH model. Reverse SSH is still the

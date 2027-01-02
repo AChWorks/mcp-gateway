@@ -1,7 +1,7 @@
 @php
     $restore = $editing
         ? old('edit_relay_id') === (string) $relay->getKey()
-        : old('edit_relay_id') === null;
+        : $addingSsh;
     $draft = static fn (string $name, mixed $saved = ''): mixed => $restore ? old($name, $saved) : $saved;
 @endphp
 <div class="target-field-grid">
@@ -48,9 +48,27 @@
     <div class="field">
         <label for="relay-{{ $prefix }}-socks">{{ __('Local SOCKS5 TCP port') }}</label>
         <input id="relay-{{ $prefix }}-socks" type="number" name="local_socks_port" min="46000" max="60999" required
-            value="{{ $draft('local_socks_port', $editing ? $relay->local_socks_port : 46081) }}"
+            value="{{ $draft('local_socks_port', $editing ? $relay->local_socks_port : $suggestedPort) }}"
             @if($restore && $errors->has('local_socks_port')) aria-invalid="true" aria-describedby="relay-{{ $prefix }}-socks-error" @endif>
         @if($restore) @error('local_socks_port')<p class="field-error" role="alert" id="relay-{{ $prefix }}-socks-error">{{ $message }}</p>@enderror @endif
+    </div>
+    <div class="field target-span-all">
+        <label for="relay-{{ $prefix }}-via">{{ __('Via Relay') }}</label>
+        @php($via = $draft('via_relay_id', $relay?->via_relay_id))
+        <select id="relay-{{ $prefix }}-via" name="via_relay_id"
+            aria-describedby="relay-{{ $prefix }}-via-help{{ $restore && $errors->has('via_relay_id') ? ' relay-'.$prefix.'-via-error' : '' }}"
+            @if($restore && $errors->has('via_relay_id')) aria-invalid="true" @endif>
+            <option value="" @selected($via === null || $via === '')>{{ __('Direct') }}</option>
+            @if ($via !== null && $via !== '' && (! is_string($via) || ! $byId->has($via) || $via === $relay?->id))
+                <option selected value="invalid">{{ __('Choose another Relay') }}</option>
+            @endif
+            @foreach ($relays as $choice)
+                @continue($choice->id === $relay?->id)
+                <option value="{{ $choice->id }}" @selected($choice->id === $via)>{{ $choice->display_name }}{{ $choice->available() ? '' : __(' (unavailable)') }}</option>
+            @endforeach
+        </select>
+        <p id="relay-{{ $prefix }}-via-help" class="field-help">{{ __('Choose how the Gateway reaches this SSH server. If the selected Relay goes offline, this path waits for it to recover.') }}</p>
+        @if($restore) @error('via_relay_id')<p class="field-error" role="alert" id="relay-{{ $prefix }}-via-error">{{ $message }}</p>@enderror @endif
     </div>
     <div class="field target-span-all">
         <label for="relay-{{ $prefix }}-key">{{ __('Independently verified SSH server public host key') }}</label>

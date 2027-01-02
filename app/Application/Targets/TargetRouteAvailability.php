@@ -23,6 +23,7 @@ final readonly class TargetRouteAvailability
                 $relay->whereNotNull('targets.relay_record_id')->whereNotExists(
                     DB::table('connection_relays')->selectRaw('1')
                         ->whereColumn('connection_relays.id', 'targets.relay_record_id')->where('enabled', true)
+                        ->where(fn (Builder $path) => $path->whereNull('via_relay_id')->orWhereNotNull('via_generation'))
                 );
             })->orWhere(function (Builder $reverse) use ($allowed): void {
                 $reverse->whereNotNull('targets.reverse_listener_port');

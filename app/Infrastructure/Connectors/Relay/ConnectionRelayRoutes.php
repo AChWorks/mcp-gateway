@@ -26,7 +26,9 @@ final readonly class ConnectionRelayRoutes
     /** @return Collection<int,ConnectionRelay> */
     public function selectable(): Collection
     {
-        return ConnectionRelay::query()->where('enabled', true)->orderBy('display_name')
+        return ConnectionRelay::query()->where('enabled', true)
+            ->where(fn ($query) => $query->whereNull('via_relay_id')->orWhereNotNull('via_generation'))
+            ->orderBy('display_name')
             ->get();
     }
 
@@ -55,7 +57,7 @@ final readonly class ConnectionRelayRoutes
         }
         $query = ConnectionRelay::query()->where('relay_id', $relayId);
         $relay = ($lock ? $query->lockForUpdate() : $query)->first();
-        if (! $relay instanceof ConnectionRelay || (! $allowDisabled && ! $relay->enabled)) {
+        if (! $relay instanceof ConnectionRelay || (! $allowDisabled && ! $relay->available())) {
             throw new ConnectionRelayUnavailable;
         }
 
@@ -66,7 +68,11 @@ final readonly class ConnectionRelayRoutes
     {
         $relay = $this->selected($relayId);
 
-        return $relay === null ? null : LocalSocks5Route::fromApprovedBinding($relay->relay_id, $relay->local_socks_port);
+        if ($relay && $relay->via_relay_id !== null && ! RelayBridge::active($relay->id, $relay->via_generation)) {
+            throw new ConnectionRelayUnavailable;
+        }
+
+        return $relay === null ? null : LocalSocks5Route::fromApprovedBinding($relay->relay_id, $relay->local_socks_port, $relay->generation);
     }
 
     /** All Target-bound HTTP uses the admitted snapshot's persisted route epoch. */
@@ -95,7 +101,7 @@ final readonly class ConnectionRelayRoutes
         if ($enforceExpected && (
             ($actual === null) !== ($expected === null)
             || ($actual !== null && $expected !== null && ($actual->relayId !== $expected->relayId
-                || $actual->loopbackPort !== $expected->loopbackPort))
+                || $actual->generation !== $expected->generation || $actual->loopbackPort !== $expected->loopbackPort))
         )) {
             throw new OutboundRequestException(
                 'network_failure', 'Target Relay identity changed before HTTP dispatch.',
@@ -123,7 +129,7 @@ final readonly class ConnectionRelayRoutes
             ->leftJoin('connection_relays as relay', 'relay.id', '=', 'target.relay_record_id')
             ->where('target.id', $targetRecordId)
             ->first(['target.relay_record_id', 'target.transport_revision', 'target.reverse_listener_port',
-                'relay.relay_id', 'relay.local_socks_port', 'relay.enabled']);
+                'relay.relay_id', 'relay.local_socks_port', 'relay.enabled', 'relay.generation', 'relay.via_relay_id', 'relay.via_generation']);
 
         if ($binding === null || ($expectedEpoch !== null
             && ($expectedEpoch < 0 || (int) $binding->transport_revision !== $expectedEpoch))) {
@@ -135,10 +141,11 @@ final readonly class ConnectionRelayRoutes
         if ($binding->relay_record_id === null) {
             return null;
         }
-        if ($binding->relay_id === null || ! $binding->enabled) {
+        if ($binding->relay_id === null || ! $binding->enabled
+            || ($binding->via_relay_id !== null && ! RelayBridge::active($binding->relay_record_id, $binding->via_generation))) {
             throw new ConnectionRelayUnavailable('The selected Connection Relay is unavailable.');
         }
 
-        return LocalSocks5Route::fromApprovedBinding((string) $binding->relay_id, (int) $binding->local_socks_port);
+        return LocalSocks5Route::fromApprovedBinding((string) $binding->relay_id, (int) $binding->local_socks_port, $binding->generation);
     }
 }

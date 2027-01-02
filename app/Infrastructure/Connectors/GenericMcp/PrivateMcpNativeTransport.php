@@ -184,8 +184,11 @@ final readonly class PrivateMcpNativeTransport
             if ($relay !== null) {
                 // Use the existing numeric SOCKS5 implementation, not an
                 // extra mandatory netcat dependency or a shell-based route.
+                if ($relay->generation !== null) {
+                    $this->writePrivate($directory.'/relay.auth', (string) $relay->password());
+                }
                 $proxy = implode(' ', array_map(self::quote(...), [$php, base_path('app/Infrastructure/Connectors/SshDirect/Runtime/proxy.php'),
-                    (string) $relay->loopbackPort, $ip, (string) $port, (string) $budget->connectSeconds, (string) $deadline]));
+                    (string) $relay->loopbackPort, $ip, (string) $port, (string) $budget->connectSeconds, (string) $deadline, ...($relay->generation === null ? [] : [$directory.'/relay.auth'])]));
                 // OpenSSH prepends its own shell exec directive. Adding another
                 // exec produces "exec exec" and fails before opening SOCKS.
                 // Percent expansion happens before the shell parses quoting.

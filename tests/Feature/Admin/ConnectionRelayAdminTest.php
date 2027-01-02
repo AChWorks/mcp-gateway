@@ -16,6 +16,7 @@ use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayHostService;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
+use App\Infrastructure\Connectors\Relay\RelayBridge;
 use App\Infrastructure\Connectors\SshDirect\SshDirectTargetAdapter;
 use App\Infrastructure\Connectors\SshDirect\SshTargetBinding;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
@@ -36,6 +37,114 @@ final class ConnectionRelayAdminTest extends TestCase
     use RefreshDatabase;
 
     private const PASSWORD = 'StrongPassword!234';
+
+    public function test_rejected_parent_requires_an_explicit_route_on_retry(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $path = '/admin/settings/connection-relays';
+        $fields = ['current_password' => self::PASSWORD] + $this->relayFields();
+        foreach ([(string) Str::ulid(), 'invalid', '0'] as $missing) {
+            $result = $this->from($path)->post($path, ['via_relay_id' => $missing] + $fields)->assertSessionHasErrors('via_relay_id');
+            $this->get((string) $result->headers->get('Location'))->assertOk()->assertSee('<option selected value="invalid">Choose another Relay</option>', false);
+            self::assertSame(0, ConnectionRelay::query()->count());
+        }
+        $this->post($path, ['via_relay_id' => ''] + $fields)->assertSessionHasNoErrors();
+        self::assertNull(ConnectionRelay::query()->sole()->via_relay_id);
+    }
+
+    public function test_only_the_authenticated_listener_can_publish_a_live_path(): void
+    {
+        $id = (string) Str::ulid();
+        $pending = RelayBridge::path($id, true);
+        $active = RelayBridge::path($id);
+        $generation = bin2hex(random_bytes(16));
+        $handle = fopen($pending, 'xb');
+        self::assertIsResource($handle);
+        try {
+            self::assertTrue(flock($handle, LOCK_EX));
+            self::assertSame(32, fwrite($handle, $generation));
+            fflush($handle);
+            self::assertFalse(RelayBridge::active($id, $generation));
+            self::assertTrue(rename($pending, $active));
+            self::assertFalse(RelayBridge::active($id, bin2hex(random_bytes(16))));
+            self::assertTrue(RelayBridge::active($id, $generation));
+            self::assertTrue(flock($handle, LOCK_UN));
+            self::assertFalse(RelayBridge::active($id, $generation));
+        } finally {
+            fclose($handle);
+            File::delete([$pending, $active]);
+        }
+    }
+
+    public function test_dependent_ssh_relays_recover_without_losing_intent_or_reusing_a_stale_route(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $path = '/admin/settings/connection-relays';
+        $add = function (int $n, ?ConnectionRelay $via) use ($path): ConnectionRelay {
+            $this->post($path, [
+                'relay_id' => 'hop-'.$n, 'local_socks_port' => 46400 + $n, 'display_name' => 'Hop '.$n,
+                'via_relay_id' => $via?->id, 'current_password' => self::PASSWORD,
+            ] + $this->relayFields())->assertSessionHasNoErrors();
+
+            return ConnectionRelay::query()->where('relay_id', 'hop-'.$n)->firstOrFail();
+        };
+        $toggle = function (ConnectionRelay $r, bool $enabled) use ($path): void {
+            $this->post($path.'/'.$r->id.'/toggle', [
+                'enable' => $enabled ? '1' : '0', 'relay_revision' => $r->refresh()->lifecycle_revision,
+                'current_password' => self::PASSWORD,
+            ])->assertSessionHasNoErrors();
+            $r->refresh();
+        };
+        $first = $add(1, null);
+        $second = $add(2, $first);
+        $third = $add(3, $second);
+        $this->get($path)->assertOk()->assertSee('Via Relay')->assertSee('Upstream unavailable');
+        $fields = ['relay_id' => 'hop-1', 'local_socks_port' => 46401, 'current_password' => self::PASSWORD, 'relay_revision' => 1] + $this->relayFields();
+        foreach ([$first->id, $third->id, (string) Str::ulid()] as $id) {
+            $this->put($path.'/'.$first->id, ['via_relay_id' => $id] + $fields)->assertSessionHasErrors('via_relay_id');
+        }
+        self::assertNull($first->refresh()->via_relay_id);
+        self::assertSame(1, $first->lifecycle_revision);
+        $this->delete($path.'/'.$first->id, ['confirm_relay_id' => 'hop-1'] + $fields)->assertSessionHasErrors('relay');
+        $toggle($third, true);
+        $toggle($second, true);
+        self::assertFalse($third->refresh()->available());
+        $toggle($first, true);
+        self::assertTrue($third->refresh()->available());
+        $routes = app(ConnectionRelayRoutes::class);
+        self::assertCount(3, $routes->selectable());
+        $generation = $third->via_generation;
+        $target = Target::query()->create(['target_id' => 'hop-check', 'display_name' => 'Hop Target', 'connector_type' => 'ssh_direct']);
+        DB::table('targets')->where('id', $target->id)->update(['relay_record_id' => $third->id, 'last_tested_at' => now()]);
+        $epoch = $target->refresh()->transport_revision;
+        try {
+            $routes->httpRouteForTarget($target);
+            self::fail('A legacy Direct tunnel cannot stand in for a missing bridge.');
+        } catch (OutboundRequestException $e) {
+            self::assertTrue($e->preDispatch);
+        }
+        $toggle($first, false);
+        self::assertTrue($third->refresh()->enabled);
+        self::assertFalse($third->available());
+        self::assertCount(0, $routes->selectable());
+        self::assertSame($epoch + 1, $target->refresh()->transport_revision);
+        self::assertNull($target->last_tested_at);
+        $toggle($first, true);
+        self::assertSame($third->id, $target->refresh()->relay_record_id);
+        self::assertSame($epoch + 2, $target->transport_revision);
+        self::assertTrue($third->refresh()->available());
+        self::assertNotSame($generation, $third->via_generation);
+        $toggle($second, false);
+        $toggle($first, false);
+        $toggle($first, true);
+        self::assertFalse($second->refresh()->enabled);
+        self::assertFalse($third->refresh()->available());
+        $this->put($path.'/'.$second->id, [
+            'relay_id' => 'hop-2', 'local_socks_port' => 46402,
+            'via_relay_id' => '', 'relay_revision' => $second->lifecycle_revision,
+        ] + $fields)->assertSessionHasNoErrors();
+        self::assertNull($second->refresh()->via_relay_id);
+    }
 
     public function test_owner_can_add_enable_and_view_native_ssh_commands_without_host_manifests(): void
     {
@@ -63,6 +172,7 @@ final class ConnectionRelayAdminTest extends TestCase
         $unit = app(ConnectionRelayHostService::class)->unitText($relay);
         self::assertStringContainsString('ssh -N -T -D 127.0.0.1:46081', $unit);
         self::assertStringContainsString('StrictHostKeyChecking=yes', $unit);
+        self::assertStringContainsString('ConnectTimeout=20', $unit);
         self::assertStringContainsString('Restart=always', $unit);
         self::assertStringContainsString('WantedBy=multi-user.target', $unit);
 
@@ -484,6 +594,17 @@ SH
             'connection_relay_id' => 'iran-1',
         ])->assertSessionHasErrors('ssh_host')
             ->assertSessionHas('_old_input.connection_relay_id', 'iran-1');
+    }
+
+    public function test_missing_ssh_id_keeps_native_form_open_and_error_visible(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $response = $this->from('/admin/settings/connection-relays')->post('/admin/settings/connection-relays', [
+            ...$this->relayFields(), 'relay_id' => '', 'current_password' => self::PASSWORD,
+        ])->assertSessionHasErrors('relay_id');
+        $this->get((string) $response->headers->get('Location'))->assertOk()
+            ->assertSee('data-relay-ssh  open', false)
+            ->assertSee('id="relay-add-id-error"', false);
     }
 
     public function test_relay_create_and_edit_validation_report_the_actual_invalid_field(): void

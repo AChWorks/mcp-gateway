@@ -1,3 +1,18 @@
+# MCP Gateway v3.12.0
+
+**Stable v3.12.0 — Import, edit and chain Connection Relays**
+
+- Open **Connectivity → Connection Relays → Add Relay**. Paste a VLESS, VMess, Trojan, Shadowsocks, Hysteria2, WireGuard, SOCKS5 or HTTP profile, or Xray JSON with one supported proxy outbound. Leave **Auto-detect** selected or choose the format. Existing SSH Relays keep their own setup.
+- For a multi-hop route, choose **Via Relay** when adding or editing an SSH Relay. The first hop can use SSH or an imported profile. Assign the last Relay to your Target. After changing an SSH path, rerun its Gateway command. A dependent SSH service uses the worker account and Linux `setpriv`. Chaining through managed SSH also needs cgroup v2 and `ss --cgroup` to verify socket ownership. Existing direct SSH Relays keep their current routing.
+- An Owner can reopen the complete encrypted configuration using **View and edit configuration** and password confirmation. Treat this page as sensitive. Changes are tested before replacing an active route. An unsuccessful test of a valid new route leaves it disabled.
+- A stalled TLS probe gets another chance within the original 15 seconds. The probe sends no application request. If a Relay fails, the Gateway keeps the selected route and never falls back to Direct. Check the real Target separately. Use separate WireGuard peer identities for independent routes.
+
+### Installation and update
+
+Back up the application, configuration, storage, keys and database together. Use the deployment ZIP for a new installation or the browser updater from v3.11.0. Migration `000026` extends the Relay records and preserves existing SSH settings.
+
+To import configurations, run `sudo bash resources/relay/install.sh` once from the verified installation on the Gateway host. This optional Linux systemd service runs as the PHP worker. Confirm that the HTTPS origin in `APP_URL` or `GATEWAY_RELAY_PROBE_URL` is reachable through the intended Relay. See the [setup and recovery guide](https://github.com/AChWorks/mcp-gateway/blob/v3.12.0/docs/CONNECTION-RELAYS.md#import-a-configuration). For rollback, stop the new service if installed and restore the full matching pre-upgrade snapshot.
+
 # MCP Gateway v3.11.0
 
 **Stable v3.11.0 — Default hosted Claude sign-in and configurable public CIMD clients**
