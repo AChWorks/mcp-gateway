@@ -24,6 +24,14 @@ final class ExternalAuthorizationDestinationTest extends TestCase
         ));
     }
 
+    public function test_http_requires_the_registered_http_origin_including_effective_port(): void
+    {
+        $url = 'http://provider.example.test/authorize?state=opaque';
+        self::assertSame($url, ExternalAuthorizationDestination::validate($url, 'http://provider.example.test:80/wordpress'));
+        $this->expectException(InvalidArgumentException::class);
+        ExternalAuthorizationDestination::validate($url, 'http://provider.example.test:443');
+    }
+
     public function test_invalid_untrusted_or_malformed_authorization_urls_are_rejected_before_navigation(): void
     {
         foreach ([

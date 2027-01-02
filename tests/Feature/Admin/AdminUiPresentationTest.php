@@ -1360,7 +1360,7 @@ final class AdminUiPresentationTest extends TestCase
             ->assertSee('value="wp_ai_bridge"', false)
             ->assertSee('value="ssh_direct"', false)
             ->assertDontSee('value="ai_server_agent"', false)
-            ->assertSee('WordPress public HTTPS URL')
+            ->assertSee('WordPress public HTTP or HTTPS URL')
             ->assertSee('Trusted OpenSSH server public host key')
             ->assertSee('separate trusted channel')
             ->assertSee('Password only')

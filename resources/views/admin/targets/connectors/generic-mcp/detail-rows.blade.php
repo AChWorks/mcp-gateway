@@ -1,6 +1,8 @@
 @if($genericMcpConfig !== null)
     <dt>{{ __('Transport') }}</dt><dd>{{ __(match ($genericMcpConfig->transport) {
-        'ssh_subsystem' => 'SSH — Subsystem', 'ssh_stdio' => 'SSH — Native stdio', 'ssh_http' => 'SSH — Private HTTP', default => 'Public HTTPS',
+        'ssh_subsystem' => 'SSH — Subsystem', 'ssh_stdio' => 'SSH — Native stdio', 'ssh_http' => 'SSH — Private HTTP', default => str_starts_with($genericMcpConfig->endpoint_url, 'http://')
+            ? 'Public HTTP'
+            : ($genericMcpConfig->verify_tls ? 'Public HTTPS' : 'Public HTTPS (certificate verification off)'),
     }) }}</dd>
     @if($genericMcpConfig->isPrivate())
         <dt>{{ __('SSH Target') }}</dt><dd>{{ $genericMcpParentLabel ?? __('Registered SSH service') }}</dd>

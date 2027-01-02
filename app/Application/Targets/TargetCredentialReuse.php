@@ -49,7 +49,7 @@ final class TargetCredentialReuse
         $old = new Uri($previous);
         $new = new Uri($next);
 
-        return $old->getScheme() === 'https' && $new->getScheme() === 'https'
+        return in_array($old->getScheme(), ['https', 'http'], true) && $new->getScheme() === $old->getScheme()
             && $old->getHost() !== '' && $old->getAuthority() === $new->getAuthority()
             && $old->getUserInfo() === '' && $new->getUserInfo() === '';
     }

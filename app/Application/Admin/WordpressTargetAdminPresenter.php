@@ -30,7 +30,7 @@ final class WordpressTargetAdminPresenter implements TargetConnectorAdminPresent
 
     public function safeOldInputFields(): array
     {
-        return ['base_url'];
+        return ['base_url', 'wp_verify_tls'];
     }
 
     public function registrationStatus(): string

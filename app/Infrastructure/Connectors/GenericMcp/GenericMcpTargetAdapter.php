@@ -66,6 +66,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
     {
         return [
             'mcp_transport' => ['nullable', 'in:https,ssh_subsystem,ssh_stdio,ssh_http'],
+            'mcp_verify_tls' => ['sometimes', 'boolean'],
             'mcp_endpoint_url' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'string', 'max:2048'],
             'mcp_auth_mode' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', 'required', 'in:bearer,none,user_oauth'],
             'mcp_bearer_token' => ['exclude_if:mcp_transport,ssh_subsystem,ssh_stdio', ...($register ? ['required_if:mcp_auth_mode,bearer'] : []), 'nullable', 'string'],
@@ -96,7 +97,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
             return new TargetPreflightResult($result->message, $result->limitation, $result->checkedSubject,
                 [...$result->checkedFields, 'mcp_transport' => 'https']);
         } catch (UnsafeOutboundTarget|OutboundRequestException) {
-            throw new TargetConnectorFailure(__('MCP endpoint preflight failed. Check the public HTTPS endpoint and DNS.'),
+            throw new TargetConnectorFailure(__('MCP endpoint preflight failed. Check the public HTTP or HTTPS endpoint and DNS.'),
                 'mcp_endpoint_url', 'unsafe_target');
         }
     }
@@ -132,6 +133,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
                 $this->bindings->onRegistration($target, $input['connection_relay_id'] ?? null);
                 $config = GenericMcpTargetConfig::query()->create([
                     'target_record_id' => $target->getKey(), 'endpoint_url' => $endpoint,
+                    'verify_tls' => $this->verifyTls($endpoint, $input),
                     'auth_mode' => $mode, 'binding_id' => (string) Str::ulid(), ...$private,
                 ]);
                 if ($mode === 'bearer') {
@@ -168,7 +170,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
     {
         return TargetConfigurationRevision::make($target, [
             'endpoint' => $config->endpoint_url, 'auth_mode' => $config->auth_mode, 'binding_id' => $config->binding_id,
-            'transport' => $config->transport, 'ssh_parent' => $config->ssh_target_record_id,
+            'transport' => $config->transport, 'verify_tls' => $config->verify_tls, 'ssh_parent' => $config->ssh_target_record_id,
             'ssh_binding' => $config->ssh_binding, 'service_ciphertext' => $config->getRawOriginal('private_service'),
         ], $credential?->authorityFingerprint());
     }
@@ -185,7 +187,8 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
                 throw new TargetConnectorFailure(__('Target configuration changed. Reload before editing.'), 'configuration_revision', 'target_changed');
             }
             $private = $this->privateFields($service, $input, $actor);
-            $changed = $config->endpoint_url !== $endpoint || $config->auth_mode !== $mode
+            $verifyTls = $this->verifyTls($endpoint, $input, $config);
+            $changed = $config->verify_tls !== $verifyTls || $config->endpoint_url !== $endpoint || $config->auth_mode !== $mode
                 || $config->transport !== $private['transport'] || $config->ssh_target_record_id !== $private['ssh_target_record_id']
                 || $config->ssh_binding !== $private['ssh_binding'] || $config->private_service !== $private['private_service'];
             if ($mode === 'bearer' && $token === '' && ($changed || $credential === null)) {
@@ -209,7 +212,7 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
                 $this->bindings->change($locked, $this->bindings->revision($locked), null);
                 $locked->refresh();
             }
-            $config->forceFill(['endpoint_url' => $endpoint, 'auth_mode' => $mode,
+            $config->forceFill(['endpoint_url' => $endpoint, 'verify_tls' => $verifyTls, 'auth_mode' => $mode,
                 'binding_id' => (string) Str::ulid(), ...$private])->save();
             if ($mode === 'bearer') {
                 $this->saveToken($locked, $config, $token, $credential);
@@ -366,9 +369,10 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
         $service = null;
         if ($transport === 'https') {
             try {
-                $endpoint = $this->policy->validateRegisteredEndpointUrl((string) ($input['mcp_endpoint_url'] ?? ''))->url;
+                $url = (string) ($input['mcp_endpoint_url'] ?? '');
+                $endpoint = $this->policy->forWebEndpoint($url)->validateRegisteredEndpointUrl($url)->url;
             } catch (UnsafeOutboundTarget|OutboundRequestException) {
-                throw new TargetConnectorFailure(__('Enter a valid public HTTPS MCP endpoint without embedded credentials or fragment.'), 'mcp_endpoint_url', 'unsafe_target');
+                throw new TargetConnectorFailure(__('Enter a valid public HTTP or HTTPS MCP endpoint without embedded credentials or fragment.'), 'mcp_endpoint_url', 'unsafe_target');
             }
         } else {
             try {
@@ -433,6 +437,16 @@ final readonly class GenericMcpTargetAdapter implements IssuerBoundTargetOAuthCa
 
         return ['transport' => $service->transport, 'ssh_target_record_id' => (string) $parent->target->getKey(),
             'ssh_binding' => $parent->fingerprint(), 'private_service' => $service->toArray()];
+    }
+
+    /** @param array<string,mixed> $input */
+    private function verifyTls(string $endpoint, array $input, ?GenericMcpTargetConfig $saved = null): bool
+    {
+        if (($input['mcp_transport'] ?? 'https') !== 'https' || ! str_starts_with($endpoint, 'https://')) {
+            return true;
+        }
+
+        return (bool) ($input['mcp_verify_tls'] ?? ($saved?->endpoint_url === $endpoint ? $saved->verify_tls : true));
     }
 
     private function missingToken(): never

@@ -34,6 +34,11 @@ final class SafeHttpClient
         private readonly RelayEngine $relays,
     ) {}
 
+    public function forWebEndpoint(string $url, bool $verifyCertificate = true): self
+    {
+        return new self($this->targets->forWebEndpoint($url, $verifyCertificate), $this->settings, $this->relays);
+    }
+
     /** @param array<string, string> $headers */
     public function get(string $url, array $headers = [], ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null): SafeHttpResponse
     {
@@ -292,7 +297,7 @@ final class SafeHttpClient
             $request = Http::withOptions([
                 'allow_redirects' => false,
                 ...($wireQuery === [] || $wireQuery === '' ? [] : ['query' => $wireQuery]),
-                'verify' => true,
+                'verify' => $chatgptFile || $privateSocket !== null || $this->targets->verifiesCertificate($destination),
                 // Never transparently decompress an opaque signed-file byte stream.
                 ...($fileSink === null ? [] : ['decode_content' => false]),
                 'proxy' => $relay?->httpProxyUri() ?? '',

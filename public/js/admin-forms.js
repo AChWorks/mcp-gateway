@@ -631,7 +631,40 @@
         if (feedback) feedback.focus();
     }
 
+    function initWebTls(root) {
+        root.querySelectorAll('[data-web-tls]').forEach(box => {
+            if (box.dataset.ready) return;
+            const form = box.closest('form');
+            const input = form.elements.namedItem(box.dataset.webTls);
+            if (!input) return;
+            box.dataset.ready = 'true';
+            const api = box.dataset.apiField && form.elements.namedItem(box.dataset.apiField);
+            const checkbox = box.querySelector('input[type=checkbox]');
+            const origin = field => {
+                try { return new URL(field.value).origin; } catch { return ''; }
+            };
+            let last = origin(input);
+            function sync() {
+                const current = origin(input);
+                if (current !== last) {
+                    checkbox.checked = true;
+                    box.querySelector('[data-tls-origin]')?.remove();
+                }
+                last = current;
+                const plain = current.startsWith('http:');
+                box.hidden = !current || Boolean(api && current === origin(api));
+                box.querySelector('label').hidden = plain;
+                box.querySelector('[data-tls-warning]').hidden = !plain && checkbox.checked;
+            }
+            for (const field of [input, api, checkbox]) {
+                if (field) field.addEventListener('input', sync);
+            }
+            sync();
+        });
+    }
+
     function init(root = document) {
+        initWebTls(root);
         root.querySelectorAll('[data-guidance-examples][hidden]').forEach(box => {
             const field = box.closest('.field').querySelector('textarea');
             const select = box.querySelector('select');

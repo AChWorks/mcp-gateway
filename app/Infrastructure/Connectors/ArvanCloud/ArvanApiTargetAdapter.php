@@ -22,6 +22,7 @@ use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
+use App\Infrastructure\Http\Api\ApiTlsSettings;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\OutboundTargetPolicy;
 use App\Infrastructure\Http\UnsafeOutboundTarget;
@@ -57,8 +58,10 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
     public function registrationRules(): array
     {
         return [
-            'api_base_url' => ['required', 'string', 'url:https', 'max:1024'],
-            'api_spec_url' => ['nullable', 'string', 'url:https', 'max:1024'],
+            'api_verify_tls' => ['sometimes', 'boolean'],
+            'api_spec_verify_tls' => ['sometimes', 'boolean'],
+            'api_base_url' => ['required', 'string', 'url:http,https', 'max:1024'],
+            'api_spec_url' => ['nullable', 'string', 'url:http,https', 'max:1024'],
             'api_probe_path' => ['nullable', 'string', 'max:1024', 'starts_with:/'],
             'api_key' => ['required', 'string', 'max:4096'],
         ];
@@ -66,7 +69,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
 
     public function preflightRules(): array
     {
-        return ['api_base_url' => ['required', 'string', 'url:https', 'max:1024']];
+        return ['api_base_url' => ['required', 'string', 'url:http,https', 'max:1024']];
     }
 
     public function preflight(array $input): TargetPreflightResult
@@ -75,7 +78,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             return $this->preflight->publicHttpsOrigin((string) $input['api_base_url']);
         } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
             throw new TargetConnectorFailure(
-                __('ArvanCloud endpoint preflight failed. Check the public HTTPS DNS/URL.'),
+                __('ArvanCloud endpoint preflight failed. Check the registered URL and DNS.'),
                 'api_base_url', 'unsafe_target',
                 ['failure_origin' => 'gateway_admission', 'pre_dispatch' => true],
             );
@@ -107,6 +110,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                     'target_record_id' => $target->getKey(),
                     'base_url' => $base,
                     'spec_url' => $spec,
+                    ...ApiTlsSettings::fromInput($input, 'api', $base, $spec),
                     'probe_path' => $probe,
                 ]);
                 TargetCredential::query()->create([
@@ -141,8 +145,10 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
     {
         return [
             'configuration_revision' => ['required', 'string', 'size:64', 'regex:/^[a-f0-9]{64}$/D'],
-            'api_base_url' => ['required', 'string', 'url:https', 'max:1024'],
-            'api_spec_url' => ['nullable', 'string', 'url:https', 'max:1024'],
+            'api_verify_tls' => ['sometimes', 'boolean'],
+            'api_spec_verify_tls' => ['sometimes', 'boolean'],
+            'api_base_url' => ['required', 'string', 'url:http,https', 'max:1024'],
+            'api_spec_url' => ['nullable', 'string', 'url:http,https', 'max:1024'],
             'api_probe_path' => ['nullable', 'string', 'max:1024', 'starts_with:/'],
             'api_key' => ['nullable', 'string', 'max:4096'],
             ...TargetCredentialReuse::configurationRules(),
@@ -157,7 +163,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
     public function configurationRevisionForSnapshot(Target $target, ArvanApiTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
-            'base_url' => $config->base_url,
+            'base_url' => $config->base_url, 'verify_tls' => $config->verify_tls, 'spec_verify_tls' => $config->spec_verify_tls,
             'spec_url' => $config->spec_url,
             'probe_path' => $config->probe_path,
         ], $credential?->authorityFingerprint());
@@ -186,13 +192,15 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                 if ($changedBase && $newKey === '') {
                     if ($credential === null || ! TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->base_url, $base)) {
                         throw new TargetConnectorFailure(
-                            __('Changing the API base URL requires a Machine User API key or explicitly approved reuse on the same HTTPS origin.'),
+                            __('Changing the API base URL requires a Machine User API key or explicitly approved reuse on the same origin.'),
                             'api_key', 'invalid_input',
                         );
                     }
                     $newKey = $this->vault->open($locked, $config, $credential);
                 }
-                $config->forceFill(['base_url' => $base, 'spec_url' => $spec, 'probe_path' => $probe])->save();
+                $tls = ApiTlsSettings::fromInput($input, 'api', $base, $spec);
+                $changedTls = $config->verify_tls !== $tls['verify_tls'];
+                $config->forceFill([...$tls, 'base_url' => $base, 'spec_url' => $spec, 'probe_path' => $probe])->save();
                 if ($newKey !== '') {
                     $sealed = $this->validatedSeal($locked, $config, $newKey);
                     if ($credential instanceof TargetCredential) {
@@ -206,17 +214,17 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                         ]);
                     }
                 }
-                if ($changedBase) {
+                if ($changedBase || $changedTls) {
                     TargetCheckEvidence::invalidateLocked($locked, TargetCheckEvidence::ARVAN_HTTPS);
                 }
-                if ($changedBase || $changedProbe || $newKey !== '') {
+                if ($changedBase || $changedTls || $changedProbe || $newKey !== '') {
                     TargetCheckEvidence::invalidateLocked($locked, TargetCheckEvidence::ARVAN_AUTH);
                     $locked->forceFill(['connection_state' => TargetConnectionState::Disconnected, 'connected_at' => null, 'last_tested_at' => null])->save();
                 }
                 $this->activity->recordRequired(CorrelationId::current(), 'arvan-target-configure', 'success', $locked);
             });
 
-            return new TargetConnectorResult(statusMessage: __('ArvanCloud API settings saved. Check the HTTPS endpoint without a key, or configure an optional known read-only GET probe to verify authentication. Previous connection verification is reset after changing the API root, probe or key.'));
+            return new TargetConnectorResult(statusMessage: __('ArvanCloud API settings saved. Check the endpoint without a key, or configure an optional known read-only GET probe to verify authentication. Previous connection verification is reset after changing the API root, probe or key.'));
         } catch (TargetConnectorFailure $exception) {
             throw $exception;
         } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
@@ -263,70 +271,73 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
     public function checkReachability(Target $target, ?Closure $authorize = null): TargetConnectorResult
     {
         $this->requireUnpaused($target);
-        $base = $this->config($target)->base_url;
-        $identity = fn () => $this->assertReachabilityStillCurrent($target, $base);
+        $config = $this->config($target);
+        $base = $config->base_url;
+        $scheme = strtoupper((string) parse_url($base, PHP_URL_SCHEME));
+        $identity = fn () => $this->assertReachabilityStillCurrent($target, $config);
         $attempt = $this->beginCheck($target, TargetCheckEvidence::ARVAN_HTTPS, $identity, $authorize);
 
         try {
             $this->requireUnpaused($target);
             $relay = $this->relays->httpRouteForTarget($target);
-            $response = $this->transport->request($base, 'HEAD', '/', relay: $relay,
-                beforeDispatch: function () use ($target, $base, $authorize, $relay): void {
+            $response = $this->transport->forWebEndpoint($base, $config->verify_tls)->request($base, 'HEAD', '/', relay: $relay,
+                beforeDispatch: function () use ($target, $config, $authorize, $relay): void {
                     $this->assertControlAuthority($authorize);
-                    $this->assertReachabilityStillCurrent($target, $base);
+                    $this->assertReachabilityStillCurrent($target, $config);
                     $this->relays->httpRouteAtEpoch((string) $target->getKey(), (int) $target->transport_revision, $relay, true);
                 });
 
             // A concurrent Pause, removal or API-root replacement invalidates
             // even this read-only observation before it can be displayed.
-            $this->assertReachabilityStillCurrent($target, $base);
+            $this->assertReachabilityStillCurrent($target, $config);
             $this->settleCheck($target, TargetCheckEvidence::ARVAN_HTTPS, $attempt, null, $authorize, $identity);
 
             return new TargetConnectorResult(statusMessage: __(
-                'The HTTPS server for the registered API root responded to an unauthenticated HEAD request (HTTP :status). This confirms HTTPS reachability only, not API path availability; the API key was NOT tested and the authenticated connection state was NOT changed. An HTTP error may mean the base path does not accept HEAD.',
-                ['status' => $response->status],
+                'The :scheme server for the registered API root responded to an unauthenticated HEAD request (HTTP :status). This confirms :scheme reachability only, not API path availability; the API key was NOT tested and the authenticated connection state was NOT changed. An HTTP error may mean the base path does not accept HEAD.',
+                ['scheme' => $scheme, 'status' => $response->status],
             ));
         } catch (TargetConnectorFailure $exception) {
             throw $exception;
         } catch (UnsafeOutboundTarget $exception) {
             $this->settleCheck($target, TargetCheckEvidence::ARVAN_HTTPS, $attempt, 'unsafe_target', $authorize, $identity);
             throw new TargetConnectorFailure(
-                __('The registered API endpoint is not allowed by the Gateway HTTPS/public-address policy. Check the configured API root and DNS; the API key was not tested.'),
+                __('The registered API endpoint is not allowed by the Gateway public-address policy. Check the configured API root and DNS; the API key was not tested.'),
                 null, 'unsafe_target',
             );
         } catch (OutboundRequestException $exception) {
             $status = $exception->details['http_status'] ?? null;
             if ($exception->reason === 'unsafe_redirect'
                 && is_int($status) && $status >= 300 && $status < 400) {
-                // The pinned HTTPS peer already answered. For this one
+                // The pinned peer already answered. For this one
                 // credential-free HEAD observation, a 3xx means reachable,
                 // NOT an authenticated connection or an approved redirect.
                 // The shared transport still rejects 3xx for every actual
                 // authenticated API operation and never follows Location.
-                $this->assertReachabilityStillCurrent($target, $base);
+                $this->assertReachabilityStillCurrent($target, $config);
                 $this->settleCheck($target, TargetCheckEvidence::ARVAN_HTTPS, $attempt, null, $authorize, $identity);
 
                 return new TargetConnectorResult(statusMessage: __(
-                    'The registered HTTPS API root responded to an unauthenticated HEAD request with HTTP :status (redirect). HTTPS reachability was observed, but the redirect was NOT followed. Check that the API root points to the intended product API path. No API key was sent, authentication was NOT tested, and the connection state was NOT changed.',
-                    ['status' => $status],
+                    'The registered :scheme API root responded to an unauthenticated HEAD request with HTTP :status (redirect). :scheme reachability was observed, but the redirect was NOT followed. Check that the API root points to the intended product API path. No API key was sent, authentication was NOT tested, and the connection state was NOT changed.',
+                    ['scheme' => $scheme, 'status' => $status],
                 ));
             }
 
             $this->settleCheck($target, TargetCheckEvidence::ARVAN_HTTPS, $attempt, $exception->reason, $authorize, $identity);
             throw new TargetConnectorFailure(
-                __('The Gateway could not complete an HTTPS HEAD check of the registered API base (:reason). Check DNS, TLS, network access and the API root. No API key was sent and authentication was not tested.', [
-                    'reason' => $exception->reason,
+                __('The Gateway could not complete an :scheme HEAD check of the registered API base (:reason). Check DNS, TLS, network access and the API root. No API key was sent and authentication was not tested.', [
+                    'scheme' => $scheme, 'reason' => $exception->reason,
                 ]),
                 null, $exception->reason, $exception->details,
             );
         }
     }
 
-    private function assertReachabilityStillCurrent(Target $target, string $base): void
+    private function assertReachabilityStillCurrent(Target $target, ArvanApiTargetConfig $config): void
     {
+        $current = $this->config($target);
         if (TargetOperationGate::isPaused($target)
             || (int) Target::query()->whereKey($target->getKey())->value('transport_revision') !== (int) $target->transport_revision
-            || ! hash_equals($base, $this->config($target)->base_url)) {
+            || $config->verify_tls !== $current->verify_tls || ! hash_equals($config->base_url, $current->base_url)) {
             throw new TargetConnectorFailure(
                 __('The API endpoint or route changed, or the Target was paused during the reachability check. Reload and check the current Target.'),
                 null, 'endpoint_check_stale',
@@ -342,7 +353,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
         $config = $this->config($target);
         if ($config->probe_path === null) {
             throw new TargetConnectorFailure(
-                __('No authenticated GET probe is configured. You can check HTTPS reachability without an API key, or ask an authorized Target configuration editor to save a known read-only GET path to verify the key.'),
+                __('No authenticated GET probe is configured. You can check reachability without an API key, or ask an authorized Target configuration editor to save a known read-only GET path to verify the key.'),
                 'api_probe_path', 'probe_not_configured',
             );
         }
@@ -358,7 +369,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             // removal after the initial form load cannot dispatch a new probe.
             $this->requireUnpaused($target);
             $relay = $this->relays->httpRouteForTarget($target);
-            $response = $this->transport->probe(
+            $response = $this->transport->forWebEndpoint($config->base_url, $config->verify_tls)->probe(
                 $config->base_url, $config->probe_path,
                 trustedHeaders: ['Authorization' => 'Apikey '.$key],
                 relay: $relay,
@@ -467,7 +478,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
         $currentConfig = $this->config($current);
         $currentCredential = $this->credential($current);
         if ((int) $current->transport_revision !== (int) $target->transport_revision
-            || ! hash_equals($config->base_url, $currentConfig->base_url)
+            || $config->verify_tls !== $currentConfig->verify_tls || ! hash_equals($config->base_url, $currentConfig->base_url)
             || $config->probe_path !== $currentConfig->probe_path
             || ! $currentCredential instanceof TargetCredential
             || ! hash_equals($credential->dispatchFingerprint(), $currentCredential->dispatchFingerprint())) {
@@ -522,16 +533,16 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
 
     private function canonical(string $url): string
     {
-        return $this->policy->canonicalBaseUrl($url);
+        return $this->policy->forWebEndpoint($url)->canonicalBaseUrl($url);
     }
 
     private function validatedSpec(mixed $url): ?string
     {
         try {
-            return is_string($url) && trim($url) !== '' ? $this->policy->validateApiDocumentUrl($url, 1024)->url : null;
+            return is_string($url) && trim($url) !== '' ? $this->policy->forWebEndpoint($url)->validateApiDocumentUrl($url, 1024)->url : null;
         } catch (UnsafeOutboundTarget|OutboundRequestException|InvalidArgumentException|RuntimeException) {
             throw new TargetConnectorFailure(
-                __('OpenAPI description URL must be a valid public HTTPS URL without embedded credentials or fragments.'),
+                __('OpenAPI description URL must be a valid public HTTP or HTTPS URL without embedded credentials or fragments.'),
                 'api_spec_url', 'invalid_input',
             );
         }

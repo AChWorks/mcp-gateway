@@ -12,12 +12,12 @@
             <select id="{{ $mcpPrefix }}-transport" name="mcp_transport" data-generic-mcp-transport required
                 @error('mcp_transport') aria-invalid="true" @enderror
                 aria-describedby="{{ $mcpPrefix }}-transport-help{{ $errors->has('mcp_transport') ? ' '.$mcpPrefix.'-transport-error' : '' }}">
-                <option value="https" @selected($mcpTransport === 'https')>{{ __('Public HTTPS') }}</option>
+                <option value="https" @selected($mcpTransport === 'https')>{{ __('Public HTTP / HTTPS') }}</option>
                 <option value="ssh_subsystem" @selected($mcpTransport === 'ssh_subsystem')>{{ __('SSH — Subsystem') }}</option>
                 <option value="ssh_stdio" @selected($mcpTransport === 'ssh_stdio')>{{ __('SSH — Native stdio') }}</option>
                 <option value="ssh_http" @selected($mcpTransport === 'ssh_http')>{{ __('SSH — Private HTTP') }}</option>
             </select>
-            <p class="field-help" id="{{ $mcpPrefix }}-transport-help">{{ __('Private transports reuse a registered SSH Target. Public HTTPS retains its independent connection route.') }}</p>
+            <p class="field-help" id="{{ $mcpPrefix }}-transport-help">{{ __('Private transports reuse a registered SSH Target. Public HTTP or HTTPS retains its independent connection route.') }}</p>
             @error('mcp_transport')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-transport-error">{{ $message }}</p>@enderror
             <noscript><p class="field-help">{{ __('Complete only the fields for the selected transport. Private MCP uses the saved SSH Target route, not an independent Relay selection.') }}</p></noscript>
         </div>
@@ -30,7 +30,7 @@
                 <option value="user_oauth" data-mcp-public-oauth @selected($mcpMode === 'user_oauth')>{{ __('User OAuth') }}</option>
                 <option value="none" @selected($mcpMode === 'none')>{{ __('None') }}</option>
             </select>
-            <p class="field-help" id="{{ $mcpPrefix }}-auth-help"><span data-mcp-modes="https">{{ __('User OAuth uses each user’s account on public HTTPS Targets. Save the Target, discover and review its provider, then link accounts.') }}</span> {{ __('None is for services that accept unauthenticated requests. Gateway permissions still apply.') }}</p>
+            <p class="field-help" id="{{ $mcpPrefix }}-auth-help"><span data-mcp-modes="https">{{ __('User OAuth uses each user’s account on public HTTP or HTTPS Targets. Save the Target, discover and review its provider, then link accounts.') }}</span> {{ __('None is for services that accept unauthenticated requests. Gateway permissions still apply.') }}</p>
             @error('mcp_auth_mode')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-auth-error">{{ $message }}</p>@enderror
         </div>
     </div>
@@ -111,8 +111,11 @@
                 value="{{ old('mcp_endpoint_url', $mcpEditing ? $genericMcpConfig->endpoint_url : '') }}"
                 @error('mcp_endpoint_url') aria-invalid="true" @enderror
                 aria-describedby="{{ $mcpPrefix }}-endpoint-help{{ $errors->has('mcp_endpoint_url') ? ' '.$mcpPrefix.'-endpoint-error' : '' }}">
-            <p class="field-help" id="{{ $mcpPrefix }}-endpoint-help">{{ __('Enter the full Streamable HTTP endpoint, including any fixed routing query. Use credential fields for secrets; URL fragments are not supported.') }} <span data-mcp-modes="https">{{ __('Public HTTPS requires HTTPS.') }}</span> <span data-mcp-modes="ssh_http">{{ __('Private HTTP uses the SSH host loopback address (for example http://127.0.0.1:8765/mcp) or the HTTP Host and path expected by the registered Unix service.') }}</span></p>
+            <p class="field-help" id="{{ $mcpPrefix }}-endpoint-help">{{ __('Enter the full Streamable HTTP endpoint, including any fixed routing query. Use credential fields for secrets; URL fragments are not supported.') }} <span data-mcp-modes="ssh_http">{{ __('Private HTTP uses the SSH host loopback address (for example http://127.0.0.1:8765/mcp) or the HTTP Host and path expected by the registered Unix service.') }}</span></p>
             @error('mcp_endpoint_url')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-endpoint-error">{{ $message }}</p>@enderror
+        </div>
+        <div class="target-span-all" data-mcp-modes="https">
+            @include('admin.targets.partials.web-tls', ['name' => 'mcp_verify_tls', 'urlName' => 'mcp_endpoint_url', 'savedUrl' => $mcpEditing ? $genericMcpConfig->endpoint_url : '', 'verified' => $mcpEditing ? $genericMcpConfig->verify_tls : true])
         </div>
         <div class="field target-span-all" data-generic-mcp-token>
             <label for="{{ $mcpPrefix }}-token">{{ $mcpEditing ? __('New bearer token (optional if unchanged)') : __('Bearer token') }}</label>
@@ -122,11 +125,11 @@
                 @error('mcp_bearer_token') aria-invalid="true" @enderror
                 aria-describedby="{{ $mcpPrefix }}-token-help{{ $errors->has('mcp_bearer_token') ? ' '.$mcpPrefix.'-token-error' : '' }}">
             <p class="field-help" id="{{ $mcpPrefix }}-token-help">{{ $mcpEditing
-                ? __('Leave blank to retain the existing token only when the service binding and authentication mode are unchanged. For a changed HTTPS path on the same origin, the Owner may explicitly reuse a valid saved token. Selecting None removes any stored token on Save.')
+                ? __('Leave blank to retain the existing token only when the service binding and authentication mode are unchanged. For a path or certificate verification change on the same origin, the Owner may explicitly reuse a valid saved token. Selecting None removes any stored token on Save.')
                 : __('Required for Bearer token authentication. Paste the token without the Bearer prefix. It is encrypted and never displayed after saving.') }}</p>
             @error('mcp_bearer_token')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-token-error">{{ $message }}</p>@enderror
             @if($mcpEditing && !$genericMcpConfig->isPrivate())
-                @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $genericMcpHasCredential, 'reuseId' => 'mcp-reuse-token', 'reuseHelp' => __('Reuse the saved bearer token for a changed path on the same HTTPS origin. A different origin or service identity requires its own credential.')])
+                @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $genericMcpHasCredential, 'reuseId' => 'mcp-reuse-token', 'reuseHelp' => __('Reuse the saved bearer token only for the same scheme, host and port. A different origin or service identity requires its own credential.')])
             @endif
         </div>
     </div>

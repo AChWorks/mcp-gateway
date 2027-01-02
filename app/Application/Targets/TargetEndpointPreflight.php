@@ -26,9 +26,10 @@ final readonly class TargetEndpointPreflight
         // One bounded policy lookup, not an unbounded preliminary DNS query.
         // The connector supplies the same URL length contract as registration.
         $deadline = hrtime(true) + self::DNS_BUDGET_NS;
+        $policy = $this->https->forWebEndpoint($url);
         $checked = $registeredEndpoint
-            ? $this->https->validateRegisteredEndpointUrl($url, $maxLength, $deadline)
-            : $this->https->validate($url, $maxLength, $deadline);
+            ? $policy->validateRegisteredEndpointUrl($url, $maxLength, $deadline)
+            : $policy->validate($url, $maxLength, $deadline);
 
         // Do not put opaque query bytes in flash input or preflight feedback.
         // A redacted field cannot be mistaken for an exact restored draft.
@@ -36,9 +37,11 @@ final readonly class TargetEndpointPreflight
         $checkedInput = str_contains($url, '?') ? explode('?', $url, 2)[0].'?[redacted]' : $url;
 
         return new TargetPreflightResult(
-            __('Gateway approved these public HTTPS destination addresses under the outbound policy: :addresses.', [
-                'addresses' => implode(', ', $checked->addresses),
-            ]),
+            __(str_starts_with($checked->url, 'http://')
+                ? 'Gateway approved these public HTTP destination addresses under the outbound policy: :addresses.'
+                : 'Gateway approved these public HTTPS destination addresses under the outbound policy: :addresses.', [
+                    'addresses' => implode(', ', $checked->addresses),
+                ]),
             __('Public-address policy only; DNS is checked for hostnames. This does not verify TLS, remote service identity, authentication, or a future connection. Registration and dispatch check again.'),
             $subject,
             [$field => $checkedInput],

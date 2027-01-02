@@ -29,7 +29,7 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
 
     public function safeOldInputFields(): array
     {
-        return ['rest_base_url', 'rest_auth_mode', 'rest_key_location', 'rest_key_name', 'rest_spec_source',
+        return ['rest_verify_tls', 'rest_spec_verify_tls', 'rest_base_url', 'rest_auth_mode', 'rest_key_location', 'rest_key_name', 'rest_spec_source',
             'rest_spec_url', 'rest_spec_entry', 'rest_doc_auth_mode', 'rest_doc_key_location', 'rest_doc_key_name', 'rest_reference_origins', 'rest_probe_path'];
     }
 
@@ -86,7 +86,7 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
     {
         return [
             'title' => __('REST connection and authorization'),
-            'description' => __('Saving a Target, HTTPS reachability, and a successful configured GET verification are different observations. Neither a probe nor OpenAPI is required for authorized direct requests.'),
+            'description' => __('Saving a Target, endpoint reachability, and a successful configured GET verification are different observations. Neither a probe nor OpenAPI is required for authorized direct requests.'),
             'reachability' => __('Check the registered endpoint without credentials. See the separate current-route observations below.'),
             'authorization' => __('The configured authentication mode and current Target permissions determine whether a request can be sent.'),
             'operation' => __('REST requests use the registered API root and selected connection route. Pause prevents new operations.'),

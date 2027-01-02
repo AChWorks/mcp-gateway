@@ -156,6 +156,7 @@ final class TargetController extends Controller
         }
 
         try {
+            TargetFormInput::resetMovedPreferences($request);
             $choice = $request->validate([
                 'connector_type' => ['required', Rule::in($connectors->types())],
             ]);
@@ -259,6 +260,7 @@ final class TargetController extends Controller
             $createQuery['ssh_mode'] = 'manual';
         }
         try {
+            TargetFormInput::resetMovedPreferences($request);
             $choice = $request->validate([
                 'connector_type' => ['required', Rule::in($connectors->types())],
             ]);

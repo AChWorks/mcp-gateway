@@ -250,6 +250,7 @@ function fixtureInterruptions(): array
         ],
         '0001_01_01_000019_record_ssh_job_capture_budget' => [['alter table ssh_command_jobs add capture_limit_bytes', 1]],
         '0001_01_01_000020_record_ssh_job_stop_receipt' => [['alter table ssh_command_jobs add cancel_stop_acknowledged_at', 1]],
+        '0001_01_01_000027_add_web_transport_preferences' => [['alter table generic_rest_target_configs add verify_tls', 1]],
         '0001_01_01_000026_support_imported_connection_relays' => [['alter table connection_relays add protocol', 1]],
     ];
 }
@@ -897,6 +898,22 @@ foreach ($data['rows'] as $table => $before) {
             }
         }
         unset($relayRow);
+    }
+    $tlsColumns = match ($table) {
+        'wp_ai_bridge_target_configs', 'generic_mcp_target_configs' => ['verify_tls'],
+        'arvan_api_target_configs', 'generic_rest_target_configs' => ['verify_tls', 'spec_verify_tls'],
+        default => [],
+    };
+    foreach ($tlsColumns as $column) {
+        if ($before === [] || array_key_exists($column, $before[0]) || ! Schema::hasColumn($table, $column)) {
+            continue;
+        }
+        foreach ($after as &$configRow) {
+            requireFixture((string) ($configRow[$column] ?? '') === '1',
+                'Existing web Target must retain certificate verification: '.$table.'.'.$column);
+            unset($configRow[$column]);
+        }
+        unset($configRow);
     }
     // The migration may translate exact queued admissions and SSH envelope
     // bindings, but never dispatched evidence, identities or protocol intents.

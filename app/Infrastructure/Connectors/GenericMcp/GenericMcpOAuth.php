@@ -78,6 +78,7 @@ final readonly class GenericMcpOAuth
             if (! $authorize() || $fresh === null || $fresh->connector_type !== GenericMcpTargetConfig::TYPE
                 || $current === null || $current->auth_mode !== 'user_oauth' || $current->isPrivate()
                 || $current->binding_id !== $config->binding_id || $current->endpoint_url !== $config->endpoint_url
+                || $current->verify_tls !== $config->verify_tls
                 || $fresh->transportAuthorityFingerprint() !== $target->transportAuthorityFingerprint()) {
                 self::fail('target_changed', 'The Target configuration, route or current permission changed.');
             }
@@ -105,8 +106,9 @@ final readonly class GenericMcpOAuth
         // Non-effectful protocol discovery obtains the actual resource's
         // 401 challenge. No credential or tool invocation is sent.
         $response = $this->transport->post(new OutboundMcpConnection($config->endpoint_url, null,
-            CorrelationId::current(), $relay, httpBudget: $budget), 'server/discover', [], bin2hex(random_bytes(8)), $guard);
-        $resource = $this->discovery->resource($config->endpoint_url, $response, $guard, $relay, $budget);
+            CorrelationId::current(), $relay, httpBudget: $budget, verifyCertificate: $config->verify_tls), 'server/discover', [], bin2hex(random_bytes(8)), $guard);
+        $discovery = $this->discovery->forWebEndpoint($config->endpoint_url, $config->verify_tls);
+        $resource = $discovery->resource($config->endpoint_url, $response, $guard, $relay, $budget);
         $candidate = [
             'target_record_id' => (string) $target->getKey(), 'binding_id' => $config->binding_id,
             'route_hash' => $target->transportAuthorityFingerprint(),
@@ -124,7 +126,7 @@ final readonly class GenericMcpOAuth
         if ($issuer === null) {
             return $candidate;
         }
-        $provider = $this->discovery->provider($resource, $issuer, $guard, $relay, $budget);
+        $provider = $discovery->provider($resource, $issuer, $guard, $relay, $budget);
         $key = DownstreamOAuthClientDocument::callbackKey((string) $target->getKey(), $issuer);
 
         return [...$candidate, 'provider' => $provider->material(), 'issuer' => $issuer,
@@ -150,7 +152,8 @@ final readonly class GenericMcpOAuth
             || ! is_string($candidate['resource'] ?? null)) {
             self::fail('oauth_profile_changed', 'Discover and review the current provider before saving.');
         }
-        $provider = DownstreamOAuthProvider::fromMetadata($candidate['issuer'], $candidate['provider'], $this->policy);
+        $policy = $this->policy->forWebEndpoint($config->endpoint_url);
+        $provider = DownstreamOAuthProvider::fromMetadata($candidate['issuer'], $candidate['provider'], $policy);
         $key = DownstreamOAuthClientDocument::callbackKey((string) $target->getKey(), $provider->issuer);
         $callback = DownstreamOAuthClientDocument::redirectUri($key);
         $saved = DownstreamOAuthProfile::forTarget($target);
@@ -180,7 +183,7 @@ final readonly class GenericMcpOAuth
         $budget = $this->budget();
         $relay = $this->relays->httpRouteForTarget($target);
         foreach ([$provider->authorization, $provider->token, ...($mode === 'dcr' ? [$provider->registration] : [])] as $endpoint) {
-            $this->policy->validateOAuthEndpoint($endpoint, $budget->deadlineNs);
+            $policy->validateOAuthEndpoint($endpoint, $budget->deadlineNs);
         }
         $dcrKey = hash('sha256', json_encode([$provider->issuer, $callback, $method], JSON_THROW_ON_ERROR));
         $material = [
@@ -244,7 +247,7 @@ final readonly class GenericMcpOAuth
         $document = DownstreamOAuthClientDocument::metadata($key, $method, $provider->refreshAdvertised);
         $document['application_type'] = 'web';
         try {
-            $response = $this->http->postOAuthJson($endpoint, $document, function () use ($dispatch, $target, $relay): void {
+            $response = $this->http->forWebEndpoint($config->endpoint_url, $config->verify_tls)->postOAuthJson($endpoint, $document, function () use ($dispatch, $target, $relay): void {
                 $dispatch();
                 $this->relays->httpRouteAtEpoch((string) $target->getKey(), (int) $target->transport_revision, $relay, true);
             }, relay: $relay, budget: $budget);
@@ -306,7 +309,7 @@ final readonly class GenericMcpOAuth
             self::fail('oauth_provider_required', 'Discover and approve the current OAuth provider configuration first.');
         }
         $data = $profile->encrypted_profile;
-        $provider = DownstreamOAuthProvider::fromMetadata($data['provider']['issuer'], $data['provider'], $this->policy);
+        $provider = DownstreamOAuthProvider::fromMetadata($data['provider']['issuer'], $data['provider'], $this->policy->forWebEndpoint($config->endpoint_url));
         $registration = DownstreamOAuthRegistration::fromMaterial($data['registration'], $provider);
         if ($registration->redirectUri !== DownstreamOAuthClientDocument::redirectUri($profile->callback_key)) {
             self::fail('oauth_profile_changed', 'The Gateway callback URL changed. Review the provider registration again.');
@@ -319,7 +322,7 @@ final readonly class GenericMcpOAuth
             function () use ($target, $relay, $guard): void {
                 $guard();
                 $this->relays->httpRouteAtEpoch((string) $target->getKey(), (int) $target->transport_revision, $relay, true);
-            });
+            }, webEndpoint: $config->endpoint_url, verifyCertificate: $config->verify_tls);
     }
 
     public function link(Target $target, User $actor, Closure $authorize, string $session): string

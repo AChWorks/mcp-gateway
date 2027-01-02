@@ -549,6 +549,8 @@ code {
     margin-block-start: 0;
 }
 
+[data-web-tls][hidden],
+[data-web-tls] [hidden],
 [data-discovery-category][hidden],
 [data-discovery-retained-category][hidden] {
     display: none;

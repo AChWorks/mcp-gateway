@@ -133,16 +133,27 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         Http::fake(fn (Request $request) => $this->bridgeResponse($request));
     }
 
-    public function test_plain_permalink_oauth_lifecycle_uses_exact_resource_and_assertion_audience(): void
+    public static function registeredWebOrigins(): array
+    {
+        return [
+            'default TLS' => ['https://alpha.example.test', true],
+            'HTTP on an explicit port' => ['http://alpha.example.test:8080', true],
+            'TLS verification disabled for this origin' => ['https://alpha.example.test:4040', false],
+        ];
+    }
+
+    #[DataProvider('registeredWebOrigins')]
+    public function test_plain_permalink_oauth_lifecycle_uses_exact_resource_and_assertion_audience(string $origin, bool $verifyTls): void
     {
         $this->plainPermalinks = true;
-        $target = $this->target('alpha');
+        $target = app(WpAiBridgeTargetRegistration::class)->register('alpha', 'WP alpha', $origin, verifyTls: $verifyTls);
         $service = app(WpAiBridgeTargetConnectionService::class);
-        $resource = 'https://alpha.example.test/?rest_route=/wp-ai-bridge/v1/mcp';
+        $resource = $origin.'/?rest_route=/wp-ai-bridge/v1/mcp';
         $url = $service->begin($target);
         parse_str((string) parse_url($url, PHP_URL_QUERY), $args);
         self::assertSame($resource, $args['resource']);
-        $service->completeCallback($args['state'], 'alpha-code', 'https://alpha.example.test', null);
+        $service->completeCallback($args['state'], 'alpha-code', $origin, null);
+        self::assertSame($verifyTls, $service->routingContext($target)['verify_tls']);
         self::assertSame('alpha-access', $service->accessToken($target));
         self::assertSame($resource, app(WpAiBridgeTargetVault::class)
             ->openCredential($target, $this->credential($target))['resource_url']);
@@ -4138,6 +4149,28 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         DB::unprepared('DROP TRIGGER fail_intent');
     }
 
+    public function test_certificate_choice_is_bound_to_disconnected_wordpress_origin_and_revision(): void
+    {
+        $target = $this->target('alpha');
+        $service = app(WpAiBridgeTargetReconfiguration::class);
+        $query = DB::table('wp_ai_bridge_target_configs')->where('target_record_id', $target->getKey());
+        self::assertTrue((bool) $query->value('verify_tls'));
+        $original = $service->revision($target);
+        self::assertTrue($service->update($target, [
+            'base_url' => 'https://alpha.example.test', 'configuration_revision' => $original, 'wp_verify_tls' => '0',
+        ]));
+        self::assertFalse((bool) $query->value('verify_tls'));
+        $revision = $service->revision($target);
+        self::assertNotSame($original, $revision);
+        self::assertFalse($service->update($target, [
+            'base_url' => 'https://alpha.example.test', 'configuration_revision' => $revision,
+        ]));
+        self::assertTrue($service->update($target, [
+            'base_url' => 'https://alpha.example.test:4040', 'configuration_revision' => $revision,
+        ]));
+        self::assertTrue((bool) $query->value('verify_tls'));
+    }
+
     public function test_each_target_bound_discovery_request_checks_the_exact_route_epoch(): void
     {
         $first = $this->relay('discovery-first', 46081);
@@ -4542,7 +4575,8 @@ final class WpAiBridgeTargetConnectionTest extends TestCase
         }
         $url = $request->url();
         $host = (string) parse_url($url, PHP_URL_HOST);
-        $base = 'https://'.$host;
+        $port = parse_url($url, PHP_URL_PORT);
+        $base = parse_url($url, PHP_URL_SCHEME).'://'.$host.($port === null ? '' : ':'.$port);
         $path = (string) parse_url($url, PHP_URL_PATH);
         $restBase = $base.($this->plainPermalinks ? '/?rest_route=' : '/wp-json');
         if ($this->plainPermalinks && $path === '/') {

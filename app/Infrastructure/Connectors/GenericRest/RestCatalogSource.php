@@ -76,7 +76,9 @@ final readonly class RestCatalogSource
                     ? $authentication->apply(ApiWireParameters::fromPairs([]))
                     : ['headers' => [], 'query' => ApiWireParameters::fromPairs([])];
                 try {
-                    $response = $this->http->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
+                    $verified = $documentOrigin === $origin ? $config->spec_verify_tls
+                        : ($documentOrigin !== OpenApiDocumentReferences::origin($config->base_url) || $config->verify_tls);
+                    $response = $this->http->forWebEndpoint($documentOrigin, $verified)->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
                 } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
                     if ($exception instanceof OutboundRequestException
                         && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable', 'document_auth_query_conflict', 'response_too_large'], true)) {

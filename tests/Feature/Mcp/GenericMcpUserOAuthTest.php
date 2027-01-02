@@ -255,6 +255,42 @@ final class GenericMcpUserOAuthTest extends TestCase
         $this->get($base.'/oauth-account')->assertForbidden();
     }
 
+    #[TestWith(['http://peer.example.test:4040', true])]
+    #[TestWith(['https://peer.example.test:4040', false])]
+    public function test_explicit_mcp_origin_spans_resource_discovery_approval_and_exchange(string $origin, bool $verifyTls): void
+    {
+        $this->endpoint = $origin.'/manage/mcp';
+        $target = app(GenericMcpTargetAdapter::class)->register([
+            'target_id' => 'web-peer', 'display_name' => 'Web MCP', 'mcp_verify_tls' => $verifyTls,
+            'mcp_endpoint_url' => $this->endpoint, 'mcp_auth_mode' => 'user_oauth',
+        ]);
+        $actor = $this->user('web-owner');
+        $guard = static fn (): bool => true;
+        Http::fake(function (Request $request, array $options) use ($origin, $verifyTls) {
+            self::assertSame($verifyTls, $options['verify']);
+
+            return match ($request->url()) {
+                $this->endpoint => Http::response([], 401, ['WWW-Authenticate' => 'Bearer resource_metadata="'.$origin.'/metadata"']),
+                $origin.'/metadata' => Http::response(['resource' => $this->endpoint, 'authorization_servers' => [$origin]]),
+                $origin.'/.well-known/oauth-authorization-server' => Http::response([
+                    ...$this->metadata(), 'issuer' => $origin, 'authorization_endpoint' => $origin.'/authorize',
+                    'token_endpoint' => $origin.'/token', 'revocation_endpoint' => $origin.'/revoke',
+                ]),
+                $origin.'/token' => Http::response(['token_type' => 'Bearer', 'access_token' => 'issued-token', 'expires_in' => 3600]),
+            };
+        });
+        $oauth = app(GenericMcpOAuth::class);
+        $oauth->approve($target, $guard, $oauth->discover($target, $guard), 'pre_registered', 'none', 'web-client', null, 'endpoint');
+        $target->refresh();
+        $url = $oauth->link($target, $actor, $guard, 'web-session');
+        self::assertStringStartsWith($origin.'/authorize?', $url);
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $params);
+        $binding = $oauth->binding($target, $actor, $guard);
+        $lifecycle = app(DownstreamOAuthLifecycle::class);
+        $lifecycle->complete($binding, $params['state'], 'web-session', $binding->registration->redirectUri, 'test-code', null, null);
+        self::assertSame('issued-token', $lifecycle->current($binding)->tokens->accessToken());
+    }
+
     public function test_dynamic_registration_is_reused_and_unknown_response_is_not_replayed(): void
     {
         $target = $this->target();

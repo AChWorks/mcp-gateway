@@ -14,9 +14,9 @@ Each Target uses its own downstream identity and permissions. A visible Tool or 
 | --- | --- | --- |
 | **WordPress / WP AI Bridge** | Discover and execute WordPress Abilities; separately gated, single-site publish operation | [WordPress and client setup](#wordpress) · [Integration guide](docs/CONNECTOR-INTEGRATION-GUIDE.md) |
 | **Direct / Reverse SSH** | Verified SSH commands, bounded SFTP, retained Jobs and optional binary transfer; includes diagnostics and durable Batch | [SSH](#ssh) · [SSH/Jobs](docs/DIRECT-SSH-CONNECTOR.md) |
-| **Generic MCP** | Live discovery, schema inspection and tool execution on a registered public HTTPS or private SSH MCP service | [Generic MCP](#generic-mcp) · [Connector contract](docs/GENERIC-MCP-CONNECTOR.md) |
+| **Generic MCP** | Live discovery, schema inspection and tool execution on a registered public HTTP/HTTPS or private SSH MCP service | [Generic MCP](#generic-mcp) · [Connector contract](docs/GENERIC-MCP-CONNECTOR.md) |
 | **ArvanCloud API** | Registered, fixed-origin REST calls with an encrypted Machine User key; optional OpenAPI catalog | [ArvanCloud](#arvancloud-api) · [Connector contract](docs/ARVANCLOUD-API-CONNECTOR.md) |
-| **Generic REST API** | Registered HTTPS APIs, static credentials or personal/service OAuth, optional OpenAPI discovery | [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) |
+| **Generic REST API** | Registered HTTP/HTTPS APIs, static credentials or personal/service OAuth, optional OpenAPI discovery | [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) |
 
 The ArvanCloud REST connector does not implement S3 signing or general large-object streaming. WordPress Abilities are discovered dynamically, not registered as a new public Gateway Tool for every Ability name.
 
@@ -45,7 +45,7 @@ For aaPanel/OpenLiteSpeed or a plain Nginx/PHP-FPM VPS, use the [deployment inst
 
 1. Configure **WP AI Bridge** on the WordPress site and select the intended WordPress user/permissions.
 2. Copy the **Gateway client metadata URL** from **Admin → Connection** (`/admin/connection`) and approve that exact URL in **WP AI Bridge → OAuth Clients**. Do **not** substitute the JWKS URL.
-3. In **Targets → Add Target → WordPress**, enter a stable Target ID, name and canonical HTTPS WordPress URL; complete **Authorize WordPress** consent and assign the intended Gateway users/groups.
+3. In **Targets → Add Target → WordPress**, enter a stable Target ID, name and canonical WordPress URL; complete **Authorize WordPress** consent and assign the intended Gateway users/groups.
 4. Discover permitted operations with `wordpress-abilities-read`, then use `wordpress-ability-execute`. The separate `wordpress-content-publish-create` Tool creates a **live published post**, only under its additional explicit grant—never use publication as a connectivity test.
 
 WordPress automatically uses the supported modern request-only MCP profile when the downstream Adapter supports it, with explicit negotiation for the supported legacy profile. See the [shared downstream transport contract](docs/OUTBOUND-MCP-TRANSPORT.md) for compatibility and protocol boundaries.
@@ -59,6 +59,8 @@ A saved or previously Connected Target does not prove its stored remote credenti
 3. Use `ssh-file-read/write/list` for bounded SFTP, `ssh-job-start/status/output/cancel` for retained remote Jobs and `ssh-jobs-list` to recover the right Job after changing chats. Do not retry an uncertain remote effect with a new request ID.
 4. Enable separate whole-file browser/HTTPS binary exchange only when the **installed** Gateway configuration and hosting resource limits allow it. Remote OS account privileges still apply.
 
+**Web Target transport.** Enter the exact URL in Add or Edit. HTTP sends credentials and content unencrypted. For HTTPS, keep **Verify TLS certificate** enabled unless you explicitly accept an unauthenticated peer, for example on an isolated self-signed service. This setting applies only to the selected destination. A browser or upstream provider can still require trusted HTTPS. The Gateway login, callbacks and updater retain their own HTTPS requirements.
+
 In **Targets**, filter by route or check result and use **Inspect** to trace the selected path. In **Connection Relays**, use **Test** for a Relay check or **Manage** to see assignments and change settings. Check the actual Target separately. Both lists remember your page size in this browser (10, 25, 50 or 100). On Add or Edit Target, choose an **AI guidance** example, select **Use example**, then edit and save. Guidance provides context and does not change permissions.
 
 For an inbound-blocked host, use the [Managed Reverse SSH guide](docs/REVERSE-SSH-MANAGED.md) or [manual route](docs/REVERSE-SSH-OPERATOR.md); privileged host installation requires explicit host approval. For intermediary routing, use [Connection Relays](docs/CONNECTION-RELAYS.md). The optional Gateway-local service imports Xray, WireGuard, SOCKS5 and HTTP profiles alongside native SSH Relays. Use **Via Relay** to reach one SSH Relay through another and select the last Relay on the Target. Route registration or tunnel readiness is not proof of the final Target login. Changing a Target network path (Direct, Relay, or an approved Reverse listener) preserves its existing credentials, authorization, and pending protocol recovery evidence. It clears only current path verification and fences undispatched work admitted on the previous route.
@@ -66,14 +68,14 @@ For an inbound-blocked host, use the [Managed Reverse SSH guide](docs/REVERSE-SS
 ### Generic MCP
 
 1. In **Targets → Add Target → Generic MCP**, enter a stable Target ID, display name and select the transport.
-2. For **Public HTTPS**, enter the full endpoint, Bearer token, User OAuth or None, and Direct or Relay. For a **private SSH service**, select an existing authorized SSH Target and the configured subsystem, executable/arguments, or private HTTP endpoint. Private transport uses optional OpenSSH and inherits the parent's login, trust and route. See the connector contract for prerequisites and explicit service delegation.
+2. For a public HTTP/HTTPS endpoint, enter the full endpoint, Bearer token, User OAuth or None, and Direct or Relay. For a **private SSH service**, select an existing authorized SSH Target and the configured subsystem, executable/arguments, or private HTTP endpoint. Private transport uses optional OpenSSH and inherits the parent's login, trust and route. See the connector contract for prerequisites and explicit service delegation.
 3. Save, then Test connection to verify live catalog discovery. For User OAuth, discover and review the provider once, link your personal account, then Test my connection. Intentionally authorize non-Owner users for inspect and/or execute in the existing permission model. Use `mcp-tools-list`, `mcp-tool-detail` and `mcp-tool-call` without installing a separate Gateway connector for each downstream tool.
 
 See [Generic MCP connector](docs/GENERIC-MCP-CONNECTOR.md) for supported profiles and connection/credential semantics. Source availability does not establish installed-host or ChatGPT acceptance.
 
 ### ArvanCloud API
 
-1. Create a scoped ArvanCloud **Machine User key** and register the correct **product/region HTTPS API root** under **Targets → Add Target → ArvanCloud API**.
+1. Create a scoped ArvanCloud **Machine User key** and register the correct **product/region API root** under **Targets → Add Target → ArvanCloud API**.
 2. Assign the intended Gateway users, Target Groups and client grants. An unauthenticated **Check HTTPS endpoint** uses HEAD to check peer reachability only; **Verify API key** is a separate, optional, explicitly configured safe authenticated GET. Neither makes a mutating provider call.
 3. Use `arvan-api-catalog` when an optional public OpenAPI description is configured, and `arvan-api-request` for authorized operations against the fixed API root. Downstream Machine User restrictions remain effective.
 
@@ -81,7 +83,7 @@ See [ArvanCloud API details](docs/ARVANCLOUD-API-CONNECTOR.md) for supported con
 
 ### Generic REST API
 
-Add a **Generic REST API** Target with the registered HTTPS base and supported static or personal/service OAuth authentication. Optionally configure an OpenAPI description. Use `capabilities-discover` / `capability-detail` to inspect available definitions and `rest-api-request` for authorized requests. See the [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) for enrollment, request formats, document credentials and effect boundaries.
+Add a **Generic REST API** Target with the registered HTTP or HTTPS base and supported static or personal/service OAuth authentication. Optionally configure an OpenAPI description. Use `capabilities-discover` / `capability-detail` to inspect available definitions and `rest-api-request` for authorized requests. See the [Generic REST connector](docs/GENERIC-REST-CONNECTOR.md) for enrollment, request formats, document credentials and effect boundaries.
 
 ## Connect an MCP client
 

@@ -26,7 +26,7 @@ final readonly class WpAiBridgeTargetRegistration
         private TargetTransportBinding $bindings,
     ) {}
 
-    public function register(string $targetId, string $displayName, string $baseUrl, ?string $aiGuidance = null, ?string $relayId = null, ?User $creator = null, ?Closure $authorize = null): Target
+    public function register(string $targetId, string $displayName, string $baseUrl, ?string $aiGuidance = null, ?string $relayId = null, ?User $creator = null, ?Closure $authorize = null, bool $verifyTls = true): Target
     {
         $targetId = strtolower(trim($targetId));
         $displayName = trim($displayName);
@@ -40,17 +40,18 @@ final readonly class WpAiBridgeTargetRegistration
             throw new InvalidArgumentException('Target display name must be between 1 and 160 characters.');
         }
 
-        // Existing discovery enforces HTTPS, DNS pinning, public outbound policy,
+        // Discovery enforces the registered origin, DNS pinning, public outbound policy,
         // bounded response sizes, same-origin OAuth URLs and supported protocols.
         $metadata = $this->discovery->discover($baseUrl, fn () => $this->relays->routeForSelection($relayId), function () use ($authorize): void {
             if ($authorize !== null && ! $authorize()) {
                 throw new TargetConnectorFailure(__('This action is unauthorized.'), null, 'forbidden');
             }
-        });
+        }, $verifyTls);
+        $verifyTls = str_starts_with($metadata->baseUrl, 'http://') || $verifyTls;
         $hash = hash('sha256', $metadata->baseUrl);
 
         try {
-            return DB::transaction(function () use ($targetId, $displayName, $aiGuidance, $metadata, $hash, $relayId, $creator, $authorize): Target {
+            return DB::transaction(function () use ($targetId, $displayName, $aiGuidance, $metadata, $hash, $relayId, $creator, $authorize, $verifyTls): Target {
                 if ($authorize !== null && ! $authorize()) {
                     throw new TargetConnectorFailure(__('This action is unauthorized.'), null, 'forbidden');
                 }
@@ -80,6 +81,7 @@ final readonly class WpAiBridgeTargetRegistration
                 WpAiBridgeTargetConfig::query()->create([
                     'target_record_id' => $target->getKey(),
                     'base_url' => $metadata->baseUrl,
+                    'verify_tls' => $verifyTls,
                     'base_url_hash' => $hash,
                     'mcp_resource_url' => $metadata->resourceUrl,
                     'oauth_issuer_url' => $metadata->issuerUrl,

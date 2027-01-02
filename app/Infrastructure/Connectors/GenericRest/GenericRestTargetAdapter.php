@@ -26,6 +26,7 @@ use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
 use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
+use App\Infrastructure\Http\Api\ApiTlsSettings;
 use App\Infrastructure\Http\Api\ApiWireParameters;
 use App\Infrastructure\Http\Api\OpenApiDocumentReferences;
 use App\Infrastructure\Http\OutboundRequestException;
@@ -70,7 +71,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     public function registrationRules(): array
     {
         return [
-            'rest_base_url' => ['required', 'string', 'url:https'],
+            'rest_verify_tls' => ['sometimes', 'boolean'],
+            'rest_spec_verify_tls' => ['sometimes', 'boolean'],
+            'rest_base_url' => ['required', 'string', 'url:http,https'],
             'rest_auth_mode' => ['required', 'in:none,bearer,basic,api_key,user_oauth,client_credentials'],
             'rest_auth_secret' => ['nullable', 'string'],
             'rest_auth_username' => ['nullable', 'string'],
@@ -82,7 +85,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             'rest_extra_auth.*.name' => ['nullable', 'string'],
             'rest_extra_auth.*.username' => ['nullable', 'string'],
             'rest_extra_auth.*.secret' => ['nullable', 'string'],
-            'rest_spec_url' => ['nullable', 'string', 'url:https'],
+            'rest_spec_url' => ['nullable', 'string', 'url:http,https'],
             'rest_spec_file' => ['nullable', 'file'],
             'rest_spec_entry' => ['nullable', 'string'],
             'rest_doc_auth_mode' => ['nullable', 'in:none,bearer,basic,api_key,api_credentials'],
@@ -98,7 +101,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
 
     public function preflightRules(): array
     {
-        return ['rest_base_url' => ['required', 'string', 'url:https']];
+        return ['rest_base_url' => ['required', 'string', 'url:http,https']];
     }
 
     public function preflight(array $input): TargetPreflightResult
@@ -106,7 +109,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         try {
             return $this->preflight->publicHttpsOrigin((string) $input['rest_base_url'], field: 'rest_base_url');
         } catch (UnsafeOutboundTarget|OutboundRequestException) {
-            throw new TargetConnectorFailure(__('REST endpoint could not be validated. Check its registered HTTPS URL and DNS.'), 'rest_base_url', 'unsafe_target');
+            throw new TargetConnectorFailure(__('REST endpoint could not be validated. Check its registered HTTP or HTTPS URL and DNS.'), 'rest_base_url', 'unsafe_target');
         }
     }
 
@@ -168,7 +171,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     public function configurationRevisionForSnapshot(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential): string
     {
         return TargetConfigurationRevision::make($target, [
-            'binding_id' => $config->binding_id, 'base_url' => $config->base_url,
+            'binding_id' => $config->binding_id, 'base_url' => $config->base_url, 'verify_tls' => $config->verify_tls, 'spec_verify_tls' => $config->spec_verify_tls,
             'auth_mode' => $config->auth_mode, 'auth_options' => $config->auth_options,
             'catalog' => $config->catalogRevision(), 'probe_path' => $config->probe_path,
         ], $credential?->authorityFingerprint());
@@ -248,6 +251,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 && ! TargetCredentialReuse::isCurrentOwner($actor)) {
                 throw new TargetConnectorFailure(__('Reusing stored API authentication for a new description binding requires Owner approval.'), 'rest_doc_auth_mode', 'forbidden');
             }
+            $changedTls = $config->verify_tls !== $settings['verify_tls'];
             $changedBase = $settings['base_url'] !== $config->base_url;
             $changedAuth = $settings['auth_mode'] !== $config->auth_mode || $settings['auth_options'] !== $config->auth_options;
             $changedProbe = $settings['probe_path'] !== $config->probe_path;
@@ -255,15 +259,16 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             $reuse = $staticAuth && $credential !== null
                 && $settings['auth_mode'] === $config->auth_mode
                 && TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->base_url, $settings['base_url']);
-            $material = $staticAuth ? $this->editedMaterial($locked, $config, $credential, $input, $changedBase, $changedAuth, $reuse) : null;
+            $material = $staticAuth ? $this->editedMaterial($locked, $config, $credential, $input, $settings['base_url'], $changedAuth, $reuse) : null;
             $changedMaterial = $material !== null;
-            if ($changedBase || $changedAuth || $changedMaterial) {
+            $changedBinding = $changedBase || $changedAuth || ($changedTls && GenericRestOAuth::isOAuth($settings['auth_mode']));
+            if ($changedBinding || $changedMaterial) {
                 $settings['binding_id'] = (string) Str::ulid();
             }
             if (! $staticAuth) {
                 $credential?->delete();
             }
-            if ($changedBase || $changedAuth) {
+            if ($changedBinding) {
                 DownstreamOAuthProfile::invalidateConfiguredRoute($locked);
                 DownstreamOAuthGrantScope::forTarget($locked)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->delete();
                 // Leaving service authentication removes the obsolete
@@ -283,10 +288,10 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             if ($material !== null) {
                 $this->store($locked, $config, $material, $credential);
             }
-            if ($changedBase) {
+            if ($changedBase || $changedTls) {
                 TargetCheckEvidence::invalidateLocked($locked, TargetCheckEvidence::REST_HTTPS);
             }
-            if ($changedBase || $changedAuth || $changedProbe || $changedMaterial) {
+            if ($changedBase || $changedTls || $changedAuth || $changedProbe || $changedMaterial) {
                 $this->resetVerification($locked);
             }
             $this->activity->recordRequired(CorrelationId::current(), 'rest-target-configure', 'success', $locked);
@@ -352,7 +357,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 throw new TargetConnectorFailure(__('Use Your connection to verify your own OAuth account.'), reason: 'oauth_personal_connection_required');
             }
             if ($authenticated && $config->probe_path === null) {
-                throw new TargetConnectorFailure(__('Configure an optional known read-only GET verification path, or use the HTTPS reachability check. API execution does not require verification.'), 'rest_probe_path', 'probe_unconfigured');
+                throw new TargetConnectorFailure(__('Configure an optional known read-only GET verification path, or use the endpoint reachability check. API execution does not require verification.'), 'rest_probe_path', 'probe_unconfigured');
             }
 
             return [$locked, $config, GenericRestTargetConfig::credential($locked), TargetCheckEvidence::beginLocked($locked, $kind)];
@@ -372,7 +377,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                         ($oauth->guard)();
                     }
                 };
-                $response = $this->transport->probe($config->base_url, (string) $config->probe_path, $auth['query'],
+                $response = $this->transport->forWebEndpoint($config->base_url, $config->verify_tls)->probe($config->base_url, (string) $config->probe_path, $auth['query'],
                     trustedHeaders: $auth['headers'], relay: $route, beforeDispatch: $dispatch);
                 $status = $response->status;
                 if ($status < 200 || $status >= 300) {
@@ -388,7 +393,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                     }
                 }
             } else {
-                $status = $this->http->requestApi('HEAD', $config->base_url, $this->budgets->apiRequest(), relay: $route, beforeDispatch: $guard)->status;
+                $status = $this->http->forWebEndpoint($config->base_url, $config->verify_tls)->requestApi('HEAD', $config->base_url, $this->budgets->apiRequest(), relay: $route, beforeDispatch: $guard)->status;
             }
         } catch (OutboundRequestException $exception) {
             if (! $authenticated && $exception->reason === 'unsafe_redirect' && is_int($exception->details['http_status'] ?? null)) {
@@ -403,7 +408,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             $locked = Target::query()->whereKey($snapshot->getKey())->lockForUpdate()->first();
             $current = $locked === null ? null : GenericRestTargetConfig::forTarget($locked);
             if ($locked === null || $current === null || ! $authorize() || TargetOperationGate::isPaused($locked)
-                || $current->binding_id !== $config->binding_id || $current->base_url !== $config->base_url
+                || $current->verify_tls !== $config->verify_tls || $current->binding_id !== $config->binding_id || $current->base_url !== $config->base_url
                 || ($authenticated && ($current->probe_path !== $config->probe_path
                     || GenericRestTargetConfig::credential($locked)?->dispatchFingerprint() !== $credential?->dispatchFingerprint()))
                 || ! TargetCheckEvidence::isCurrentLocked($snapshot, $locked, $kind, $attempt)) {
@@ -424,7 +429,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
 
         return new TargetConnectorResult(statusMessage: $authenticated
             ? __('Configured read-only GET verification succeeded (HTTP :status).', ['status' => $status])
-            : __('The registered HTTPS API endpoint responded (HTTP :status). No credential was sent; authentication state is unchanged.', ['status' => $status]));
+            : __('The registered :scheme API endpoint responded (HTTP :status). No credential was sent; authentication state is unchanged.', ['scheme' => strtoupper((string) parse_url($config->base_url, PHP_URL_SCHEME)), 'status' => $status]));
     }
 
     private function resetVerification(Target $target): void
@@ -447,9 +452,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
     private function settings(array $input, bool $editing = false): array
     {
         try {
-            $base = $this->policy->canonicalBaseUrl((string) ($input['rest_base_url'] ?? ''));
+            $base = $this->policy->forWebEndpoint((string) $input['rest_base_url'])->canonicalBaseUrl((string) $input['rest_base_url']);
         } catch (UnsafeOutboundTarget|OutboundRequestException) {
-            throw new TargetConnectorFailure(__('API base must be a valid registered public HTTPS URL.'), 'rest_base_url', 'unsafe_target');
+            throw new TargetConnectorFailure(__('API base must be a valid registered public HTTP or HTTPS URL.'), 'rest_base_url', 'unsafe_target');
         }
         $mode = (string) ($input['rest_auth_mode'] ?? '');
         if (! in_array($mode, ['none', 'bearer', 'basic', 'api_key', 'user_oauth', 'client_credentials'], true)) {
@@ -473,7 +478,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         $origins = [];
         try {
             if ($source === 'url') {
-                $spec['spec_url'] = $this->policy->validateApiDocumentUrl((string) ($input['rest_spec_url'] ?? ''))->url;
+                $spec['spec_url'] = $this->policy->forWebEndpoint((string) ($input['rest_spec_url'] ?? ''))->validateApiDocumentUrl((string) ($input['rest_spec_url'] ?? ''))->url;
                 $spec['spec_document'] = null;
                 $spec['spec_entrypoint'] = null;
                 $spec['spec_bundle'] = null;
@@ -482,7 +487,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                     unset($spec['document_auth']);
                 } elseif ($modeDoc === 'api_credentials') {
                     if ($mode === 'none' || OpenApiDocumentReferences::origin($base) !== OpenApiDocumentReferences::origin($spec['spec_url'])) {
-                        throw new TargetConnectorFailure(__('API credential reuse requires an authenticated API and a description URL on its registered HTTPS origin.'), 'rest_doc_auth_mode', 'invalid_input');
+                        throw new TargetConnectorFailure(__('API credential reuse requires an authenticated API and a description URL on its registered origin.'), 'rest_doc_auth_mode', 'invalid_input');
                     }
                     $spec['document_auth'] = ['origin' => OpenApiDocumentReferences::origin($spec['spec_url']), 'source' => 'api_credentials'];
                 } elseif ($modeDoc !== 'none') {
@@ -519,7 +524,7 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 if (trim($origin) === '') {
                     continue;
                 }
-                $normalized = $this->policy->canonicalBaseUrl(trim($origin));
+                $normalized = $this->policy->forWebEndpoint(trim($origin))->canonicalBaseUrl(trim($origin));
                 if (rtrim((string) parse_url($normalized, PHP_URL_PATH), '/') !== '') {
                     throw new InvalidArgumentException('Reference origins must not contain paths.');
                 }
@@ -528,11 +533,11 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         } catch (TargetConnectorFailure $exception) {
             throw $exception;
         } catch (UnsafeOutboundTarget|OutboundRequestException|InvalidArgumentException|RuntimeException) {
-            throw new TargetConnectorFailure(__('OpenAPI source or reference origin is invalid. Use a JSON/YAML document or registered HTTPS description URL.'), 'rest_spec_source', 'invalid_input');
+            throw new TargetConnectorFailure(__('OpenAPI source or reference origin is invalid. Use a JSON/YAML document or registered HTTP or HTTPS description URL.'), 'rest_spec_source', 'invalid_input');
         }
 
         return ['base_url' => $base, 'auth_mode' => $mode, 'auth_options' => $options, 'probe_path' => $probe,
-            ...$spec, 'reference_origins' => array_values(array_unique($origins))];
+            ...$spec, ...ApiTlsSettings::fromInput($input, 'rest', $base, $spec['spec_url']), 'reference_origins' => array_values(array_unique($origins))];
     }
 
     /**
@@ -597,8 +602,10 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
      * @return ?list<array<string,mixed>> Null means no credential write.
      */
     private function editedMaterial(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential,
-        array $input, bool $changedBase, bool $changedAuth, bool $reuse): ?array
+        array $input, string $nextBase, bool $changedAuth, bool $reuse): ?array
     {
+        $changedBase = $config->base_url !== $nextBase;
+        $changedOrigin = $changedBase && ! TargetCredentialReuse::sameHttpsOrigin($config->base_url, $nextBase);
         $submitted = $this->material($input);
         $primary = $submitted[0];
         $replacement = is_string($primary['secret']) && $primary['secret'] !== '';
@@ -620,6 +627,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         }
         if ($previous !== [] && $primary['mode'] === 'basic' && $previous[0]['mode'] === 'basic'
             && ($primary['username'] ?? null) === null) {
+            if ($changedOrigin) {
+                throw new TargetConnectorFailure(__('Enter the Basic username for the new API origin.'), 'rest_auth_username', 'credential_unavailable');
+            }
             $primary['username'] = $previous[0]['username'] ?? null;
         }
         if (! $replacement) {
@@ -649,6 +659,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 }
 
                 continue;
+            }
+            if ($changedOrigin && $binding['mode'] === 'basic') {
+                throw new TargetConnectorFailure(__('Remove the saved Basic binding and add its username and password for the new API origin.'), 'rest_saved_auth', 'credential_unavailable');
             }
             if ($changedBase && ! $replace && ! $reuse) {
                 throw new TargetConnectorFailure(__('Supply new credentials or explicitly remove each additional binding when changing the API destination.'), 'rest_saved_auth', 'credential_unavailable');

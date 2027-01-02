@@ -57,7 +57,7 @@ final class WpAiBridgeTargetAuthority
             foreach (['base_url', 'mcp_resource_url', 'oauth_issuer_url', 'oauth_token_url'] as $key) {
                 $parts[] = (string) $config->getAttribute($key);
             }
-            $bindings[$id] = [...$parts, (string) $credential->purpose, $credential->authorityFingerprint(),
+            $bindings[$id] = [...$parts, ...($config->verify_tls ? [] : ['unverified-tls']), (string) $credential->purpose, $credential->authorityFingerprint(),
                 (string) $credentialMeta->client_id, (string) $credentialMeta->resource_url, (string) $credentialMeta->binding_hash];
         }
 

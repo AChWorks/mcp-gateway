@@ -15,7 +15,7 @@ final class TargetConnectionFeedback
         // evidence; no SSH command or remote credential revocation takes place.
         // Other connector operations can have uncertain side effects.
         $message = match ($operation) {
-            'target-endpoint-reachability' => __('The unauthenticated HTTPS endpoint check could not be confirmed. No API key or mutating request was sent and authentication status was not updated. Review the diagnostic reference and configured API root before retrying.'),
+            'target-endpoint-reachability' => __('The unauthenticated web endpoint check could not be confirmed. No API key or mutating request was sent and authentication status was not updated. Review the diagnostic reference and configured API root before retrying.'),
             'target-metadata-test' => $target->connector_type === 'ssh_direct'
                 ? __('SSH verification did not complete reliably. No remote command or credential revocation was requested. The saved verification state may be incomplete; reload Target details and review the diagnostic reference before deciding to verify again.')
                 : __('The remote connection check did not complete reliably. Its saved verification result may be incomplete; reload Target details and inspect diagnostics before deciding whether a fresh check is safe.'),

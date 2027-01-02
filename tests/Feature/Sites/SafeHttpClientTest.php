@@ -40,6 +40,26 @@ final class SafeHttpClientTest extends TestCase
         Http::preventStrayRequests();
     }
 
+    public function test_web_endpoint_transport_choice_is_not_shared_with_other_requests(): void
+    {
+        $factory = new CapturingHttpFactory;
+        Http::swap($factory);
+        Http::fake(fn () => Http::response('ok'));
+        $client = app(SafeHttpClient::class);
+        $url = 'https://api.example.test:4040/manage';
+        $custom = $client->forWebEndpoint($url, false);
+        $custom->getApiDocument($url.'/openapi.json');
+        self::assertFalse($factory->lastOptions['verify']);
+        $custom->get('https://api.example.test/status');
+        self::assertTrue($factory->lastOptions['verify']);
+        $client->get($url);
+        self::assertTrue($factory->lastOptions['verify']);
+        $base = 'http://api.example.test:8080';
+        app(ApiHttpTransport::class)->forWebEndpoint($base)->request($base, 'GET', '/status');
+        self::assertSame(['api.example.test:8080:1.1.1.1'], $factory->lastOptions['curl'][CURLOPT_RESOLVE]);
+        self::assertFalse($factory->lastOptions['allow_redirects']);
+    }
+
     public function test_shared_api_transport_sends_ordered_query_and_form_and_exact_binary_bytes(): void
     {
         $requests = [];

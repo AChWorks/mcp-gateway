@@ -13,7 +13,7 @@ final readonly class OAuthEndpoint
 {
     private function __construct(public string $url, public string $baseUrl, public ?string $query) {}
 
-    public static function fromUrl(string $url): self
+    public static function fromUrl(string $url, bool $allowHttp = false): self
     {
         // Use the existing ordinary endpoint budget. Reject ambiguous URI
         // syntax before splitting the query; never normalize issuer identity.
@@ -22,7 +22,7 @@ final readonly class OAuthEndpoint
             throw new UnsafeOutboundTarget('OAuth endpoint URL is invalid.', 'invalid_url');
         }
         $parts = parse_url($url);
-        if (! is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+        if (! is_array($parts) || ! in_array(strtolower((string) ($parts['scheme'] ?? '')), $allowHttp ? ['https', 'http'] : ['https'], true)
             || ! is_string($parts['host'] ?? null) || $parts['host'] === ''
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
             throw new UnsafeOutboundTarget('OAuth endpoint must be an exact HTTPS URL.', 'unsupported_url_components');

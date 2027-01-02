@@ -29,7 +29,7 @@ final readonly class DownstreamOAuthMachineGrant
      * @param  Closure():void  $guard
      */
     public function ready(Target $target, string $binding, string $resource, #[\SensitiveParameter] array $profile,
-        ?LocalSocks5Route $relay, OutboundHttpBudget $budget, Closure $guard): DownstreamOAuthGrant
+        ?LocalSocks5Route $relay, OutboundHttpBudget $budget, Closure $guard, bool $verifyCertificate = true): DownstreamOAuthGrant
     {
         $scope = DownstreamOAuthGrantScope::forTarget($target);
         $guard();
@@ -86,7 +86,7 @@ final readonly class DownstreamOAuthMachineGrant
             if ($existing !== null && $existing->tokens->accessUsable(CarbonImmutable::now())) {
                 $grant = $existing;
             } else {
-                $endpoint = OAuthEndpoint::fromUrl($profile['token_endpoint']);
+                $endpoint = OAuthEndpoint::fromUrl($profile['token_endpoint'], allowHttp: true);
                 $scopes = OAuthScopeSet::fromList($profile['scopes'] ?? []);
                 $dispatch = static function () use ($guard, $lock): void {
                     $guard();
@@ -98,7 +98,7 @@ final readonly class DownstreamOAuthMachineGrant
                     $dispatch();
                     self::remaining($deadline, $waited);
                 };
-                $response = $this->exchange->postForm($endpoint, [
+                $response = $this->exchange->forWebEndpoint($resource, $verifyCertificate)->postForm($endpoint, [
                     'grant_type' => 'client_credentials',
                     ...($scopes === [] ? [] : ['scope' => implode(' ', $scopes)]),
                     ...(($profile['resource_indicator'] ?? null) === null ? [] : ['resource' => $profile['resource_indicator']]),

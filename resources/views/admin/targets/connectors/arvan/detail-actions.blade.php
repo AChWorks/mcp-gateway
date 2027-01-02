@@ -6,7 +6,7 @@
         <p class="field-help">{{ __('The Machine User key is stored securely. Recorded connection state reflects the last successful configured authenticated GET check, not whether other permitted API requests can succeed. Changing the API root, key or probe resets that verification.') }}</p>
     @else
         <div class="alert alert-info" role="status">
-            {{ __('No Machine User key is stored. Only the public HTTPS endpoint can be checked; authenticated API requests need a key.') }}
+            {{ __('No Machine User key is stored. Only the public endpoint can be checked; authenticated API requests need a key.') }}
             @if ($canConfigureArvan)
                 <a href="{{ route('admin.targets.edit', ['target' => $target->target_id, 'section' => 'api-connection']).'#target-connection-settings' }}">{{ __('Open advanced connection settings to add a key') }}</a>
             @else
@@ -29,12 +29,12 @@
     @can('targets.test', $target)
         <div class="target-subsection" aria-labelledby="arvan-connection-check-title">
             <h3 id="arvan-connection-check-title">{{ __('Connection checks') }}</h3>
-            <p class="field-help" id="arvan-endpoint-check-help">{{ __('HTTPS endpoint check sends only HEAD to the registered API base without an API key. An HTTP response shows reachability, not authentication, and never changes the recorded connection state.') }}</p>
+            <p class="field-help" id="arvan-endpoint-check-help">{{ __('The endpoint check sends only HEAD to the registered API base without an API key. An HTTP response shows reachability, not authentication, and never changes the recorded connection state.') }}</p>
             <div class="filter-actions">
                 <form method="post" action="{{ route('admin.targets.test', ['target' => $target->target_id]) }}" aria-describedby="arvan-endpoint-check-help">
                     @csrf
                     <input type="hidden" name="arvan_check" value="endpoint">
-                    <button class="button button-secondary" type="submit" @disabled($target->operations_paused)>{{ __('Check HTTPS endpoint (no API key)') }}</button>
+                    <button class="button button-secondary" type="submit" @disabled($target->operations_paused)>{{ str_starts_with($arvanConfig->base_url, 'http://') ? __('Check HTTP endpoint (no API key)') : __('Check HTTPS endpoint (no API key)') }}</button>
                 </form>
                 @if ($arvanHasCredential && $arvanConfig->probe_path !== null)
                     <form method="post" action="{{ route('admin.targets.test', ['target' => $target->target_id]) }}" aria-describedby="{{ $target->operations_paused ? 'arvan-paused-check-help' : 'arvan-verified-check-help' }}">

@@ -234,7 +234,7 @@ final readonly class WpAiBridgeMcpClient
     {
         $endpoint = new OutboundMcpConnection(
             $routing['resource_url'], 'Bearer '.$routing['access_token'], $correlationId, $routing['relay'],
-            httpBudget: $budget,
+            httpBudget: $budget, verifyCertificate: $routing['verify_tls'],
         );
         // Protocol observation is not a credential or operation grant.
         $scope = implode(':', [

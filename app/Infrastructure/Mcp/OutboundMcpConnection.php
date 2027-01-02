@@ -32,6 +32,7 @@ final readonly class OutboundMcpConnection
         public ?PrivateMcpHttpRoute $privateRoute = null,
         private array $extraSecrets = [],
         private ?Closure $responseObserver = null,
+        public bool $verifyCertificate = true,
     ) {}
 
     public function observeResponse(SafeHttpResponse $response): void
@@ -48,7 +49,7 @@ final readonly class OutboundMcpConnection
 
     public function using(ProtocolVersion $protocol, ?string $sessionId = null): self
     {
-        return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId, $this->httpBudget, $this->allowCompletedSse, $this->line, $this->privateRoute, $this->extraSecrets, $this->responseObserver);
+        return new self($this->resourceUrl, $this->authorization, $this->correlationId, $this->relay, $protocol, $sessionId, $this->httpBudget, $this->allowCompletedSse, $this->line, $this->privateRoute, $this->extraSecrets, $this->responseObserver, $this->verifyCertificate);
     }
 
     /**

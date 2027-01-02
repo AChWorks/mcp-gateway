@@ -37,6 +37,7 @@ final class TargetConfigurationController extends Controller
 
         $presenter = $connectorAdmin->forType($adapter->type());
         try {
+            TargetFormInput::resetMovedPreferences($request);
             $definition = $presenter?->definition();
             $validated = $request->validate(
                 $adapter->configurationRules($target),

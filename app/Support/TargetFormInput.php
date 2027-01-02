@@ -11,6 +11,36 @@ use Illuminate\Http\Request;
  */
 final class TargetFormInput
 {
+    private const TLS_FIELDS = [
+        'base_url' => 'wp_verify_tls',
+        'api_base_url' => 'api_verify_tls',
+        'api_spec_url' => 'api_spec_verify_tls',
+        'rest_base_url' => 'rest_verify_tls',
+        'rest_spec_url' => 'rest_spec_verify_tls',
+        'mcp_endpoint_url' => 'mcp_verify_tls',
+    ];
+
+    public static function originKey(mixed $url): string
+    {
+        $parts = is_string($url) ? parse_url($url) : false;
+        if (! isset($parts['scheme'], $parts['host']) || strtolower($parts['scheme']) !== 'https') {
+            return '';
+        }
+
+        return hash('sha256', strtolower($parts['host']).':'.($parts['port'] ?? 443));
+    }
+
+    // Native submissions can carry an unchanged, unchecked box to a new host.
+    public static function resetMovedPreferences(Request $request): void
+    {
+        foreach (self::TLS_FIELDS as $url => $field) {
+            $marker = $request->input($field.'_origin');
+            if ($marker !== null && $marker !== self::originKey($request->input($url))) {
+                $request->merge([$field => '1']);
+            }
+        }
+    }
+
     /** @param list<string> $fields
      * @return array<string, mixed>
      */
@@ -18,10 +48,16 @@ final class TargetFormInput
     {
         $input = $request->only($fields);
         foreach ($input as $field => $value) {
-            if (($field === 'url' || str_ends_with($field, '_url')) && ! self::safeUrl($value, $field === 'mcp_endpoint_url' && $request->input('mcp_transport') === 'ssh_http')) {
+            if (($field === 'url' || str_ends_with($field, '_url')) && ! self::safeUrl($value, isset(self::TLS_FIELDS[$field]))) {
                 unset($input[$field]);
             } elseif (in_array($field, ['rest_probe_path', 'api_probe_path'], true)
                 && (! is_string($value) || strpbrk($value, '?#') !== false)) {
+                unset($input[$field]);
+            }
+        }
+
+        foreach (self::TLS_FIELDS as $url => $field) {
+            if (! isset($input[$url])) {
                 unset($input[$field]);
             }
         }

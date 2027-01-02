@@ -49,7 +49,7 @@ final readonly class RestTargetAuthority
             $fresh = Target::query()->find($snapshot->getKey());
             $current = $fresh === null ? null : GenericRestTargetConfig::forTarget($fresh);
             if ($fresh === null || $fresh->connector_type !== GenericRestTargetConfig::TYPE || $current === null
-                || $current->binding_id !== $config->binding_id || $current->base_url !== $config->base_url
+                || $current->verify_tls !== $config->verify_tls || $current->binding_id !== $config->binding_id || $current->base_url !== $config->base_url
                 || $current->auth_mode !== $config->auth_mode || $current->auth_options !== $config->auth_options
                 || $fresh->transportAuthorityFingerprint() !== $snapshot->transportAuthorityFingerprint()
                 || ($checkCatalog && $current->catalogRevision() !== $config->catalogRevision())

@@ -79,7 +79,7 @@ final readonly class ArvanApiOperations
         try {
             // Public documentation retrieval never receives the API key.
             $relay = $this->relays->httpRouteForTarget($target);
-            $response = $this->http->getApiDocument($config->spec_url, relay: $relay,
+            $response = $this->http->forWebEndpoint($config->spec_url, $config->spec_verify_tls)->getApiDocument($config->spec_url, relay: $relay,
                 beforeDispatch: $this->guard($context, $user, $target, GatewayPermission::ArvanApiInspect, $config, $relay, discoveryGuard: $discoveryGuard),
                 requestBudget: $this->budgets->arvanDocument());
             if ($response->status < 200 || $response->status >= 300) {
@@ -188,7 +188,7 @@ final readonly class ArvanApiOperations
 
         try {
             $relay = $this->relays->httpRouteForTarget($target);
-            $response = $this->transport->request(
+            $response = $this->transport->forWebEndpoint($config->base_url, $config->verify_tls)->request(
                 $config->base_url, $method, $path, $query, $bodyJson,
                 ['Authorization' => 'Apikey '.$key, 'Accept' => 'application/json'],
                 $bodyText, $contentType, $formFields, $formFiles, $accept,
@@ -293,6 +293,7 @@ final readonly class ArvanApiOperations
             if (! $fresh instanceof Target || $fresh->connector_type !== 'arvancloud'
                 || ! $currentConfig instanceof ArvanApiTargetConfig
                 || $currentConfig->getKey() !== $config->getKey()
+                || $currentConfig->verify_tls !== $config->verify_tls || $currentConfig->spec_verify_tls !== $config->spec_verify_tls
                 || $currentConfig->base_url !== $config->base_url
                 || ($credential === null && $currentConfig->spec_url !== $config->spec_url)) {
                 throw new OutboundRequestException('target_changed', 'ArvanCloud Target configuration changed before dispatch.', [], true);

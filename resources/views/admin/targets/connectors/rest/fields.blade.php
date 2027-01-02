@@ -7,8 +7,9 @@
     $advancedError = collect($errors->keys())->contains(fn ($key) => str_starts_with($key, 'rest_spec_') || str_starts_with($key, 'rest_doc_') || str_starts_with($key, 'rest_reference_') || $key === 'rest_probe_path');
 @endphp
 <div class="form-stack form-stack-wide" data-rest-fields>
-    <p class="field-help">{{ __('Register one HTTPS API root. The Gateway appends relative request paths to this root. Saving does not contact the API or grant AI clients access.') }}</p>
-    @include('admin.targets.connectors.rest.field', ['name' => 'rest_base_url', 'label' => __('API base URL (HTTPS)'), 'type' => 'url', 'value' => old('rest_base_url', $restConfig?->base_url), 'required' => true, 'help' => __('Example: https://api.example.com/v1 with request path /items. A compatible root change can reuse approved saved credentials on the same HTTPS origin.')])
+    <p class="field-help">{{ __('Register one HTTP or HTTPS API root. The Gateway appends relative request paths to this root. Saving does not contact the API or grant AI clients access.') }}</p>
+    @include('admin.targets.connectors.rest.field', ['name' => 'rest_base_url', 'label' => __('API base URL (HTTP or HTTPS)'), 'type' => 'url', 'value' => old('rest_base_url', $restConfig?->base_url), 'required' => true, 'help' => __('Example: https://api.example.com/v1 with request path /items. A compatible root change can reuse approved saved credentials on the same web origin.')])
+    @include('admin.targets.partials.web-tls', ['name' => 'rest_verify_tls', 'urlName' => 'rest_base_url', 'savedUrl' => $restConfig?->base_url, 'verified' => $restConfig?->verify_tls ?? true])
     <div class="field">
         <label for="{{ $prefix }}rest_auth_mode">{{ __('Authentication') }}</label>
         <select name="rest_auth_mode" id="{{ $prefix }}rest_auth_mode" data-rest-auth aria-describedby="{{ $prefix }}rest_auth_mode-help{{ $errors->has('rest_auth_mode') ? ' '.$prefix.'rest_auth_mode-error' : '' }}" @error('rest_auth_mode') aria-invalid="true" @enderror>
@@ -41,7 +42,7 @@
             </div>
         </div>
         @if($restEditing)
-            @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $restHasCredential, 'reuseId' => 'rest-reuse-auth', 'reuseHelp' => __('Keep compatible saved values when changing the API path or authentication fields on the same HTTPS origin. A different origin or authentication method requires its own primary credential.')])
+            @include('admin.targets.partials.reuse-saved-credential', ['hasCredential' => $restHasCredential, 'reuseId' => 'rest-reuse-auth', 'reuseHelp' => __('Keep compatible saved values when changing the API path or authentication fields on the same web origin. A different origin or authentication method requires its own primary credential.')])
         @endif
         <details class="target-help-details" @if(collect($errors->keys())->contains(fn ($key) => str_starts_with($key, 'rest_extra_auth') || str_starts_with($key, 'rest_saved_auth'))) open @endif>
             <summary>{{ __('Additional authentication bindings (optional)') }}</summary>
@@ -79,7 +80,7 @@
             <div class="field">
                 <label for="{{ $prefix }}rest_spec_source">{{ __('OpenAPI source') }}</label>
                 <select name="rest_spec_source" id="{{ $prefix }}rest_spec_source" data-rest-spec>
-                    @foreach(['none' => __('No description'), 'url' => __('HTTPS URL'), 'upload' => __('Upload JSON, YAML or ZIP')] as $value => $label)
+                    @foreach(['none' => __('No description'), 'url' => __('HTTP or HTTPS URL'), 'upload' => __('Upload JSON, YAML or ZIP')] as $value => $label)
                         <option value="{{ $value }}" @selected($source === $value)>{{ $label }}</option>
                     @endforeach
                 </select>
@@ -99,6 +100,7 @@
         </div>
         <div class="form-stack form-stack-wide" data-rest-spec-for="url">
             @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_url', 'label' => __('Description URL'), 'type' => 'url', 'value' => old('rest_spec_url', $restConfig?->spec_url), 'required' => false, 'help' => __('Fetched on demand with the selected document authentication. Reused API credentials are not forwarded to references.')])
+            @include('admin.targets.partials.web-tls', ['name' => 'rest_spec_verify_tls', 'urlName' => 'rest_spec_url', 'savedUrl' => $restConfig?->spec_url, 'verified' => $restConfig?->spec_verify_tls ?? true, 'apiField' => 'rest_base_url'])
             <div class="form-grid" data-rest-doc-for="api_key">
                 <div class="field">
                     <label for="{{ $prefix }}rest_doc_key_location">{{ __('Document key location') }}</label>
@@ -126,7 +128,7 @@
                         'reuseId' => 'rest-reuse-document-auth',
                         'reuseField' => 'rest_doc_reuse_saved_credential',
                         'reuseLabel' => __('Reuse saved document credential'),
-                        'reuseHelp' => __('Use the saved separate document value for compatible field changes on the same HTTPS origin and authentication method. This choice is independent of API credentials.'),
+                        'reuseHelp' => __('Use the saved separate document value for compatible field changes on the same web origin and authentication method. This choice is independent of API credentials.'),
                     ])
                 </div>
             @endif
@@ -143,10 +145,10 @@
         <div class="field">
             <label for="{{ $prefix }}rest_reference_origins">{{ __('Additional document origins') }}</label>
             <textarea id="{{ $prefix }}rest_reference_origins" name="rest_reference_origins" rows="3" aria-describedby="{{ $prefix }}rest_reference_origins-help">{{ old('rest_reference_origins', implode("\n", $restConfig?->reference_origins ?? [])) }}</textarea>
-            <p class="field-help" id="{{ $prefix }}rest_reference_origins-help">{{ __('One HTTPS origin per line for explicitly allowed external description references. API credentials are not forwarded.') }}</p>
+            <p class="field-help" id="{{ $prefix }}rest_reference_origins-help">{{ __('One web origin per line for explicitly allowed external description references. API credentials are not forwarded.') }}</p>
             @error('rest_reference_origins')<p class="field-error" role="alert">{{ $message }}</p>@enderror
         </div>
-        @include('admin.targets.connectors.rest.field', ['name' => 'rest_probe_path', 'label' => __('Read-only GET verification path'), 'type' => 'text', 'value' => old('rest_probe_path', $restConfig?->probe_path), 'required' => false, 'help' => __('Optional known safe GET path beginning with /, including any fixed routing query. Use credential fields for secrets. Without a probe you can still check HTTPS reachability and send independently authorized API requests.')])
+        @include('admin.targets.connectors.rest.field', ['name' => 'rest_probe_path', 'label' => __('Read-only GET verification path'), 'type' => 'text', 'value' => old('rest_probe_path', $restConfig?->probe_path), 'required' => false, 'help' => __('Optional known safe GET path beginning with /, including any fixed routing query. Use credential fields for secrets. Without a probe you can still check endpoint reachability and send independently authorized API requests.')])
     </details>
     @include('admin.targets.connectors.rest.field', ['name' => 'current_password', 'label' => __('Your current Gateway password'), 'type' => 'password', 'value' => null, 'required' => true, 'help' => __('Confirms the Gateway settings change. Your password is never sent to the provider.')])
 </div>
