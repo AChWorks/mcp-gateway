@@ -16,7 +16,10 @@
 <section class="panel panel-wide route-panel" aria-labelledby="targets-list-title">
     <h2 id="targets-list-title" class="sr-only">{{ __('Registered Targets') }}</h2>
     <form method="get" action="{{ route('admin.targets.index') }}" class="route-filters" data-route-filters>
-        <input id="search" name="search" type="search" maxlength="160" aria-label="{{ __('Search Target name, ID, SSH host or IP') }}" placeholder="{{ __('Search by Target, endpoint or Relay') }}" value="{{ $filters['search'] ?? '' }}">
+        <div class="route-search">
+            @include('admin.route-icon', ['icon' => 'search'])
+            <input id="search" name="search" type="search" maxlength="160" aria-label="{{ __('Search Target name, ID, SSH host or IP') }}" placeholder="{{ __('Search by Target, endpoint or Relay') }}" value="{{ $filters['search'] ?? '' }}">
+        </div>
         <select name="route" aria-label="{{ __('Route') }}">
             <option value="">{{ __('All routes') }}</option>
             @foreach (['direct'=>'Direct','relay'=>'Relay','reverse'=>'Reverse SSH','private'=>'Private MCP via SSH'] as $value=>$label)

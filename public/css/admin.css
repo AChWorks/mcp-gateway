@@ -2415,14 +2415,19 @@ input[type="file"]:focus-visible {
 .route-heading h1, .route-kind, .route-identity, .route-actions, .route-pages, .route-pages > div,
 .relay-drawer header { display: flex; align-items: center; gap: .55rem; min-width: 0; }
 .route-heading .eyebrow { position: absolute; clip-path: inset(50%); }
-.page-heading.route-heading { align-items: center; }
+.page-heading.route-heading { align-items: center; margin-bottom: 1.33rem; }
+.route-heading h1 { margin: 0; font-size: 1.8rem; letter-spacing: -.025em; }
+.route-heading p { margin: .46rem 0 0; font-size: .94rem; }
 .route-heading h1, .route-kind, .route-pages { flex-wrap: wrap; }
 .route-count { border: 1px solid var(--ui-border); background: var(--ui-surface); border-radius: .55rem; padding: .18rem .55rem; font-size: .86rem; color: var(--ui-muted); }
 .route-link { color: var(--ui-primary); text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
 .route-link:hover { text-decoration: underline; }
 .panel.route-panel { padding: 0; overflow: clip; }
 .route-filters { display: flex; gap: .7rem; flex-wrap: wrap; align-items: center; padding: 1.05rem; }
-.route-filters > input { flex: 1 1 17rem; min-width: 0; }
+.route-search { position: relative; flex: 1 1 17rem; min-width: 0; }
+.route-search .route-icon { position: absolute; inset-inline-start: .86rem; top: 50%; transform: translateY(-50%); color: var(--ui-muted); pointer-events: none; }
+.route-search input { width: 100%; padding-inline-start: 2.53rem; font-size: .94rem; }
+.route-search input::placeholder { color: var(--ui-muted); opacity: 1; }
 .route-filters > button[hidden] { display: none; }
 .route-filters > select { width: auto; max-width: 100%; }
 .route-extra { font-size: .85rem; }
@@ -2446,6 +2451,11 @@ input[type="file"]:focus-visible {
 .route-icon { flex-shrink: 0; color: var(--ui-primary); }
 .route-identity > svg { width: 2.25rem; height: 2.25rem; padding: .49rem; border-radius: .6rem; background: var(--ui-selected-bg); }
 .route-identity { gap: .7rem; }
+.route-identity [data-icon="SSH"] { color: var(--ui-muted); background: var(--ui-surface-hover); }
+@media (prefers-color-scheme: light) {
+    .route-identity [data-icon="WireGuard"] { color: #7353a9; background: #f3edfe; }
+    .route-identity :is([data-icon="SOCKS5"], [data-icon="HTTP"]) { color: #176875; background: #e5f6f7; }
+}
 .route-chip { display: inline-flex; align-items: center; gap: .3rem; padding: .22rem .5rem; border-radius: .45rem; color: var(--ui-muted); background: var(--ui-surface-hover); font-size: .79rem; font-weight: 600; vertical-align: middle; }
 .route-enabled, .route-verified { color: var(--ui-success-text); background: var(--ui-success-bg); }
 .route-unavailable, .route-failed { color: var(--ui-warning-text); background: var(--ui-warning-bg); }
@@ -2516,7 +2526,7 @@ input[type="file"]:focus-visible {
     .route-trail { flex-direction: column; gap: 2rem; }
     .route-trail li { flex: auto; }
     .route-trail li + li::before, [dir=rtl] .route-trail li + li::before { content: '↓'; top: -1rem; inset-inline-start: 50%; }
-    .route-filters > input { flex-basis: 100%; }
+    .route-search { flex-basis: 100%; }
     .route-filters > select { flex: 1 1 40%; min-width: 0; }
     .route-pages { padding: .8rem; }
     .relay-management .summary-grid, .relay-management .target-fields-grid { grid-template-columns: minmax(0,1fr); }

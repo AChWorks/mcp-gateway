@@ -1,5 +1,6 @@
-<svg class="route-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<svg class="route-icon" data-icon="{{ $icon }}" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     @switch($icon)
+        @case('search') <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/> @break
         @case('SSH') <path d="m4 6 6 6-6 6m8 0h8"/> @break
         @case('test') <path d="M2 12h5l3-9 4 18 3-9h5"/> @break
         @case('WireGuard') <path d="M12 2 3 6q0 12 9 16 9-4 9-16zm-4 10 3 3 5-6"/> @break

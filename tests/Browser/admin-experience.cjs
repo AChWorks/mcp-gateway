@@ -1841,6 +1841,9 @@ async function connectionRelays(browser) {
 
         await page.goto(base + '/admin/settings/connection-relays');
         const filter = page.locator('[data-route-filters]');
+        assert.ok(await filter.locator('input').evaluate(input =>
+            Math.abs(input.offsetWidth - input.parentElement.clientWidth) <= 1),
+            'Relay search fills the available space beside the filters');
         await filter.locator('input').fill('Two-command');
         await filter.locator('input').press('Enter');
         await page.waitForURL(/search=Two-command/);

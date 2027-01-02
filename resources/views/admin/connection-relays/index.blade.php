@@ -30,7 +30,10 @@
 <section class="panel panel-wide route-panel" aria-labelledby="relay-list-heading">
     <h2 class="sr-only" id="relay-list-heading">{{ __('Registered Relays') }}</h2>
     <form method="get" action="{{ route('admin.connection-relays.index') }}" class="route-filters" data-route-filters>
-        <input name="search" aria-label="{{ __('Search Relays') }}" type="search" maxlength="160" placeholder="{{ __('Search by name, protocol or upstream Relay') }}" value="{{ $filters['search'] ?? '' }}">
+        <div class="route-search">
+            @include('admin.route-icon', ['icon' => 'search'])
+            <input name="search" aria-label="{{ __('Search Relays') }}" type="search" maxlength="160" placeholder="{{ __('Search by name, protocol or upstream Relay') }}" value="{{ $filters['search'] ?? '' }}">
+        </div>
         <select name="protocol" aria-label="{{ __('Protocol') }}">
             <option value="">{{ __('All protocols') }}</option>
             @foreach ($protocols as $label)
