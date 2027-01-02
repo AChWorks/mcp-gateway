@@ -71,7 +71,7 @@ final class TargetController extends Controller
         $needsReview = $request->boolean('needs_review');
 
         $pageData = $inventory->adminPage($user, $page, $search, $state, $connectorType, needsReview: $needsReview,
-            route: $validated['route'] ?? null, check: $validated['check'] ?? null, compact: true);
+            route: $validated['route'] ?? null, check: $validated['check'] ?? null, pageSize: InventoryPageSize::resolve($request, 'targets'));
         $presentations = $connectorAdmin->inventory($pageData['items']);
         $pageIds = array_map(static fn (Target $target): string => (string) $target->getKey(), $pageData['items']);
         // Page-only presentation, using the same scoped permission policy as

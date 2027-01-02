@@ -632,6 +632,19 @@
     }
 
     function init(root = document) {
+        root.querySelectorAll('[data-guidance-examples][hidden]').forEach(box => {
+            const field = box.closest('.field').querySelector('textarea');
+            const select = box.querySelector('select');
+            const button = box.querySelector('button');
+            box.hidden = false;
+            select.addEventListener('change', () => { button.disabled = !select.value; });
+            button.addEventListener('click', () => {
+                if (!select.value || (field.value.trim() && !window.confirm('Replace current AI guidance with this example?'))) return;
+                field.value = select.value;
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+                field.focus();
+            });
+        });
         initRouteInventory(root);
         initEnrollment(root);
         initSshEnrollment(root);

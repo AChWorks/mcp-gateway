@@ -2533,3 +2533,7 @@ input[type="file"]:focus-visible {
     .route-grid .route-chip { font-size: .74rem; padding-inline: .35rem; }
     .route-grid .route-actions { justify-content: space-between; }
 }
+
+.guidance-examples:not([hidden]) { display: flex; flex-wrap: wrap; gap: .5rem; }
+.guidance-examples select { flex: 1 1 14rem; min-width: 0; max-width: 100%; }
+.target-action-confirm summary .route-icon { display: block; color: inherit; }

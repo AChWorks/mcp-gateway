@@ -57,7 +57,7 @@ final class TargetInventory
         ?string $connectionState = null,
         ?string $connectorType = null,
         bool $needsReview = false,
-        ?string $route = null, ?string $check = null, bool $compact = false,
+        ?string $route = null, ?string $check = null, ?int $pageSize = null,
     ): array {
         $page = max(1, $page);
         $search = $this->search($search);
@@ -109,8 +109,8 @@ final class TargetInventory
             $this->review->apply($query);
         }
 
-        $perPage = $compact ? 8 : self::ADMIN_PAGE_SIZE;
-        $total = $compact ? (clone $query)->count() : null;
+        $perPage = $pageSize ?? self::ADMIN_PAGE_SIZE;
+        $total = $pageSize !== null ? (clone $query)->count() : null;
         if ($total !== null) {
             $page = min($page, max(1, (int) ceil($total / $perPage)));
         }

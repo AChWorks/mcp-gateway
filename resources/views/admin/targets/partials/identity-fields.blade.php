@@ -17,6 +17,7 @@
                 </div>
                 <div class="field target-span-all">
                     <label for="ai_guidance">{{ __('AI guidance (optional)') }}</label>
+                    @include('admin.targets.partials.guidance-examples')
                     <textarea id="ai_guidance" name="ai_guidance" rows="3"
                         maxlength="{{ \App\Domain\Targets\Target::AI_GUIDANCE_MAX_LENGTH }}" autocomplete="off"
                         placeholder="{{ __('Example: This is a production server. Explain risks and ask before making changes.') }}" @error('ai_guidance') aria-invalid="true" @enderror aria-describedby="ai_guidance_help{{ $errors->has('ai_guidance') ? ' ai_guidance-error' : '' }}">{{ old('ai_guidance') }}</textarea>

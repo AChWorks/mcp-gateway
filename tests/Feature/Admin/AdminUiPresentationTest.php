@@ -1196,8 +1196,8 @@ final class AdminUiPresentationTest extends TestCase
         for ($i = 2; $i <= 50; $i++) {
             $seed($i);
         }
-        $pageQueries = $render(8);
-        self::assertSame($singleQueries, $pageQueries, "Inventory rendered 1 row using $singleQueries queries and 8 rows using $pageQueries queries.");
+        $pageQueries = $render(25);
+        self::assertSame($singleQueries, $pageQueries, "Inventory rendered 1 row using $singleQueries queries and 25 rows using $pageQueries queries.");
     }
 
     public function test_inventory_pause_controls_preserve_selected_scope_and_each_deny_layer(): void
