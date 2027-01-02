@@ -14,7 +14,7 @@ final readonly class TargetHealthAdmin
 
     /**
      * @param  list<Target>  $targets
-     * @return array<string,array{route_unavailable:bool,checks:list<array{kind:string,label:string,time:?string,error:?string,history:?string,tone:string}>,attention:bool}>
+     * @return array<string,array{route_unavailable:bool,status:string,observed:?string,checks:list<array{kind:string,label:string,time:?string,error:?string,history:?string,tone:string}>,attention:bool}>
      */
     public function forTargets(array $targets): array
     {
@@ -23,7 +23,10 @@ final readonly class TargetHealthAdmin
         }
         $ids = array_map(static fn (Target $target): string => (string) $target->getKey(), $targets);
         $rows = DB::table('target_check_evidence')->whereIn('target_record_id', $ids)->get()->groupBy('target_record_id');
-        $unavailable = array_fill_keys($this->routes->unavailable()->whereIn('targets.id', $ids)->pluck('targets.id')->all(), true);
+        $unavailable = array_fill_keys($this->routes->forInventory($ids,
+            array_any($targets, static fn (Target $target): bool => $target->relay_record_id !== null),
+            array_any($targets, static fn (Target $target): bool => $target->connector_type === 'generic_mcp')
+        )->whereIn('targets.id', $ids)->pluck('targets.id')->all(), true);
         $arvanIds = array_map(static fn (Target $target): string => (string) $target->getKey(),
             array_filter($targets, static fn (Target $target): bool => $target->connector_type === 'arvancloud'));
         $probePaths = $arvanIds === [] ? [] : DB::table('arvan_api_target_configs')->whereIn('target_record_id', $arvanIds)->pluck('probe_path', 'target_record_id')->all();
@@ -71,7 +74,9 @@ final readonly class TargetHealthAdmin
                 ];
                 $failure = $failure || $failed;
             }
-            $result[$target->target_id] = ['route_unavailable' => $routeUnavailable, 'checks' => $checks,
+            $times = array_column(array_filter($checks, static fn (array $check): bool => $check['time'] !== null), 'time');
+            $status = $routeUnavailable ? 'unavailable' : ($failure ? 'failed' : ($times ? 'verified' : 'unverified'));
+            $result[$target->target_id] = ['status' => $status, 'observed' => $times ? max($times) : null, 'route_unavailable' => $routeUnavailable, 'checks' => $checks,
                 'attention' => $failure || $routeUnavailable];
         }
 

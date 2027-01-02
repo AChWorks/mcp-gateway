@@ -4,7 +4,7 @@
         <button class="button button-secondary" type="submit">{{ __('Test Relay connection') }}</button>
     </form>
 </div>
-<details class="target-help-details" @if ($errors->any() && old('relay_action_id') === (string) $relay->id && old('relay_action') === 'reveal') open @endif>
+<details name="relay-action" class="target-help-details" @if ($errors->any() && old('relay_action_id') === (string) $relay->id && old('relay_action') === 'reveal') open @endif>
     <summary>{{ __('View and edit configuration') }}</summary>
     <form method="post" class="form-stack" action="{{ route('admin.connection-relays.reveal', $relay) }}" autocomplete="off" data-turbo="false">
         @csrf

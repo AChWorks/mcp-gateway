@@ -7,6 +7,7 @@ use App\Application\Targets\ConnectionRelayAdministration;
 use App\Application\Targets\SshTargetConnectionException;
 use App\Application\Targets\SshTargetConnectionService;
 use App\Application\Targets\SshTargetRegistration;
+use App\Application\Targets\TargetCheckEvidence;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Application\Targets\TargetTransportBinding;
 use App\Domain\Targets\Target;
@@ -98,7 +99,7 @@ final class ConnectionRelayAdminTest extends TestCase
         $first = $add(1, null);
         $second = $add(2, $first);
         $third = $add(3, $second);
-        $this->get($path)->assertOk()->assertSee('Via Relay')->assertSee('Upstream unavailable');
+        $this->get($path.'?manage='.$third->id)->assertOk()->assertSee('Via Relay')->assertSee('Upstream unavailable');
         $fields = ['relay_id' => 'hop-1', 'local_socks_port' => 46401, 'current_password' => self::PASSWORD, 'relay_revision' => 1] + $this->relayFields();
         foreach ([$first->id, $third->id, (string) Str::ulid()] as $id) {
             $this->put($path.'/'.$first->id, ['via_relay_id' => $id] + $fields)->assertSessionHasErrors('via_relay_id');
@@ -159,7 +160,7 @@ final class ConnectionRelayAdminTest extends TestCase
         self::assertStringStartsWith('-----BEGIN OPENSSH PRIVATE KEY-----',
             app(ConnectionRelayOnboarding::class)->privateKey($relay));
 
-        $this->get('/admin/settings/connection-relays')->assertOk()
+        $this->get('/admin/settings/connection-relays?manage='.$relay->id)->assertOk()
             ->assertSee('Two-command Relay setup')
             ->assertSee('On the intermediary Relay server')
             ->assertSee('On the Gateway server')
@@ -198,7 +199,7 @@ final class ConnectionRelayAdminTest extends TestCase
         $this->post($route, ['relay_revision' => 999, 'current_password' => self::PASSWORD])
             ->assertSessionHasErrors('relay_revision');
         self::assertNull($relay->fresh()->login_public_key);
-        $this->get('/admin/settings/connection-relays')->assertOk()
+        $this->get('/admin/settings/connection-relays?manage='.$relay->id)->assertOk()
             ->assertSee('Prepare the two complete setup commands');
         $this->post($route, ['relay_revision' => 1, 'current_password' => self::PASSWORD])
             ->assertSessionHasNoErrors();
@@ -207,7 +208,7 @@ final class ConnectionRelayAdminTest extends TestCase
         $this->post($route, ['relay_revision' => 1, 'current_password' => self::PASSWORD])
             ->assertSessionHasNoErrors();
         self::assertSame($first, $relay->fresh()->login_public_key, 'Repeat setup must not rotate the key.');
-        $this->get('/admin/settings/connection-relays')->assertOk()
+        $this->get('/admin/settings/connection-relays?manage='.$relay->id)->assertOk()
             ->assertSee('gateway:relay-install')->assertDontSee('BEGIN OPENSSH PRIVATE KEY');
     }
 
@@ -298,11 +299,11 @@ SH
         $html = $this->get($location ?? '/admin/settings/connection-relays')->assertOk()->getContent();
 
         self::assertMatchesRegularExpression(
-            '/<details class="target-help-details"\s+open\s*>\s*<summary>Edit Relay connection<\/summary>/',
+            '/<details name="relay-action" class="target-help-details"\s+open\s*>\s*<summary>Edit Relay connection<\/summary>/',
             $html,
         );
         self::assertMatchesRegularExpression(
-            '/<details class="target-help-details"\s*>\s*<summary>Delete Relay<\/summary>/',
+            '/<details name="relay-action" class="target-help-details"\s*>\s*<summary>Delete Relay<\/summary>/',
             $html,
         );
     }
@@ -334,7 +335,7 @@ SH
             foreach (['rename' => 'Rename Relay', 'edit' => 'Edit Relay connection', 'delete' => 'Delete Relay'] as $candidate => $summary) {
                 $opening = $candidate === $action ? '\s+open' : '';
                 self::assertMatchesRegularExpression(
-                    '/<details class="target-help-details"'.$opening.'\s*>\s*<summary>'
+                    '/<details name="relay-action" class="target-help-details"'.$opening.'\s*>\s*<summary>'
                         .preg_quote($summary, '/').'<\/summary>/',
                     $html,
                     $action.' error must reveal its own panel, not '.$candidate,
@@ -908,6 +909,71 @@ SH
             'current_password' => self::PASSWORD,
         ])->assertSessionHasErrors('route_revision');
         self::assertSame(1, $target->fresh()->transport_revision);
+    }
+
+    public function test_route_inventory_tracks_chain_evidence_and_scoped_access_without_leaking_settings(): void
+    {
+        $this->actingAs($this->user('owner'));
+        $relay = $this->readyRelay();
+        $target = app(SshTargetRegistration::class)->register(
+            'route-test', 'Path example', '1.1.1.1', 22, 'deploy', $this->publicKey(), 'password', 'ssh-secret', null,
+            connectionRelayId: 'iran-1',
+        );
+        $first = ConnectionRelay::query()->create(['relay_id' => 'first', 'display_name' => 'Entry node', 'local_socks_port' => 46782] + $this->relayFields());
+        DB::table('connection_relays')->where('id', $first->id)->update(['enabled' => true, 'protocol' => 'vless']);
+        DB::table('connection_relays')->where('id', $relay->id)->update(['via_relay_id' => $first->id, 'via_generation' => str_repeat('a', 32)]);
+        TargetCheckEvidence::recordLocked($target, TargetCheckEvidence::SSH_LOGIN);
+        $url = '/admin/targets/route-test';
+        $this->get('/admin/targets?search=Entry&route=relay&check=verified')->assertOk()->assertSee('Path example')
+            ->assertSee('Iran shared relay · SSH · 2 hops')->assertSee('Verified')->assertDontSee('ssh-secret');
+        $this->get($url)->assertOk()->assertSeeInOrder(['Connection route', 'Entry node', 'VLESS', 'Iran shared relay', 'Path example'])
+            ->assertDontSee('Direct public SSH TCP')->assertSee('deploy@1.1.1.1:22')->assertDontSee('ssh-secret');
+        $this->get('/admin/settings/connection-relays?manage='.$relay->id)->assertOk()->assertSee('Path example');
+        DB::table('connection_relays')->where('id', $relay->id)->update(['via_relay_id' => (string) Str::ulid()]);
+        $this->get('/admin/targets?check=verified')->assertOk()->assertDontSee('Path example');
+        $this->get($url)->assertOk()->assertSee('Incomplete Relay chain')->assertSee('Route unavailable');
+        DB::table('connection_relays')->where('id', $relay->id)->update(['via_relay_id' => $first->id]);
+        TargetCheckEvidence::recordLocked($target, TargetCheckEvidence::SSH_LOGIN, 'connection_timeout');
+        $this->get('/admin/targets?check=failed')->assertOk()->assertSee('Check failed')->assertSee('connection_timeout');
+        $this->get('/admin/targets?check=verified')->assertOk()->assertDontSee('Path example');
+        DB::table('connection_relays')->where('id', $relay->id)->update(['via_generation' => null]);
+        $this->get('/admin/targets?check=unavailable')->assertOk()->assertSee('Route unavailable')->assertSee('Iran shared relay');
+        $this->get($url)->assertOk()->assertSee('Route unavailable')->assertDontSee('Direct public SSH TCP');
+
+        $viewer = $this->user('viewer');
+        DB::table('user_target_access')->insert(['user_id' => $viewer->id, 'target_record_id' => $target->id, 'allowed' => true]);
+        $this->actingAs($viewer);
+        $this->get('/admin/targets?route=relay')->assertOk()->assertSee('Path example')->assertDontSee('Iran shared relay');
+        $this->get('/admin/targets?search=Entry')->assertOk()->assertDontSee('Path example');
+        $this->get($url)->assertOk()->assertSee('Relay')->assertDontSee('Entry node')->assertDontSee('Iran shared relay');
+
+        TargetCheckEvidence::recordLocked($target, TargetCheckEvidence::SSH_LOGIN);
+        DB::table('targets')->where('id', $target->id)->update(['relay_record_id' => null, 'transport_revision' => 2]);
+        $this->get('/admin/targets?route=direct&check=unverified')->assertOk()->assertSee('Path example')->assertSee('Historical check: Succeeded');
+        $this->get($url)->assertOk()->assertSee('Direct public SSH TCP')->assertSee('No current result');
+    }
+
+    public function test_relay_inventory_filters_and_paginates_before_opening_a_single_drawer(): void
+    {
+        $this->actingAs($this->user('owner'));
+        for ($i = 1; $i <= 10; $i++) {
+            $relay = ConnectionRelay::query()->create(['relay_id' => 'relay-'.$i, 'display_name' => sprintf('Lab %02d', $i), 'local_socks_port' => 47000 + $i] + $this->relayFields());
+        }
+        $url = '/admin/settings/connection-relays?search=Lab&protocol=SSH&status=disabled';
+        $this->get($url)->assertOk()->assertSee('1–8 of 10')->assertSee('Manage Lab 08')->assertDontSee('Manage Lab 09')->assertDontSee('Rename Relay');
+        $this->get($url.'&page=2&manage='.$relay->id)->assertOk()->assertSee('9–10 of 10')
+            ->assertSee('Manage Lab 09')->assertDontSee('Manage Lab 01')->assertSee('relay-name-'.$relay->id);
+        $this->get('/admin/settings/connection-relays?status=enabled')->assertOk()->assertSee('No matching Relays');
+
+        $location = $url.'&page=2&manage='.$relay->id;
+        $failure = $this->from($location)->put('/admin/settings/connection-relays/'.$relay->id.'/name', [
+            'relay_action' => 'rename', 'relay_action_id' => $relay->id, 'display_name' => 'New name',
+            'current_password' => 'wrong-secret', 'relay_revision' => $relay->refresh()->lifecycle_revision,
+        ])->assertSessionHasErrors('current_password');
+        $html = $this->get($failure->headers->get('Location'))->assertOk()
+            ->assertSeeInOrder(['<dialog ', 'data-admin-feedback', 'Rename Relay', '</dialog>'], false)
+            ->assertDontSee('wrong-secret')->getContent();
+        self::assertSame(1, substr_count($html, 'data-admin-feedback'));
     }
 
     private function readyRelay(): ConnectionRelay

@@ -3,19 +3,33 @@
 @section('title', __('Target details'))
 
 @section('content')
+@php($endpoint = isset($sshConfig) ? $sshConfig->endpoint()->destinationLabel() : $path['endpoint'])
 <div class="page-heading">
     <div>
-        <div class="eyebrow">{{ __('Target details') }}</div>
-        <h1>{{ $target->display_name }}</h1>
-        <p class="muted">{{ __('Local Target identity and non-secret connector information. Credentials are never displayed.') }}</p>
+        <a class="route-link" href="{{ route('admin.targets.index') }}">‹ {{ __('Back to Targets') }}</a>
+        <div class="route-kind"><h1>{{ $target->display_name }}</h1> <span class="route-chip">{{ $connectorUi?->label ?? __('Unsupported connector') }}</span></div>
+        @if ($endpoint)
+            <code class="small-code">{{ $endpoint }}</code>
+        @endif
     </div>
     <div class="filter-actions">
         @canany(['targets.update', 'targets.configure'], $target)
             <a class="button button-secondary" href="{{ route('admin.targets.edit', ['target' => $target->target_id]) }}">{{ __('Edit Target') }}</a>
         @endcanany
-        <a href="{{ route('admin.targets.index') }}">{{ __('Back to Targets') }}</a>
+        @if (isset($sshConfig) && $sshHasCredential)
+                @if (! $target->operations_paused)
+                @can('targets.test', $target)
+                    <form method="post" action="{{ route('admin.targets.test', ['target' => $target->target_id]) }}">
+                        @csrf
+                        <button class="button button-primary" type="submit">{{ __('Verify SSH host and login') }}</button>
+                    </form>
+                @endcan
+                @endif
+        @endif
     </div>
 </div>
+
+@include('admin.targets.connection-route')
 
 <section class="panel panel-wide target-recovery-panel" aria-labelledby="target-recovery-title">
     <div class="section-heading">
@@ -55,7 +69,7 @@
     <p role="status"><strong>{{ $target->operations_paused ? __('Paused') : __('Enabled') }}</strong>
         — {{ $target->operations_paused
             ? __('New Gateway operations against this Target are blocked. Stored connection, credentials, grants and existing remote Jobs are preserved; running Jobs are not stopped.')
-            : __('This Target can accept new authorized Gateway operations. Connection status is shown separately below.') }}
+            : __('This Target can accept new authorized Gateway operations. Connection status is shown separately above.') }}
     </p>
     @can('targets.operations.manage', $target)
         <form method="post" action="{{ route('admin.targets.operations.update', ['target' => $target->target_id]) }}">

@@ -24,6 +24,52 @@ final class ConnectionRelay extends Model
         return $this->protocol !== null;
     }
 
+    public function protocolLabel(): string
+    {
+        return match ($this->protocol) {
+            null => 'SSH', 'socks' => 'SOCKS5', 'hysteria' => 'Hysteria2',
+            'wireguard' => 'WireGuard', 'vmess' => 'VMess', 'shadowsocks' => 'Shadowsocks',
+            'trojan' => 'Trojan', default => strtoupper($this->protocol),
+        };
+    }
+
+    /** @param array<string,true> $unavailable */
+    public function routingStatus(array $unavailable = []): string
+    {
+        return ! $this->enabled ? 'disabled' : ($this->available() && ! isset($unavailable[$this->id]) ? 'enabled' : 'unavailable');
+    }
+
+    /**
+     * Resolve stored upstream links without probing the network. A dangling
+     * reference or cycle cannot be rescued by a stale generation marker.
+     *
+     * @param  iterable<self>  $relays
+     * @return array<string,true>
+     */
+    public static function unavailablePaths(iterable $relays): array
+    {
+        $byId = collect($relays)->keyBy('id');
+        $resolved = [];
+        foreach ($byId as $relay) {
+            $id = $relay->id;
+            $seen = [];
+            while ($id !== null && ! isset($resolved[$id]) && ! isset($seen[$id])) {
+                $seen[$id] = true;
+                $item = $byId->get($id);
+                if (! $item?->available()) {
+                    break;
+                }
+                $id = $item->via_relay_id;
+            }
+            $unavailable = $id !== null && ($resolved[$id] ?? true);
+            foreach ($seen as $key => $_) {
+                $resolved[$key] = $unavailable;
+            }
+        }
+
+        return array_filter($resolved);
+    }
+
     public function available(): bool
     {
         return $this->enabled && ($this->via_relay_id === null || $this->via_generation !== null);

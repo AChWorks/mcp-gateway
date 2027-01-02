@@ -236,6 +236,11 @@ verify_target_banner 47532
 sudo systemctl is-enabled --quiet "$unit"
 echo 'PASS: two host commands, service ownership, conflicts, idempotency, restart, update.'
 
+# The install and conflict cases can consume most of the parent unit's
+# start burst on fast runners. Start the multi-hop cases with a fresh
+# counter on this disposable parent only, before injecting any faults.
+sudo systemctl reset-failed "$unit"
+
 # Two registrations and distinct keys on the isolated onboarding daemon.
 # Stopping only the first unit must take down the downstream listener.
 ! sudo test -e "/etc/systemd/system/$hop_unit" && ! sudo test -e "$identity_dir-hop" || exit 2

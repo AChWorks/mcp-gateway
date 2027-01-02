@@ -9,6 +9,8 @@ use App\Domain\Targets\TargetConnectionState;
 use App\Infrastructure\Connectors\SshDirect\SshTargetConfig;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 
 final class TargetInventory
@@ -17,6 +19,7 @@ final class TargetInventory
         private readonly AccessControl $access,
         private readonly TargetConnectorRegistry $connectors,
         private readonly TargetReview $review,
+        private readonly TargetRouteAvailability $availability,
     ) {}
 
     public const ADMIN_PAGE_SIZE = 50;
@@ -25,8 +28,14 @@ final class TargetInventory
 
     public const MCP_MAX_LIMIT = 100;
 
-    // Bounded left join instead of one extra eager-load query per inventory
-    // page. Never select pinned host keys or credential payloads in lists.
+    public const ADMIN_ENDPOINTS = [
+        'wp_ai_bridge' => ['wp_ai_bridge_target_configs', 'base_url'],
+        'generic_rest' => ['generic_rest_target_configs', 'base_url'],
+        'arvancloud' => ['arvan_api_target_configs', 'base_url'],
+        'generic_mcp' => ['generic_mcp_target_configs', 'endpoint_url'],
+    ];
+
+    // Never select pinned host keys or credential payloads in lists.
     private const SSH_COLUMNS = [
         'sshc.host as ssh_cfg_host',
         'sshc.port as ssh_cfg_port',
@@ -39,7 +48,7 @@ final class TargetInventory
     ];
 
     /**
-     * @return array{items:list<Target>,page:int,per_page:int,has_more:bool}
+     * @return array{items:list<Target>,page:int,per_page:int,has_more:bool,total:?int}
      */
     public function adminPage(
         User $user,
@@ -48,6 +57,7 @@ final class TargetInventory
         ?string $connectionState = null,
         ?string $connectorType = null,
         bool $needsReview = false,
+        ?string $route = null, ?string $check = null, bool $compact = false,
     ): array {
         $page = max(1, $page);
         $search = $this->search($search);
@@ -64,19 +74,54 @@ final class TargetInventory
             GatewayPermission::TargetsView,
         );
 
-        $this->applyFilters($query, $search, $connectionState, $connectorType);
+        $this->applyFilters($query, $search, $connectionState, $connectorType, $user);
+        if ($route !== null) {
+            $private = DB::table('generic_mcp_target_configs')->where('transport', '!=', 'https')->select('target_record_id');
+            match ($route) {
+                default => throw new InvalidArgumentException('Unknown route filter.'),
+                'relay' => $query->whereNotNull('relay_record_id'),
+                'reverse' => $query->whereNotNull('reverse_listener_port'),
+                'private' => $query->whereIn('id', $private),
+                'direct' => $query->whereNull('relay_record_id')->whereNull('reverse_listener_port')->whereNotIn('id', $private),
+            };
+        }
+        if ($check !== null) {
+            $unavailable = $this->availability->forInventory((clone $query)->select('targets.id'));
+        }
+        if ($check === 'unavailable') {
+            $query->whereIn('targets.id', $unavailable);
+        } elseif ($check !== null) {
+            $query->whereNotIn('targets.id', $unavailable);
+            $current = TargetCheckEvidence::currentObservations()
+                ->where(fn ($slot) => $slot->where('kind', '!=', TargetCheckEvidence::REST_AUTH)
+                    ->orWhereIn('target_record_id', DB::table('generic_rest_target_configs')->select('target_record_id')
+                        ->where('auth_mode', '!=', 'user_oauth')->whereNotNull('probe_path')))
+                ->where(fn ($slot) => $slot->where('kind', '!=', TargetCheckEvidence::ARVAN_AUTH)
+                    ->orWhereIn('target_record_id', DB::table('arvan_api_target_configs')->select('target_record_id')->whereNotNull('probe_path')));
+            match ($check) {
+                default => throw new InvalidArgumentException('Unknown check filter.'),
+                'failed' => $query->whereExists($current->whereNotNull('error_code')),
+                'verified' => $query->whereNotExists((clone $current)->whereNotNull('error_code'))->whereExists($current),
+                'unverified' => $query->whereNotExists($current),
+            };
+        }
         if ($needsReview) {
             $this->review->apply($query);
         }
 
+        $perPage = $compact ? 8 : self::ADMIN_PAGE_SIZE;
+        $total = $compact ? (clone $query)->count() : null;
+        if ($total !== null) {
+            $page = min($page, max(1, (int) ceil($total / $perPage)));
+        }
         $rows = $query
             ->orderBy('display_name')
             ->orderBy('target_id')
-            ->offset(($page - 1) * self::ADMIN_PAGE_SIZE)
-            ->limit(self::ADMIN_PAGE_SIZE + 1)
+            ->offset(($page - 1) * $perPage)
+            ->limit($perPage + 1)
             ->get();
-        $hasMore = $rows->count() > self::ADMIN_PAGE_SIZE;
-        $pageRows = $rows->take(self::ADMIN_PAGE_SIZE)->values();
+        $hasMore = $rows->count() > $perPage;
+        $pageRows = $rows->take($perPage)->values();
 
         if ($pageRows->isEmpty()) {
             $items = [];
@@ -116,8 +161,8 @@ final class TargetInventory
 
         return [
             'items' => $items,
-            'page' => $page,
-            'per_page' => self::ADMIN_PAGE_SIZE,
+            'page' => $page, 'total' => $total,
+            'per_page' => $perPage,
             'has_more' => $hasMore,
         ];
     }
@@ -188,6 +233,19 @@ final class TargetInventory
         ];
     }
 
+    /** @return list<string> */
+    private function matchingRelays(string $search): array
+    {
+        $matches = DB::table('connection_relays')->where('display_name', 'like', '%'.$search.'%')->pluck('id')->all();
+        $next = $matches;
+        while ($next !== []) {
+            $next = array_values(array_diff(DB::table('connection_relays')->whereIn('via_relay_id', $next)->pluck('id')->all(), $matches));
+            array_push($matches, ...$next);
+        }
+
+        return $matches;
+    }
+
     /** @return Builder<Target> A local, current-principal-scoped discovery query, without remote I/O. */
     public function discoveryQuery(User $user, ?string $search = null, ?string $connectorType = null): Builder
     {
@@ -198,13 +256,24 @@ final class TargetInventory
     }
 
     /** @param Builder<Target> $query */
-    private function applyFilters(Builder $query, ?string $search, ?string $connectionState, ?string $connectorType): void
+    private function applyFilters(Builder $query, ?string $search, ?string $connectionState, ?string $connectorType, ?User $admin = null): void
     {
         if ($search !== null) {
             [$lookupHost, $lookupPort, $lookupUsername] = $this->sshLookup($search);
-            $query->where(function (Builder $query) use ($search, $lookupHost, $lookupPort, $lookupUsername): void {
+            $query->where(function (Builder $query) use ($search, $lookupHost, $lookupPort, $lookupUsername, $admin): void {
+                if ($admin !== null) {
+                    foreach (self::ADMIN_ENDPOINTS as [$table,$column]) {
+                        $query->orWhereIn('targets.id', DB::table($table)->select('target_record_id')->where($column, 'like', '%'.$search.'%'));
+                    }
+                    $query->orWhere(function (Builder $paths) use ($admin, $search): void {
+                        if (! Gate::allows(GatewayPermission::SecurityManage->value)) {
+                            $paths->whereIn('targets.id', $this->access->scopeTargets(Target::query(), $admin, GatewayPermission::TargetsConfigure)->select('id'));
+                        }
+                        $paths->whereIn('relay_record_id', $this->matchingRelays($search));
+                    });
+                }
                 $query
-                    ->where('display_name', 'like', '%'.$search.'%')
+                    ->orWhere('display_name', 'like', '%'.$search.'%')
                     ->orWhere('target_id', 'like', '%'.$search.'%')
                     // An authorized local lookup, no DNS/network/credential access.
                     // Same-IP accounts remain distinct and require explicit target_id.

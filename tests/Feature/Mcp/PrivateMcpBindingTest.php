@@ -6,6 +6,7 @@ use App\Application\Access\AccessControl;
 use App\Application\Access\UserAccessManager;
 use App\Application\Targets\GenericMcpOperations;
 use App\Application\Targets\SshTargetRegistration;
+use App\Application\Targets\TargetCheckEvidence;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Access\GatewayPermission;
 use App\Domain\Targets\Target;
@@ -91,9 +92,15 @@ final class PrivateMcpBindingTest extends TestCase
         self::assertSame($configuration->ssh_binding, app(PrivateMcpBinding::class)->current($configuration)->fingerprint());
         self::assertFalse(app(AccessControl::class)->allows($consumer, GatewayPermission::SshCommandRun, $parent));
 
+        TargetCheckEvidence::recordLocked($child->refresh(), 'generic_mcp_catalog');
+        $this->actingAs($owner)->get('/admin/targets?check=verified')->assertOk()->assertSee('Private service');
         // Credential/route replacement must not silently move delegated authority.
         $child->forceFill(['connection_state' => 'connected'])->save();
         DB::table('targets')->where('id', $parent->getKey())->increment('transport_revision');
+        $this->get('/admin/targets?check=verified')->assertOk()->assertDontSee('Private service');
+        $this->get('/admin/targets?check=unavailable')->assertOk()->assertSee('Private service');
+        $this->get('/admin/targets/private-service')->assertOk()->assertSee('Historical check: Succeeded')
+            ->assertSee('Route unavailable')->assertDontSee('fixture-password');
         $result = app(GenericMcpOperations::class)->catalog($owner, $child->target_id);
         self::assertSame('not_executed', $result['outcome']);
         self::assertSame('private_mcp_binding_changed', $result['error']);

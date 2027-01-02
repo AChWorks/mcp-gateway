@@ -1,3 +1,15 @@
+# MCP Gateway v3.12.1
+
+**Stable v3.12.1 — Target routes and compact Relay management**
+
+- **Targets** shows the registered endpoint, selected route, recorded checks and operation status separately. Filter by route or check result. Open **Inspect** for the ordered Relay path or the Reverse SSH setup and Gateway listener. This fixes an incorrect Direct label on relayed SSH Targets.
+- In **Connection Relays**, search by name, protocol or upstream and filter by routing status. Use **Test** on the row or **Manage** for assigned Targets, setup and password-confirmed changes.
+- These screens use saved configuration and check evidence. A successful check is not a live heartbeat. Routing, credentials and fallback behavior are unchanged.
+
+### Installation and update
+
+Use the deployment ZIP for a new installation or the update ZIP for a supported v3 installation. Back up the application, configuration, storage, keys and database together before updating. This patch adds no migration and requires no Relay service reinstall from v3.12.0. Restore the matching backup if a rollback is needed. See the [Relay guide](https://github.com/AChWorks/mcp-gateway/blob/v3.12.1/docs/CONNECTION-RELAYS.md).
+
 # MCP Gateway v3.12.0
 
 **Stable v3.12.0 — Import, edit and chain Connection Relays**

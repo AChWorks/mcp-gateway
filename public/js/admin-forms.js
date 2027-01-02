@@ -602,7 +602,37 @@
         });
     }
 
+    function initRouteInventory(root) {
+        root.querySelectorAll('[data-route-filters]').forEach(form => {
+            if (form.dataset.ready) return;
+            form.dataset.ready = 'true';
+            form.querySelector(':scope > button[type="submit"]').hidden = true;
+            form.querySelectorAll(':scope > select').forEach(select =>
+                select.addEventListener('change', () => form.requestSubmit()));
+            const search = form.querySelector('input[type="search"]');
+            search.addEventListener('search', () => {
+                if (!search.value) form.requestSubmit();
+            });
+        });
+        const add = root.querySelector('#relay-add-heading');
+        if (add) {
+            add.addEventListener('gateway:admin-reveal-fragment', () => add.toggleAttribute('data-open', true));
+        }
+        const drawer = root.querySelector('[data-relay-drawer]');
+        if (!drawer || drawer.matches(':modal')) return;
+        const close = drawer.querySelector('[data-close-drawer]');
+        const feedback = drawer.querySelector('[data-admin-feedback]');
+        drawer.close();
+        drawer.showModal();
+        drawer.addEventListener('cancel', event => {
+            event.preventDefault();
+            close.click();
+        });
+        if (feedback) feedback.focus();
+    }
+
     function init(root = document) {
+        initRouteInventory(root);
         initEnrollment(root);
         initSshEnrollment(root);
         initGenericMcpAuthentication(root);

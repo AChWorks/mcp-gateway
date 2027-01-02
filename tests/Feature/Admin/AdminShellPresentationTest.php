@@ -48,7 +48,7 @@ final class AdminShellPresentationTest extends TestCase
             $xpath = $this->xpath($html);
 
             self::assertSame('Connectivity', trim((string) $xpath->evaluate(
-                'string(//main//div[@class="page-heading"]/div[1]/div[@class="eyebrow"])',
+                'string(//main//div[contains(@class,"page-heading")]/div[1]/div[@class="eyebrow"])',
             )), $url);
             self::assertSame(1, (int) $xpath->evaluate(
                 'count(//section[@aria-labelledby="nav-connectivity-title"]//a[@aria-current="page"])',
