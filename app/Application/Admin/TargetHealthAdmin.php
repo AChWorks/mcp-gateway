@@ -14,7 +14,7 @@ final readonly class TargetHealthAdmin
 
     /**
      * @param  list<Target>  $targets
-     * @return array<string,array{route_unavailable:bool,checks:list<array{kind:string,label:string,time:?string,error:?string,history:?string,tone:string}>,attention:bool}>
+     * @return array<string,array{route_unavailable:bool,status:string,observed:?string,checks:list<array{kind:string,label:string,time:?string,error:?string,history:?string,tone:string}>,attention:bool}>
      */
     public function forTargets(array $targets): array
     {
@@ -71,7 +71,9 @@ final readonly class TargetHealthAdmin
                 ];
                 $failure = $failure || $failed;
             }
-            $result[$target->target_id] = ['route_unavailable' => $routeUnavailable, 'checks' => $checks,
+            $times = array_column(array_filter($checks, static fn (array $check): bool => $check['time'] !== null && (! $failure || $check['error'] !== null)), 'time');
+            $status = $routeUnavailable ? 'unavailable' : ($failure ? 'failed' : ($times ? 'verified' : 'unverified'));
+            $result[$target->target_id] = ['status' => $status, 'observed' => $times ? max($times) : null, 'route_unavailable' => $routeUnavailable, 'checks' => $checks,
                 'attention' => $failure || $routeUnavailable];
         }
 

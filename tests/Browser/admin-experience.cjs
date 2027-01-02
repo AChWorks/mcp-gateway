@@ -79,7 +79,7 @@ async function assertCenteredFrame(page, path) {
             headingStart: heading ? start(heading) : null,
             contentLeft: mainBox.left + parseFloat(style.paddingLeft),
             contentRight: mainBox.right - parseFloat(style.paddingRight),
-            panels: Array.from(main.querySelectorAll(':scope > .panel')).map(panel => ({
+            panels: Array.from(main.querySelectorAll(':scope > .panel')).filter(panel => panel.getClientRects().length).map(panel => ({
                 left: rect(panel).left, right: rect(panel).right,
                 label: panel.getAttribute('aria-label') || panel.querySelector('h2')?.textContent,
             })),
@@ -463,7 +463,7 @@ async function navigation(browser) {
         await page.waitForTimeout(250);
         assert.equal(speculativeRequests, 0, 'Hover prefetched a stateful handoff path.');
         await page.locator('#fixture-no-prefetch').evaluate(element => element.remove());
-        await nav(page, 'Targets', 'Gateway Targets');
+        await nav(page, 'Targets', 'Targets');
         assert.equal(await page.evaluate(() => window.__adminExperienceSentinel), 'same-document');
         assert.match(await page.title(), /Targets/);
         assert.equal(await page.locator('.admin-nav [aria-current="page"]').innerText(), 'Targets');
@@ -489,7 +489,7 @@ async function navigation(browser) {
         const accept = async dialog => { dialogs++; await dialog.accept(); };
         page.on('dialog', accept);
         await page.evaluate(() => history.back());
-        await page.getByRole('heading', { name: 'Gateway Targets', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Targets', exact: true }).waitFor();
         page.off('dialog', accept);
         await page.goForward();
         await page.getByRole('heading', { name: 'Operational settings', exact: true }).waitFor();
@@ -563,7 +563,7 @@ async function mobileAndNative(browser) {
             } else {
                 assert.equal(await run.page.locator('#admin-navigation').isVisible(), true);
             }
-            await nav(run.page, 'Targets', 'Gateway Targets');
+            await nav(run.page, 'Targets', 'Targets');
             assert.equal(await run.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
             let sharedFrame;
             for (const path of ['/admin/users/create', '/admin/operations', '/admin/oauth-clients']) {
@@ -694,7 +694,7 @@ async function nativeFormsAndScope(browser) {
         const denied = await page.request.post(base + '/__browser__/experience-expire');
         assert.equal(denied.status(), 419);
         await page.request.get(base + '/__browser__/experience/viewer');
-        await nav(page, 'Targets', 'Gateway Targets');
+        await nav(page, 'Targets', 'Targets');
         assert.equal(await page.locator('.admin-nav').getByRole('link', { name: 'Operational settings', exact: true }).count(), 0);
         assert.equal(await page.locator('.admin-nav').getByRole('link', { name: 'Users', exact: true }).count(), 0);
         assert.equal(await page.locator('main').getByText('UI SSH build host', { exact: true }).count(), 0);
@@ -1016,7 +1016,7 @@ async function resilience(browser) {
         assert.equal(await status.innerText(), await page.locator('body').getAttribute('data-loading-message'));
         assert.equal(await page.getByRole('heading', { name: 'Gateway overview', exact: true }).isVisible(), true);
         held.resolve();
-        await page.getByRole('heading', { name: 'Gateway Targets', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Targets', exact: true }).waitFor();
         assert.equal(await page.locator('#main-content').getAttribute('aria-busy'), null);
         assert.equal(await status.innerText(), await page.title());
         assert.equal(await page.evaluate(() => window.__resilienceDocument), 'original');
@@ -1102,7 +1102,7 @@ async function networkFailure(browser) {
             && request.resourceType() === 'document' && request.isNavigationRequest());
         await page.locator('.admin-nav').getByRole('link', { name: 'Targets', exact: true }).click();
         await fallback;
-        await page.getByRole('heading', { name: 'Gateway Targets', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Targets', exact: true }).waitFor();
         assert.equal(failures, 1, 'Only the enhanced GET must be aborted.');
         assert.equal(nativeFallbacks, 1, 'Failed enhanced GET must fall back to one real native GET.');
         assert.match(page.url(), /\/admin\/targets$/);
@@ -1134,7 +1134,7 @@ async function fragmentHistory(browser) {
     const page = run.page;
     try {
         await enter(page);
-        await nav(page, 'Targets', 'Gateway Targets');
+        await nav(page, 'Targets', 'Targets');
         await nav(page, 'Operational settings', 'Operational settings');
         await enhancedTargetsReady(page);
         const field = page.locator('input[name="values[wp_response_kib]"]');
@@ -1168,7 +1168,7 @@ async function fragmentHistory(browser) {
         assert.deepEqual(reads, [], 'Section links or cancelled Back issued an unnecessary read.');
         page.once('dialog', dialog => dialog.accept());
         await page.evaluate(() => history.back());
-        await page.getByRole('heading', { name: 'Gateway Targets', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Targets', exact: true }).waitFor();
         await page.goForward();
         await page.getByRole('heading', { name: 'Operational settings', exact: true }).waitFor();
         await enhancedTargetsReady(page);
@@ -1199,7 +1199,7 @@ async function fragmentHistory(browser) {
         assert.equal(await field.inputValue(), '83');
         page.once('dialog', dialog => dialog.accept());
         await page.evaluate(() => history.back());
-        await page.getByRole('heading', { name: 'Gateway Targets', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Targets', exact: true }).waitFor();
         await page.goForward();
         await page.getByRole('heading', { name: 'Operational settings', exact: true }).waitFor();
         assert.equal(await field.inputValue(), initialValue, 'Forward restored a discarded skip-link edit.');
@@ -1273,7 +1273,7 @@ async function coherentAssetRefresh(browser) {
             && request.isNavigationRequest());
         await page.locator('.admin-nav').getByRole('link', { name: 'Targets', exact: true }).click();
         await nativeRequest;
-        await page.getByRole('heading', { name: 'Gateway Targets', exact: true }).waitFor();
+        await page.getByRole('heading', { name: 'Targets', exact: true }).waitFor();
         await page.waitForFunction(expected => getComputedStyle(document.documentElement)
             .getPropertyValue('--admin-browser-asset-refresh').trim() === expected, marker);
         const deliveredCss = await (await cssResponse).body();
@@ -1806,7 +1806,7 @@ async function connectionRelays(browser) {
                     await assertCenteredFrame(page, path);
                     const evidence = await page.evaluate(() => {
                         const main = document.querySelector('#main-content');
-                        const panels = [...main.querySelectorAll(':scope > .panel')];
+                        const panels = [...main.querySelectorAll(':scope > .panel')].filter(panel => panel.getClientRects().length);
                         const boxes = panels.map(panel => panel.getBoundingClientRect());
                         const controls = [...main.querySelectorAll('.field > input, .field > select, .field > textarea')];
                         return {
@@ -1829,19 +1829,28 @@ async function connectionRelays(browser) {
         }
 
         await page.goto(base + '/admin/settings/connection-relays');
+        const filter = page.locator('[data-route-filters]');
+        await filter.locator('input').fill('Two-command');
+        await filter.locator('input').press('Enter');
+        await page.waitForURL(/search=Two-command/);
+        assert.equal(await page.locator('.relay-grid tbody tr').count(), 1);
+        await filter.locator('[name="status"]').selectOption('enabled');
+        await page.getByText('No matching Relays', {exact:false}).first().waitFor();
+        await page.getByText('Clear filters').click();
+        await page.locator('.relay-grid tbody').waitFor();
+        const openRelay = async name => {
+            await page.goto(base + '/admin/settings/connection-relays');
+            await page.getByRole('link', {name:'Manage ' + name, exact:true}).click();
+            await page.locator('dialog[open] article').waitFor();
+        };
+        assert.equal(await page.locator('[data-relay-drawer]').count(), 0);
+        await openRelay('Iran intermediary — synthetic browser fixture');
         const enabledFixture = page.locator('article.target-subsection')
             .filter({hasText:'Iran intermediary — synthetic browser fixture'});
         assert.equal(await enabledFixture.getByText('Enabled for Targets', {exact:true}).count(), 1,
             'An enabled Relay is presented as a routing choice, not connectivity proof');
         assert.ok(await enabledFixture.getByText('Test local Relay connection', {exact:false}).count(),
             'Normal Relay Test must remain available');
-
-        const secondEnabledFixture = page.locator('article.target-subsection')
-            .filter({hasText:'Unverified enabled intermediary'});
-        assert.equal(await secondEnabledFixture.getByText('Enabled for Targets', {exact:true}).count(), 1,
-            'Enabled status is not a fabricated remote-host readiness attestation');
-        assert.ok(await secondEnabledFixture.getByText('Test local Relay connection', {exact:false}).count(),
-            'An enabled Relay uses the same normal Test action');
 
         const technical = enabledFixture.locator('details.relay-setup-details').first();
         assert.equal(await technical.evaluate(node => node.open), true,
@@ -1856,6 +1865,15 @@ async function connectionRelays(browser) {
         assert.equal(await technical.locator('textarea[readonly]').count(), 0,
             'No command may be fabricated before the legacy key is prepared');
 
+        await openRelay('Unverified enabled intermediary');
+        const secondEnabledFixture = page.locator('article.target-subsection')
+            .filter({hasText:'Unverified enabled intermediary'});
+        assert.equal(await secondEnabledFixture.getByText('Enabled for Targets', {exact:true}).count(), 1,
+            'Enabled status is not a fabricated remote-host readiness attestation');
+        assert.ok(await secondEnabledFixture.getByText('Test local Relay connection', {exact:false}).count(),
+            'An enabled Relay uses the same normal Test action');
+
+        await openRelay('Two-command onboarding browser fixture');
         const generated = page.locator('article.target-subsection')
             .filter({hasText:'Two-command onboarding browser fixture'});
         const setup = generated.locator('details.relay-setup-details');
@@ -1922,7 +1940,9 @@ async function connectionRelays(browser) {
         assert.equal(await page.evaluate(() => window.__fixtureCopiedRelayCommand), generatedCommands[0],
             'Copy Relay must copy exactly the adjacent command after its layout grouping changes');
         assert.equal(await generated.getByText('Disabled for Targets', {exact:true}).count(), 1);
-        const add = page.locator('form[action$="/settings/connection-relays"]');
+        await page.locator('[data-close-drawer]').click();
+        await page.locator('[data-relay-drawer]').waitFor({ state: 'detached' });
+        const add = page.locator('form[method="post"][action$="/settings/connection-relays"]');
         const ownerPassword = add.locator('input[name="current_password"]');
         assert.equal(await ownerPassword.count(), 1);
         assert.equal(await ownerPassword.getAttribute('data-admin-requires-intent'), '');
@@ -1939,6 +1959,7 @@ async function connectionRelays(browser) {
         page.on('dialog', accept);
         for (const draft of [false, true]) {
             await page.goto(base + '/admin/settings/connection-relays');
+            await page.locator('a[href="#relay-add-heading"]').click();
             prompts.length = 0;
             if (draft) {
                 const config = page.locator('#relay-configuration');
@@ -2022,6 +2043,7 @@ async function connectionRelays(browser) {
         assert.equal(await page.locator('#target-edit-connection-relay').inputValue(), 'ui-iran-offline');
         assert.ok(await page.getByText(/cannot be used.*Choose Direct/).count() > 0);
         await page.goto(base + '/admin/settings/connection-relays');
+        await openRelay('Unusable saved intermediary');
         const disabledFixture = page.locator('article.target-subsection')
             .filter({has:page.getByRole('heading', {name:'Unusable saved intermediary', exact:true})});
         assert.equal(await disabledFixture.count(), 1);

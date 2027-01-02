@@ -73,7 +73,10 @@ final class AdminUiPresentationTest extends TestCase
         app(ConnectionRelayOnboarding::class)->prepare($relay);
         $relay->refresh();
         $this->actingAs($this->owner());
-        $html = $this->get('/admin/settings/connection-relays')
+        $this->get('/admin/settings/connection-relays')->assertOk()
+            ->assertSee('Manage Secondary Relay')->assertSee('All protocols')->assertDontSee('gateway:relay-install')
+            ->assertDontSee('relay-toggle-password-')->assertDontSee('Rename Relay');
+        $html = $this->get('/admin/settings/connection-relays?manage='.$relay->id)
             ->assertOk()
             ->assertSee('Two-command Relay setup')
             ->assertSee('gateway:relay-install')
@@ -95,7 +98,7 @@ final class AdminUiPresentationTest extends TestCase
         $url = '/settings/connection-relays/'.$relay->getKey();
 
         self::assertSame(1, (int) $xpath->evaluate('count(//a[@href="#relay-add-heading"])'));
-        self::assertSame(1, (int) $xpath->evaluate('count(//main//section[@aria-labelledby="relay-list-heading"]//article[contains(@class,"target-subsection")])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//main//dialog[@data-relay-drawer]//article[contains(@class,"target-subsection")])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@action,"'.$url.'/name")]/input[@name="_method"][@value="PUT"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//form[contains(@action,"'.$url.'")]/input[@name="_method"][@value="DELETE"])'));
         self::assertSame(1, (int) $xpath->evaluate('count(//label[@for="relay-connect-'.$relay->getKey().'"])'));
@@ -105,7 +108,7 @@ final class AdminUiPresentationTest extends TestCase
         self::assertSame(0, (int) $xpath->evaluate('count(//input[@name="confirm_gateway_cleanup"])'));
 
         DB::table('connection_relays')->where('id', $relay->getKey())->update(['enabled' => true]);
-        $this->get('/admin/settings/connection-relays')->assertOk()
+        $this->get('/admin/settings/connection-relays?manage='.$relay->id)->assertOk()
             ->assertDontSee('Type Relay ID to confirm')
             ->assertSee('Rename Relay');
     }
@@ -1078,10 +1081,10 @@ final class AdminUiPresentationTest extends TestCase
 
         $html = $this->actingAs($this->owner())->get('/admin/targets')
             ->assertOk()
-            ->assertSee('<th scope="col">Connection</th>', false)
-            ->assertSee('<th scope="col">Gateway operations</th>', false)
+            ->assertSee('<th scope="col">Route</th>', false)
+            ->assertSee('<th scope="col">Operations</th>', false)
             ->assertSee('<th scope="col">Actions</th>', false)
-            ->assertSee('class="targets-table"', false)
+            ->assertSee('class="targets-table route-grid"', false)
             ->assertSee('class="target-action-confirm"', false)
             ->assertSee('Confirm Pause')
             ->assertSee('Confirm Resume')
@@ -1176,8 +1179,8 @@ final class AdminUiPresentationTest extends TestCase
         for ($i = 2; $i <= 50; $i++) {
             $seed($i);
         }
-        $pageQueries = $render(50);
-        self::assertSame($singleQueries, $pageQueries, "Inventory rendered 1 row using $singleQueries queries and 50 rows using $pageQueries queries.");
+        $pageQueries = $render(8);
+        self::assertSame($singleQueries, $pageQueries, "Inventory rendered 1 row using $singleQueries queries and 8 rows using $pageQueries queries.");
     }
 
     public function test_inventory_pause_controls_preserve_selected_scope_and_each_deny_layer(): void

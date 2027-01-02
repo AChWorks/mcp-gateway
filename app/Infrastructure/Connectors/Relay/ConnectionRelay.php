@@ -24,6 +24,20 @@ final class ConnectionRelay extends Model
         return $this->protocol !== null;
     }
 
+    public function protocolLabel(): string
+    {
+        return match ($this->protocol) {
+            null => 'SSH', 'socks' => 'SOCKS5', 'hysteria' => 'Hysteria2',
+            'wireguard' => 'WireGuard', 'vmess' => 'VMess', 'shadowsocks' => 'Shadowsocks',
+            'trojan' => 'Trojan', default => strtoupper($this->protocol),
+        };
+    }
+
+    public function routingStatus(): string
+    {
+        return ! $this->enabled ? 'disabled' : ($this->available() ? 'enabled' : 'unavailable');
+    }
+
     public function available(): bool
     {
         return $this->enabled && ($this->via_relay_id === null || $this->via_generation !== null);

@@ -73,11 +73,16 @@ final class TargetCheckEvidence
         ], ['target_record_id', 'kind'], array_keys($fields));
     }
 
-    public static function currentFailures(): Builder
+    public static function currentObservations(): Builder
     {
         return DB::table('target_check_evidence')->selectRaw('1')
             ->whereColumn('target_record_id', 'targets.id')
             ->whereColumn('transport_revision', 'targets.transport_revision')
-            ->whereNotNull('observed_at')->whereNotNull('error_code');
+            ->whereNotNull('observed_at');
+    }
+
+    public static function currentFailures(): Builder
+    {
+        return self::currentObservations()->whereNotNull('error_code');
     }
 }

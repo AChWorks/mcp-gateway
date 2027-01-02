@@ -78,15 +78,15 @@ final class TargetInventoryTest extends TestCase
         $first = $this->get('/admin/targets');
         $first->assertOk()
             ->assertSee('Site 00001')
-            ->assertSee('Site 00050')
-            ->assertDontSee('Site 00051')
+            ->assertSee('Site 00008')
+            ->assertDontSee('Site 00009')
             ->assertSee('Next');
 
         $second = $this->get('/admin/targets?page=2');
         $second->assertOk()
-            ->assertSee('Site 00051')
-            ->assertSee('Site 00100')
-            ->assertDontSee('Site 00050')
+            ->assertSee('Site 00009')
+            ->assertSee('Site 00016')
+            ->assertDontSee('Site 00008')
             ->assertSee('Previous')
             ->assertSee('Next');
 

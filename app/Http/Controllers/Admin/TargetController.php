@@ -8,6 +8,7 @@ use App\Application\Access\OperationAdmission;
 use App\Application\Admin\TargetConnectorAdmin;
 use App\Application\Admin\TargetConnectorAdminPresenter;
 use App\Application\Admin\TargetHealthAdmin;
+use App\Application\Admin\TargetRoutes;
 use App\Application\Targets\SshManagedReverseEnrollmentService;
 use App\Application\Targets\SshManagedReverseHostReadiness;
 use App\Application\Targets\TargetConnectorFailure;
@@ -47,7 +48,7 @@ use RuntimeException;
 
 final class TargetController extends Controller
 {
-    public function index(Request $request, TargetInventory $inventory, TargetConnectorAdmin $connectorAdmin, TargetConnectorRegistry $connectors, AccessControl $access): View
+    public function index(Request $request, TargetRoutes $routes, TargetInventory $inventory, TargetConnectorAdmin $connectorAdmin, TargetConnectorRegistry $connectors, AccessControl $access): View
     {
         Gate::authorize(GatewayPermission::TargetsView->value);
         $user = $request->user();
@@ -59,6 +60,8 @@ final class TargetController extends Controller
             'page' => ['nullable', 'integer', 'min:1'],
             'connector_type' => ['nullable', 'string', Rule::in($connectors->types())],
             'needs_review' => ['nullable', 'boolean'],
+            'route' => ['nullable', 'in:relay,direct,reverse,private'],
+            'check' => ['nullable', 'in:verified,unverified,failed,unavailable'],
         ]);
 
         $page = (int) ($validated['page'] ?? 1);
@@ -67,7 +70,8 @@ final class TargetController extends Controller
         $connectorType = $this->trimmed($validated['connector_type'] ?? null);
         $needsReview = $request->boolean('needs_review');
 
-        $pageData = $inventory->adminPage($user, $page, $search, $state, $connectorType, needsReview: $needsReview);
+        $pageData = $inventory->adminPage($user, $page, $search, $state, $connectorType, needsReview: $needsReview,
+            route: $validated['route'] ?? null, check: $validated['check'] ?? null, compact: true);
         $presentations = $connectorAdmin->inventory($pageData['items']);
         $pageIds = array_map(static fn (Target $target): string => (string) $target->getKey(), $pageData['items']);
         // Page-only presentation, using the same scoped permission policy as
@@ -78,20 +82,17 @@ final class TargetController extends Controller
 
         return view('admin.targets.index', [
             'inventory' => $pageData,
+            'routes' => $routes->present($user, $pageData['items']),
             'presentations' => $presentations,
             'manageableTargets' => array_fill_keys($manageableIds, true),
             'filters' => [
+                'route' => $validated['route'] ?? null, 'check' => $validated['check'] ?? null,
                 'search' => $search, 'connection_state' => $state,
                 'connector_type' => $connectorType, 'needs_review' => $needsReview,
             ],
             'connectorOptions' => array_combine($connectors->types(), array_map($connectorAdmin->label(...), $connectors->types())),
             'connectionStates' => TargetConnectionState::cases(),
-            'baseQuery' => array_filter([
-                'search' => $search,
-                'connection_state' => $state,
-                'connector_type' => $connectorType,
-                'needs_review' => $needsReview ? '1' : null,
-            ], static fn (?string $value): bool => $value !== null),
+
         ]);
     }
 
@@ -341,10 +342,12 @@ final class TargetController extends Controller
             ->with('status', $presenter?->registrationStatus() ?? __('Target registered.'));
     }
 
-    public function show(Target $target, TargetConnectorRegistry $connectors, TargetConnectorAdmin $connectorAdmin, TargetHealthAdmin $health): View
+    public function show(Target $target, Request $request, TargetRoutes $routes, TargetConnectorRegistry $connectors, TargetConnectorAdmin $connectorAdmin, TargetHealthAdmin $health): View
     {
         Gate::authorize(GatewayPermission::TargetsView->value, $target);
 
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
         $id = $target->getKey();
 
         $canRemoveSafely = ! TargetCredential::query()->where('target_record_id', $id)->exists()
@@ -362,6 +365,7 @@ final class TargetController extends Controller
 
         return view('admin.targets.show', [
             'target' => $target,
+            'path' => $routes->present($user, [$target])[$target->target_id],
             'health' => $health->forTargets([$target])[$target->target_id],
             'connectorUi' => $presenter?->definition(),
             'canRemoveSafely' => $canRemoveSafely,

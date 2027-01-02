@@ -6,6 +6,8 @@
             {{ __('Owner-approved Reverse SSH') }} — <code class="small-code">127.0.0.1:{{ $target->reverse_listener_port }}</code>
             <small>{{ __('Gateway host loopback forward; tunnel identity:') }} {{ $target->reverse_tunnel_identity }}</small>
             <small>{{ __('This local address is NOT the Target server IP. The server host-key pin is verified across the forward.') }}</small>
+        @elseif ($path['kind'] === 'relay')
+            {{ $path['label'] }} {{ $path['via']?->display_name }}
         @else
             {{ __('Direct public SSH TCP') }}
         @endif

@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Application\Access\AccessControl;
 use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Targets\ConnectionRelayAdministration;
 use App\Application\Targets\ImportedRelayService;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Access\GatewayPermission;
+use App\Domain\Targets\Target;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
@@ -15,6 +17,7 @@ use App\Infrastructure\Connectors\Relay\RelayBridge;
 use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
+use App\Models\User;
 use App\Support\CorrelationId;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
@@ -29,11 +32,41 @@ final class ConnectionRelayController extends Controller
 {
     public function __construct(private readonly ImportedRelayService $imports, private readonly RelayEngine $engine) {}
 
-    public function index(ConnectionRelayOnboarding $onboarding): View
+    public function index(Request $request, AccessControl $access, ConnectionRelayOnboarding $onboarding): View
     {
         Gate::authorize(GatewayPermission::SecurityManage->value);
 
-        $relays = ConnectionRelay::query()->orderBy('display_name')->get();
+        $user = $request->user();
+        abort_unless($user instanceof User, 401);
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:160'],
+            'protocol' => ['nullable', 'string', 'max:32'],
+            'status' => ['nullable', 'in:enabled,disabled,unavailable'],
+            'page' => ['nullable', 'integer', 'min:1'],
+            'manage' => ['nullable', 'ulid'],
+            'assigned' => ['nullable', 'integer', 'min:1'],
+        ]);
+        $relays = ConnectionRelay::query()->orderBy('display_name')->orderBy('id')->get([
+            'id', 'relay_id', 'display_name', 'local_socks_port', 'enabled', 'protocol', 'via_relay_id', 'via_generation',
+        ]);
+        $byId = $relays->keyBy('id');
+        $needle = trim($filters['search'] ?? '');
+        $matches = $relays->filter(static function (ConnectionRelay $relay) use ($filters, $byId, $needle): bool {
+            $parent = $byId->get($relay->via_relay_id);
+
+            return (empty($filters['protocol']) || $relay->protocolLabel() === $filters['protocol'])
+                && (empty($filters['status']) || $relay->routingStatus() === $filters['status'])
+                && ($needle === '' || mb_stripos(implode(' ', [$relay->display_name, $relay->relay_id,
+                    $relay->protocolLabel(), $parent?->display_name]), $needle) !== false);
+        });
+        $perPage = 8;
+        $page = min((int) ($filters['page'] ?? 1), max(1, (int) ceil($matches->count() / $perPage)));
+        $selected = $filters['manage'] ?? old('relay_action_id');
+        $managed = is_string($selected) && $byId->has($selected) ? ConnectionRelay::query()->find($selected) : null;
+        $assigned = $managed ? $access->scopeTargets(Target::query(), $user)
+            ->where('relay_record_id', $managed->id)->orderBy('display_name')->orderBy('id')
+            ->simplePaginate(20, ['target_id', 'display_name'], 'assigned')->appends($filters) : null;
+        unset($filters['manage'], $filters['assigned']);
 
         $used = $relays->keyBy('local_socks_port');
         $suggestedPort = 46081;
@@ -44,11 +77,14 @@ final class ConnectionRelayController extends Controller
         return view('admin.connection-relays.index', [
             'suggestedPort' => $suggestedPort <= 60999 ? $suggestedPort : '',
             'relays' => $relays,
-            'byId' => $relays->keyBy('id'),
+            'byId' => $byId,
+            'filters' => $filters,
+            'page' => $page, 'perPage' => $perPage, 'total' => $matches->count(),
+            'rows' => $matches->forPage($page, $perPage),
+            'protocols' => $relays->map(fn (ConnectionRelay $item): string => $item->protocolLabel())->unique()->sort(),
+            'managed' => $managed, 'assigned' => $assigned,
             'dependents' => $relays->whereNotNull('via_relay_id')->groupBy('via_relay_id'),
-            'commands' => $relays->mapWithKeys(
-                fn (ConnectionRelay $relay): array => [$relay->id => $onboarding->commands($relay)],
-            ),
+            'commands' => $managed ? $onboarding->commands($managed) : null,
             'counts' => DB::table('targets')->whereNotNull('relay_record_id')
                 ->selectRaw('relay_record_id, count(*) as total')
                 ->groupBy('relay_record_id')->pluck('total', 'relay_record_id'),
@@ -66,7 +102,7 @@ final class ConnectionRelayController extends Controller
         $this->assertUnique($fields);
 
         try {
-            DB::transaction(static function () use ($fields, $endpoint, $pin, $activity, $onboarding): void {
+            $relay = DB::transaction(static function () use ($fields, $endpoint, $pin, $activity, $onboarding): ConnectionRelay {
                 $parent = ConnectionRelayAdministration::parentFor($fields['via_relay_id'] ?? null);
                 $relay = new ConnectionRelay([
                     'via_relay_id' => $parent?->id,
@@ -82,13 +118,15 @@ final class ConnectionRelayController extends Controller
                 $relay->save();
                 $onboarding->prepare($relay);
                 $activity->recordRequired(CorrelationId::current(), 'connection-relay-register', 'success');
+
+                return $relay;
             }, 3);
         } catch (UniqueConstraintViolationException) {
             $this->assertUnique($fields);
             throw ValidationException::withMessages(['relay' => __('Another Relay was saved concurrently. Refresh and retry.')]);
         }
 
-        return redirect()->route('admin.connection-relays.index')
+        return redirect()->route('admin.connection-relays.index', ['manage' => $relay->id])
             ->with('status', __('Relay saved disabled. Follow the two complete server commands, test the local tunnel, and then enable the Relay.'));
     }
 
@@ -215,7 +253,7 @@ final class ConnectionRelayController extends Controller
             throw ValidationException::withMessages(['local_socks_port' => __('This SOCKS5 port was assigned concurrently. Refresh and retry.')]);
         }
 
-        return redirect()->route('admin.connection-relays.index')
+        return redirect()->route('admin.connection-relays.index', ['manage' => $relay->id])
             ->with('status', $changed
                 ? __('Relay updated. Restart its native SSH tunnel with the current settings, then test and enable.')
                 : __('No Relay settings changed.'));
@@ -234,7 +272,7 @@ final class ConnectionRelayController extends Controller
 
         $administration->rename($relay, (int) $fields['relay_revision'], $fields['display_name']);
 
-        return redirect()->route('admin.connection-relays.index')
+        return redirect()->route('admin.connection-relays.index', ['manage' => $relay->id])
             ->with('status', __('Relay name updated without interrupting its connection.'));
     }
 
@@ -333,7 +371,7 @@ final class ConnectionRelayController extends Controller
             $activity->recordRequired(CorrelationId::current(), 'connection-relay-prepare-onboarding', 'success');
         }, 3);
 
-        return redirect()->route('admin.connection-relays.index')
+        return redirect()->route('admin.connection-relays.index', ['manage' => $relay->id])
             ->with('status', __('Two complete Relay setup commands are ready. Run the Relay command first.'));
     }
 

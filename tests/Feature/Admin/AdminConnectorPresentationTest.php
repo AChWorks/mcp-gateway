@@ -5,6 +5,8 @@ namespace Tests\Feature\Admin;
 use App\Application\Admin\TargetConnectorAdmin;
 use App\Application\Admin\TargetConnectorAdminDefinition;
 use App\Application\Admin\TargetConnectorAdminPresenter;
+use App\Application\Admin\TargetHealthAdmin;
+use App\Application\Admin\TargetRoutes;
 use App\Application\Targets\TargetConnectorRegistry;
 use App\Application\Targets\TargetInventory;
 use App\Domain\Access\GatewayRole;
@@ -166,6 +168,8 @@ final class AdminConnectorPresentationTest extends TestCase
         $this->actingAs($this->owner());
         $html = view('admin.targets.show', [
             'target' => $target, 'connectorUi' => $presenter->definition(),
+            'path' => app(TargetRoutes::class)->present(auth()->user(), [$target])['synthetic'],
+            'health' => app(TargetHealthAdmin::class)->forTargets([$target])['synthetic'],
             'recovery' => $presenter->recovery($target, []), 'canRemoveSafely' => true,
             'errors' => new ViewErrorBag,
         ])->render();
@@ -218,7 +222,7 @@ final class AdminConnectorPresentationTest extends TestCase
         foreach ($query as $key => $value) {
             self::assertSame($value, $nextQuery[$key] ?? null);
         }
-        $this->get($matches[1])->assertOk()->assertSee('filter-wp-051')->assertDontSee('filter-wp-001');
+        $this->get($matches[1])->assertOk()->assertSee('filter-wp-009')->assertDontSee('filter-wp-001');
         Http::assertNothingSent();
     }
 

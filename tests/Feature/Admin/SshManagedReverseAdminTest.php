@@ -383,6 +383,9 @@ final class SshManagedReverseAdminTest extends TestCase
             $row->id, $started['token'], $this->publicKey(61),
         );
         $target = $row->target;
+        $this->get('/admin/targets?route=reverse')->assertOk()->assertSee('Revoke Target')->assertSee('Managed · Active');
+        $this->get('/admin/targets/managed-revoked')->assertOk()->assertSee('Gateway listener')->assertSee('Managed · Active')
+            ->assertSee('127.0.0.1:'.$row->listener_port)->assertDontSee('Direct public SSH TCP');
         $ciphertext = TargetCredential::query()->where('target_record_id', $target->id)->sole()->encrypted_payload;
         self::assertStringContainsString($this->publicKey(61), file_get_contents($this->keyFile));
         $url = '/admin/targets/'.$target->target_id.'/reverse-ssh/revoke';

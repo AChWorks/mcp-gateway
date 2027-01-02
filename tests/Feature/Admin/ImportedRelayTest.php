@@ -133,7 +133,7 @@ PHP], $dir);
         self::assertNull($relay->login_private_key_encrypted);
         self::assertStringNotContainsString('private-value', $relay->configuration_encrypted);
         self::assertStringNotContainsString('configuration_encrypted', $relay->toJson());
-        $this->get(self::PATH)->assertOk()->assertSee('View and edit configuration')->assertDontSee('private-value')->assertDontSee('Two-command Relay setup');
+        $this->get(self::PATH.'?manage='.$relay->id)->assertOk()->assertSee('View and edit configuration')->assertDontSee('private-value')->assertDontSee('Two-command Relay setup');
         $this->post($url, ['current_password' => 'incorrect'])->assertSessionHasErrors('current_password')->assertDontSee('private-value');
         $this->post($url, ['current_password' => self::PASSWORD])->assertOk()->assertSee(self::CONFIG)->assertHeader('Cache-Control', 'no-store, private');
         $this->post(self::PATH.'/'.$relay->id.'/prepare', ['current_password' => self::PASSWORD])->assertNotFound();
