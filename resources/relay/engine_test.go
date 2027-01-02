@@ -117,6 +117,12 @@ func TestRelayTraffic(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.proto, func(t *testing.T) {
 			peerPort := free(t)
+			if tc.proto == "wireguard" || tc.proto == "hysteria" {
+				l, err := net.ListenPacket("udp4", "127.0.0.1:0")
+				check(t, err)
+				peerPort = l.LocalAddr().(*net.UDPAddr).Port
+				check(t, l.Close())
+			}
 			inbound := object{"protocol": tc.proto, "listen": host, "port": peerPort, "settings": tc.settings}
 			if tc.secure {
 				tc.raw += fmt.Sprintf("&pcs=%x", sha256.Sum256(cert.Certificate[0]))
@@ -151,10 +157,10 @@ func TestRelayTraffic(t *testing.T) {
 			if !e.sync([]route{r}) {
 				t.Fatal("reconcile")
 			}
-			u, _ := url.Parse(fmt.Sprintf("socks5://gateway:%s@127.0.0.1:%d", r.Password, r.Port))
-			c := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}, Timeout: 5 * time.Second}
 			payload := bytes.Repeat([]byte("Gateway\x00"), 32768)
-			do := func() error {
+			doVia := func(r route) error {
+				u, _ := url.Parse(fmt.Sprintf("socks5://gateway:%s@127.0.0.1:%d", r.Password, r.Port))
+				c := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}, Timeout: 5 * time.Second}
 				resp, err := c.Post(strings.Replace(origin.URL, "127.0.0.1", "192.0.2.41", 1), "application/octet-stream", bytes.NewReader(payload))
 				if err != nil {
 					return err
@@ -166,6 +172,7 @@ func TestRelayTraffic(t *testing.T) {
 				}
 				return nil
 			}
+			do := func() error { return doVia(r) }
 			check(t, do())
 			if tc.proto == "wireguard" {
 				alt := route{"two", free(t), strings.Repeat("b", 64), r.Config, "auto"}
@@ -186,6 +193,8 @@ func TestRelayTraffic(t *testing.T) {
 				check(t, do())
 				if strings.HasPrefix(alt.Config, "[Interface]") {
 					alt.Config += "\nPersistentKeepalive = 25"
+					// Two textual addresses for the same loopback peer.
+					alt.Config = strings.Replace(alt.Config, "127.0.0.1:", "[::ffff:127.0.0.1]:", 1)
 				} else {
 					alt.Config += "&mtu=1320"
 				}
@@ -201,6 +210,38 @@ func TestRelayTraffic(t *testing.T) {
 				e.handle(request{Action: "discard", Route: alt})
 				time.Sleep(35 * time.Millisecond)
 				check(t, do())
+				// Stage a DB winner. A competing edit loses and is discarded
+				// after handshaking but before the winner is promoted.
+				if stage("192.0.2.41") != "ok" {
+					t.Fatal("winner stage")
+				}
+				winner := alt
+				alt = route{"three", free(t), strings.Repeat("c", 64), r.Config, "auto"}
+				if strings.HasPrefix(alt.Config, "[Interface]") {
+					alt.Config += "\nPersistentKeepalive = 15"
+				} else {
+					alt.Config += "&mtu=1300"
+				}
+				if stage("192.0.2.41") != "ok" {
+					t.Fatal("competing stage")
+				}
+				e.handle(request{Action: "discard", Route: alt})
+				if !e.sync([]route{winner}) {
+					t.Fatal("promote winner")
+				}
+				time.Sleep(35 * time.Millisecond)
+				check(t, doVia(winner))
+				// After disabling an active alias that owned the last
+				// handshake, the remaining active listener must work again.
+				if stage("192.0.2.41") != "ok" || !e.sync([]route{winner, alt}) {
+					t.Fatal("active alias")
+				}
+				check(t, doVia(alt))
+				if !e.sync([]route{winner}) {
+					t.Fatal("remove active alias")
+				}
+				time.Sleep(35 * time.Millisecond)
+				check(t, doVia(winner))
 				time.Sleep(35 * time.Millisecond)
 			}
 			if !e.sync([]route{}) || !e.sync([]route{r}) {

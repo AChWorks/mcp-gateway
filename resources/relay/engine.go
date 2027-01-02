@@ -71,7 +71,7 @@ func (e *engine) start(r route, p profile) (s *running, err error) {
 		if err != nil || !ok || !device.NoKernelTun {
 			return nil, invalid
 		}
-		s.wg = &wgSession{out, device}
+		s.wg = &wgSession{outbound: out, device: device}
 	}
 	s.instance, err = core.New(cfg)
 	if err != nil {
@@ -114,14 +114,22 @@ func (e *engine) close(key string) {
 		}
 	}
 	s.instance.Close()
-	if s.wg != nil && !s.pendingUntil.IsZero() {
-		e.restorePeers(s.wg)
+	if s.wg != nil {
+		for _, other := range e.live {
+			// Removing an old active route should not disturb a freshly tested
+			// replacement. An abandoned contender may displace even a pending
+			// winner, whose repair must wait until its probe has completed.
+			if other.wg != nil && (!s.pendingUntil.IsZero() || other.pendingUntil.IsZero()) && s.wg.overlaps(other.wg) {
+				other.wg.refresh = true
+			}
+		}
 	}
 }
 
 type wgSession struct {
 	outbound *core.OutboundHandlerConfig
 	device   *wireguard.DeviceConfig
+	refresh  bool
 }
 
 func (s *wgSession) overlaps(other *wgSession) bool {
@@ -130,7 +138,8 @@ func (s *wgSession) overlaps(other *wgSession) bool {
 	}
 	for _, a := range s.device.Peers {
 		for _, b := range other.device.Peers {
-			if a.PublicKey == b.PublicKey && a.Endpoint == b.Endpoint {
+			// Endpoint names and addresses can change without a new peer identity.
+			if a.PublicKey == b.PublicKey {
 				return true
 			}
 		}
@@ -141,13 +150,13 @@ func (s *wgSession) overlaps(other *wgSession) bool {
 // A changed candidate can complete a WireGuard handshake but fail TLS or
 // lose the DB race. Rearm the affected outbound for a fresh handshake.
 // Keep its original listeners and credentials, and leave siblings alone.
-func (e *engine) restorePeers(abandoned *wgSession) {
-	seen := map[*wgSession]bool{}
+func (e *engine) restorePeers() bool {
+	ok := true
 	for _, s := range e.live {
-		if s.wg == nil || !s.pendingUntil.IsZero() || seen[s.wg] || !s.wg.overlaps(abandoned) {
+		if s.wg == nil || !s.wg.refresh || !s.pendingUntil.IsZero() {
 			continue
 		}
-		seen[s.wg] = true
+		s.wg.refresh = false
 		coreInstance := s.instance
 		coreInstance.Outbound.RemoveHandler(coreInstance.Ctx, s.wg.outbound.Tag)
 		if err := core.AddOutboundHandler(coreInstance, s.wg.outbound); err != nil {
@@ -158,8 +167,10 @@ func (e *engine) restorePeers(abandoned *wgSession) {
 				}
 			}
 			coreInstance.Close()
+			ok = false
 		}
 	}
+	return ok
 }
 
 // Full snapshots come from a serialized DB read. Uncommitted stages are
@@ -191,7 +202,7 @@ func (e *engine) sync(routes []route) bool {
 			ok = false
 		}
 	}
-	return ok
+	return e.restorePeers() && ok
 }
 
 type request struct {
@@ -252,6 +263,7 @@ func (e *engine) handle(q request) (reply result) {
 	e.mu.Lock()
 	if s := e.live[r.Generation]; s != nil && !s.pendingUntil.IsZero() {
 		e.close(r.Generation)
+		e.restorePeers()
 	}
 	e.mu.Unlock()
 	return reply
