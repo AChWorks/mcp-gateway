@@ -73,7 +73,7 @@ final readonly class GenericRestOAuth
     {
         $config = $this->authority->configuration($target);
 
-        return hash('sha256', json_encode([$config->binding_id, $target->transportAuthorityFingerprint(),
+        return hash('sha256', json_encode([$config->binding_id, $config->verify_tls, $target->transportAuthorityFingerprint(),
             DownstreamOAuthProfile::forTarget($target)?->revision], JSON_THROW_ON_ERROR));
     }
 
@@ -116,6 +116,7 @@ final readonly class GenericRestOAuth
         $prior = $old->encrypted_profile ?? [];
         $oldClient = $prior['registration'] ?? [];
         if ($secret === null && $old !== null && $old->binding_id === $config->binding_id
+            && ($prior['verify_tls'] ?? true) === $config->verify_tls
             && ($oldClient['client_id'] ?? null) === $clientId && ($oldClient['auth_method'] ?? null) === $method
             && ($oldClient['issuer'] ?? null) === $issuer && ($prior['provider']['token_endpoint'] ?? null) === ($metadata['token_endpoint'] ?? null)) {
             $secret = $oldClient['client_secret'] ?? null;
@@ -152,6 +153,7 @@ final readonly class GenericRestOAuth
             }
         }
         $material = ['state' => 'ready', 'mode' => $config->auth_mode, 'provider' => $providerMaterial,
+            ...($config->verify_tls ? [] : ['verify_tls' => false]),
             'registration' => $registrationMaterial, 'scopes' => $scopes, 'resource_indicator' => $resourceIndicator];
         DB::transaction(function () use ($target, $config, $guard, $revision, $key, $material): void {
             $locked = Target::query()->whereKey($target->getKey())->lockForUpdate()->firstOrFail();
@@ -186,6 +188,7 @@ final readonly class GenericRestOAuth
         $profile = DownstreamOAuthProfile::forTarget($target);
         if ($profile === null || ! $profile->matches($target, $config->binding_id)
             || ($profile->encrypted_profile['state'] ?? null) !== 'ready'
+            || ($profile->encrypted_profile['verify_tls'] ?? true) !== $config->verify_tls
             || ($profile->encrypted_profile['mode'] ?? null) !== $config->auth_mode) {
             self::fail('oauth_provider_required', 'Configure the registered OAuth provider first.');
         }
@@ -332,7 +335,7 @@ final readonly class GenericRestOAuth
             };
             $observe = function (SafeHttpResponse $response) use ($binding, $grant): void {
                 if (in_array($response->status, [401, 403], true)) {
-                    $challenge = OAuthBearerChallenge::fromResponse($response);
+                    $challenge = OAuthBearerChallenge::fromResponse($response, allowHttp: str_starts_with($binding->resource, 'http://'));
                     if ($challenge !== null) {
                         $this->lifecycle->observeChallenge($binding, $grant, $challenge);
                     }
@@ -347,8 +350,9 @@ final readonly class GenericRestOAuth
                 [...$data['registration'], 'token_endpoint' => $data['provider']['token_endpoint'],
                     'scopes' => $data['scopes'], 'resource_indicator' => $data['resource_indicator']], $route, $this->budget(), $profileGuard, $config->verify_tls);
             $guard = fn () => $this->machine->assertGrant($target, $data['grant_binding'], $grant, $profileGuard);
-            $observe = function (SafeHttpResponse $response) use ($target, $grant): void {
-                if ($response->status === 401 && OAuthBearerChallenge::fromResponse($response)?->error === 'invalid_token') {
+            $observe = function (SafeHttpResponse $response) use ($target, $grant, $config): void {
+                if ($response->status === 401 && OAuthBearerChallenge::fromResponse($response,
+                    allowHttp: str_starts_with($config->base_url, 'http://'))?->error === 'invalid_token') {
                     $this->machine->invalidate($target, $grant);
                 }
             };

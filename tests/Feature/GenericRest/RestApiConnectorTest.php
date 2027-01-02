@@ -16,6 +16,7 @@ use App\Infrastructure\Connectors\GenericRest\GenericRestTargetConfig;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\DnsResolver;
+use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\OAuth\DownstreamOAuthClientDocument;
 use App\Infrastructure\OAuth\DownstreamOAuthGrantScope;
 use App\Infrastructure\OAuth\DownstreamOAuthLifecycle;
@@ -2370,6 +2371,61 @@ YAML;
         return User::query()->create(['name' => 'Owner', 'email' => Str::random(12).'@example.test',
             'password' => bcrypt('CorrectHorse!234'), 'role' => 'owner', 'target_scope_mode' => 'all',
             'access_enabled' => true, 'ai_access_enabled' => true]);
+    }
+
+    public function test_rest_oauth_tls_change_invalidates_revision_and_profile(): void
+    {
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => 'client_credentials']);
+        $oauth = app(GenericRestOAuth::class);
+        $guard = static fn () => true;
+        $issuer = 'https://auth.example.test';
+        $oauth->configure($target, $guard, $oauth->revision($target), $issuer, [
+            'issuer' => $issuer, 'token_endpoint' => $issuer.'/token',
+            'grant_types_supported' => ['client_credentials'], 'token_endpoint_auth_methods_supported' => ['client_secret_basic'],
+        ], 'rest-client', 'client_secret_basic', 'fixture-secret', ['read'], null);
+        $target->refresh();
+        $revision = $oauth->revision($target);
+        GenericRestTargetConfig::forTarget($target)->forceFill(['verify_tls' => false])->save();
+        self::assertNotSame($revision, $oauth->revision($target));
+        $this->expectException(OutboundRequestException::class);
+        $oauth->prepare($target, GenericRestTargetConfig::forTarget($target), $owner, $guard);
+    }
+
+    #[TestWith(['user_oauth'])]
+    #[TestWith(['client_credentials'])]
+    public function test_rest_oauth_http_invalid_token_challenge_with_metadata_does_not_replay(string $mode): void
+    {
+        config()->set('bridge.client.redirect_uri', 'https://gateway.example.test/oauth/targets/callback');
+        [$target, $owner] = $this->fixture(['rest_auth_mode' => $mode, 'rest_base_url' => 'http://api.example.test:4040/manage']);
+        $oauth = app(GenericRestOAuth::class);
+        $guard = static fn () => true;
+        $issuer = 'https://auth.example.test';
+        $oauth->configure($target, $guard, $oauth->revision($target), $issuer, [
+            'issuer' => $issuer, 'authorization_endpoint' => $issuer.'/authorize', 'token_endpoint' => $issuer.'/token',
+            'grant_types_supported' => ['authorization_code', 'refresh_token', 'client_credentials'],
+            'response_types_supported' => ['code'], 'code_challenge_methods_supported' => ['S256'],
+            'token_endpoint_auth_methods_supported' => ['client_secret_basic'],
+        ], 'rest-client', 'client_secret_basic', 'fixture-secret', ['read'], null);
+        $target->refresh();
+        Http::fake(fn (Request $request) => $request->url() === $issuer.'/token'
+            ? Http::response(['token_type' => 'Bearer', 'access_token' => 'fixture-access', 'expires_in' => 3600])
+            : Http::response([], 401, ['WWW-Authenticate' => 'Bearer error="invalid_token", resource_metadata="http://api.example.test:4040/.well-known/oauth-protected-resource"']));
+        if ($mode === 'user_oauth') {
+            $binding = $oauth->binding($target, $owner, $guard);
+            $url = $oauth->link($target, $owner, $guard, 'fixture-session');
+            parse_str((string) parse_url($url, PHP_URL_QUERY), $params);
+            $lifecycle = app(DownstreamOAuthLifecycle::class);
+            $lifecycle->complete($binding, $params['state'], 'fixture-session', $binding->registration->redirectUri, 'fixture-code', $issuer, null);
+        }
+        $result = app(RestApiOperations::class)->execute($owner, $target->target_id, 'POST', '/items');
+        self::assertSame(401, $result['http_status'], json_encode($result));
+        Http::assertSentCount(2);
+        if ($mode === 'user_oauth') {
+            self::assertTrue($lifecycle->current($binding)->refreshRequired);
+        } else {
+            $oauth->prepare($target, GenericRestTargetConfig::forTarget($target), $owner, $guard);
+            Http::assertSentCount(3);
+        }
     }
 
     /** @return array{Target,User} */

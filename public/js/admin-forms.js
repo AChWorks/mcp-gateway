@@ -646,7 +646,10 @@
             let last = origin(input);
             function sync() {
                 const current = origin(input);
-                if (current !== last) checkbox.checked = true;
+                if (current !== last) {
+                    checkbox.checked = true;
+                    box.querySelector('[data-tls-origin]')?.remove();
+                }
                 last = current;
                 const plain = current.startsWith('http:');
                 box.hidden = !current || Boolean(api && current === origin(api));

@@ -171,8 +171,16 @@ if ($evidenceColumns !== ["target_record_id", "kind", "transport_revision", "att
     "error_code", "last_failure_at", "last_failure_code"]) {
     throw new RuntimeException("Invalid installed Target check evidence schema.");
 }
+foreach (["wp_ai_bridge", "generic_mcp", "arvan_api", "generic_rest"] as $connector) {
+    $tls = $pdo->query("SHOW COLUMNS FROM ".$connector."_target_configs")->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+    foreach (in_array($connector, ["arvan_api", "generic_rest"], true) ? ["verify_tls", "spec_verify_tls"] : ["verify_tls"] as $column) {
+        if (($tls[$column]["Null"] ?? null) !== "NO" || (string) ($tls[$column]["Default"] ?? "") !== "1") {
+            throw new RuntimeException("Installed web Target verification must default to enabled.");
+        }
+    }
+}
 $genericMcpColumns = $pdo->query("SHOW COLUMNS FROM generic_mcp_target_configs")->fetchAll(PDO::FETCH_COLUMN);
-if ($genericMcpColumns !== ["target_record_id", "endpoint_url", "auth_mode", "binding_id", "created_at", "updated_at", "transport", "ssh_target_record_id", "ssh_binding", "private_service"]) {
+if ($genericMcpColumns !== ["target_record_id", "endpoint_url", "auth_mode", "binding_id", "created_at", "updated_at", "transport", "ssh_target_record_id", "ssh_binding", "private_service", "verify_tls"]) {
     throw new RuntimeException("Invalid installed Generic MCP Target configuration schema.");
 }
 $oauthProfileColumns = $pdo->query("SHOW COLUMNS FROM downstream_oauth_profiles")->fetchAll(PDO::FETCH_COLUMN);
@@ -193,7 +201,7 @@ if ($discoveryProfileColumns !== ["id", "owner_user_id", "name", "revision", "se
 $genericRestColumns = $pdo->query("SHOW COLUMNS FROM generic_rest_target_configs")->fetchAll(PDO::FETCH_COLUMN);
 if ($genericRestColumns !== ["target_record_id", "base_url", "auth_mode", "auth_options", "binding_id",
     "spec_url", "spec_document", "spec_entrypoint", "spec_bundle", "document_auth", "reference_origins",
-    "probe_path", "created_at", "updated_at"]) {
+    "probe_path", "created_at", "updated_at", "verify_tls", "spec_verify_tls"]) {
     throw new RuntimeException("Invalid installed Generic REST Target configuration schema.");
 }
 if ((int) $count !== 51 || (int) $owner !== 1 || $historic !== []) {

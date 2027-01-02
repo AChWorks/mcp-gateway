@@ -115,7 +115,7 @@
             @error('mcp_endpoint_url')<p class="field-error" role="alert" id="{{ $mcpPrefix }}-endpoint-error">{{ $message }}</p>@enderror
         </div>
         <div class="target-span-all" data-mcp-modes="https">
-            @include('admin.targets.partials.web-tls', ['name' => 'mcp_verify_tls', 'urlName' => 'mcp_endpoint_url', 'verified' => $mcpEditing ? $genericMcpConfig->verify_tls : true])
+            @include('admin.targets.partials.web-tls', ['name' => 'mcp_verify_tls', 'urlName' => 'mcp_endpoint_url', 'savedUrl' => $mcpEditing ? $genericMcpConfig->endpoint_url : '', 'verified' => $mcpEditing ? $genericMcpConfig->verify_tls : true])
         </div>
         <div class="field target-span-all" data-generic-mcp-token>
             <label for="{{ $mcpPrefix }}-token">{{ $mcpEditing ? __('New bearer token (optional if unchanged)') : __('Bearer token') }}</label>

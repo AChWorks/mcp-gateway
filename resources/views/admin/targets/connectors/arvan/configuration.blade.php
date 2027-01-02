@@ -17,7 +17,7 @@
             aria-describedby="arvan-edit-api-base-url-help{{ $errors->has('api_base_url') ? ' arvan-edit-api-base-url-error' : '' }}">
         <p class="field-help" id="arvan-edit-api-base-url-help">{{ __('One product/region HTTP or HTTPS root per Target; request paths are appended to it. Keep the same origin to use explicitly approved credential reuse. A different origin requires its own key.') }}</p>
         @error('api_base_url')<p class="field-error" role="alert" id="arvan-edit-api-base-url-error">{{ $message }}</p>@enderror
-        @include('admin.targets.partials.web-tls', ['name' => 'api_verify_tls', 'urlName' => 'api_base_url', 'verified' => $arvanConfig?->verify_tls ?? true])
+        @include('admin.targets.partials.web-tls', ['name' => 'api_verify_tls', 'urlName' => 'api_base_url', 'savedUrl' => $arvanConfig->base_url, 'verified' => $arvanConfig?->verify_tls ?? true])
     </div>
     <div class="field">
         <label for="arvan-edit-api-spec-url">{{ __('OpenAPI description URL (optional)') }}</label>
@@ -28,7 +28,7 @@
             aria-describedby="arvan-edit-api-spec-url-help{{ $errors->has('api_spec_url') ? ' arvan-edit-api-spec-url-error' : '' }}">
         <p class="field-help" id="arvan-edit-api-spec-url-help">{{ __('Optional public YAML/JSON catalog source. No Machine User key is sent to this URL, and clearing it does not disable compatible API requests.') }}</p>
         @error('api_spec_url')<p class="field-error" role="alert" id="arvan-edit-api-spec-url-error">{{ $message }}</p>@enderror
-        @include('admin.targets.partials.web-tls', ['name' => 'api_spec_verify_tls', 'urlName' => 'api_spec_url', 'verified' => $arvanConfig?->spec_verify_tls ?? true, 'apiField' => 'api_base_url'])
+        @include('admin.targets.partials.web-tls', ['name' => 'api_spec_verify_tls', 'urlName' => 'api_spec_url', 'savedUrl' => $arvanConfig->spec_url, 'verified' => $arvanConfig?->spec_verify_tls ?? true, 'apiField' => 'api_base_url'])
     </div>
     <div class="field">
         <label for="arvan-edit-api-probe-path">{{ __('Read-only GET probe path (optional)') }}</label>
@@ -37,7 +37,7 @@
             value="{{ old('api_probe_path', $arvanConfig->probe_path) }}"
             @error('api_probe_path') aria-invalid="true" @enderror
             aria-describedby="arvan-edit-api-probe-path-help{{ $errors->has('api_probe_path') ? ' arvan-edit-api-probe-path-error' : '' }}">
-        <p class="field-help" id="arvan-edit-api-probe-path-help">{{ __('Enter a known authenticated GET path beginning with /, such as /domains for CDN. Leaving it blank keeps the key and API operations usable; HTTPS endpoint reachability can still be checked without authentication, but the key is not verified by that check.') }}</p>
+        <p class="field-help" id="arvan-edit-api-probe-path-help">{{ __('Enter a known authenticated GET path beginning with /, such as /domains for CDN. Leaving it blank keeps the key and API operations usable; API endpoint reachability can still be checked without authentication, but the key is not verified by that check.') }}</p>
         @error('api_probe_path')<p class="field-error" role="alert" id="arvan-edit-api-probe-path-error">{{ $message }}</p>@enderror
     </div>
     <div class="field">

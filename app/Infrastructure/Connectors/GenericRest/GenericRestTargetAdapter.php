@@ -259,15 +259,16 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
             $reuse = $staticAuth && $credential !== null
                 && $settings['auth_mode'] === $config->auth_mode
                 && TargetCredentialReuse::selectedForHttpsBinding($input, $actor, $config->base_url, $settings['base_url']);
-            $material = $staticAuth ? $this->editedMaterial($locked, $config, $credential, $input, $changedBase, $changedAuth, $reuse) : null;
+            $material = $staticAuth ? $this->editedMaterial($locked, $config, $credential, $input, $settings['base_url'], $changedAuth, $reuse) : null;
             $changedMaterial = $material !== null;
-            if ($changedBase || $changedAuth || $changedMaterial) {
+            $changedBinding = $changedBase || $changedAuth || ($changedTls && GenericRestOAuth::isOAuth($settings['auth_mode']));
+            if ($changedBinding || $changedMaterial) {
                 $settings['binding_id'] = (string) Str::ulid();
             }
             if (! $staticAuth) {
                 $credential?->delete();
             }
-            if ($changedBase || $changedAuth) {
+            if ($changedBinding) {
                 DownstreamOAuthProfile::invalidateConfiguredRoute($locked);
                 DownstreamOAuthGrantScope::forTarget($locked)->credentials(DownstreamOAuthMachineGrant::PURPOSE)->delete();
                 // Leaving service authentication removes the obsolete
@@ -601,8 +602,10 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
      * @return ?list<array<string,mixed>> Null means no credential write.
      */
     private function editedMaterial(Target $target, GenericRestTargetConfig $config, ?TargetCredential $credential,
-        array $input, bool $changedBase, bool $changedAuth, bool $reuse): ?array
+        array $input, string $nextBase, bool $changedAuth, bool $reuse): ?array
     {
+        $changedBase = $config->base_url !== $nextBase;
+        $changedOrigin = $changedBase && ! TargetCredentialReuse::sameHttpsOrigin($config->base_url, $nextBase);
         $submitted = $this->material($input);
         $primary = $submitted[0];
         $replacement = is_string($primary['secret']) && $primary['secret'] !== '';
@@ -624,6 +627,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
         }
         if ($previous !== [] && $primary['mode'] === 'basic' && $previous[0]['mode'] === 'basic'
             && ($primary['username'] ?? null) === null) {
+            if ($changedOrigin) {
+                throw new TargetConnectorFailure(__('Enter the Basic username for the new API origin.'), 'rest_auth_username', 'credential_unavailable');
+            }
             $primary['username'] = $previous[0]['username'] ?? null;
         }
         if (! $replacement) {
@@ -653,6 +659,9 @@ final readonly class GenericRestTargetAdapter implements IssuerBoundTargetOAuthC
                 }
 
                 continue;
+            }
+            if ($changedOrigin && $binding['mode'] === 'basic') {
+                throw new TargetConnectorFailure(__('Remove the saved Basic binding and add its username and password for the new API origin.'), 'rest_saved_auth', 'credential_unavailable');
             }
             if ($changedBase && ! $replace && ! $reuse) {
                 throw new TargetConnectorFailure(__('Supply new credentials or explicitly remove each additional binding when changing the API destination.'), 'rest_saved_auth', 'credential_unavailable');

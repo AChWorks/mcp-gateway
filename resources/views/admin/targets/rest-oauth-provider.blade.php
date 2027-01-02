@@ -52,7 +52,7 @@
             <input type="hidden" name="review" value="{{ $review }}">
             <input type="hidden" name="issuer" value="{{ $summary['issuer'] }}">
         @else
-            @include('admin.targets.connectors.rest.field', ['name' => 'issuer', 'label' => __('Authorization server issuer'), 'type' => 'url', 'value' => $summary['issuer'], 'required' => true, 'help' => __('Exact HTTPS issuer identifier.')])
+            @include('admin.targets.connectors.rest.field', ['name' => 'issuer', 'label' => __('Authorization server issuer'), 'type' => 'url', 'value' => $summary['issuer'], 'required' => true, 'help' => __('Exact authorization server issuer URL.')])
             @if($mode === 'user_oauth')
                 @include('admin.targets.connectors.rest.field', ['name' => 'authorization_endpoint', 'label' => __('Authorization endpoint'), 'type' => 'url', 'value' => $summary['authorization_endpoint_draft'], 'required' => true, 'help' => __('Provider authorization URL.')])
             @endif

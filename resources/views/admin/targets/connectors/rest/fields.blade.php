@@ -9,7 +9,7 @@
 <div class="form-stack form-stack-wide" data-rest-fields>
     <p class="field-help">{{ __('Register one HTTP or HTTPS API root. The Gateway appends relative request paths to this root. Saving does not contact the API or grant AI clients access.') }}</p>
     @include('admin.targets.connectors.rest.field', ['name' => 'rest_base_url', 'label' => __('API base URL (HTTP or HTTPS)'), 'type' => 'url', 'value' => old('rest_base_url', $restConfig?->base_url), 'required' => true, 'help' => __('Example: https://api.example.com/v1 with request path /items. A compatible root change can reuse approved saved credentials on the same web origin.')])
-    @include('admin.targets.partials.web-tls', ['name' => 'rest_verify_tls', 'urlName' => 'rest_base_url', 'verified' => $restConfig?->verify_tls ?? true])
+    @include('admin.targets.partials.web-tls', ['name' => 'rest_verify_tls', 'urlName' => 'rest_base_url', 'savedUrl' => $restConfig?->base_url, 'verified' => $restConfig?->verify_tls ?? true])
     <div class="field">
         <label for="{{ $prefix }}rest_auth_mode">{{ __('Authentication') }}</label>
         <select name="rest_auth_mode" id="{{ $prefix }}rest_auth_mode" data-rest-auth aria-describedby="{{ $prefix }}rest_auth_mode-help{{ $errors->has('rest_auth_mode') ? ' '.$prefix.'rest_auth_mode-error' : '' }}" @error('rest_auth_mode') aria-invalid="true" @enderror>
@@ -100,7 +100,7 @@
         </div>
         <div class="form-stack form-stack-wide" data-rest-spec-for="url">
             @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_url', 'label' => __('Description URL'), 'type' => 'url', 'value' => old('rest_spec_url', $restConfig?->spec_url), 'required' => false, 'help' => __('Fetched on demand with the selected document authentication. Reused API credentials are not forwarded to references.')])
-            @include('admin.targets.partials.web-tls', ['name' => 'rest_spec_verify_tls', 'urlName' => 'rest_spec_url', 'verified' => $restConfig?->spec_verify_tls ?? true, 'apiField' => 'rest_base_url'])
+            @include('admin.targets.partials.web-tls', ['name' => 'rest_spec_verify_tls', 'urlName' => 'rest_spec_url', 'savedUrl' => $restConfig?->spec_url, 'verified' => $restConfig?->spec_verify_tls ?? true, 'apiField' => 'rest_base_url'])
             <div class="form-grid" data-rest-doc-for="api_key">
                 <div class="field">
                     <label for="{{ $prefix }}rest_doc_key_location">{{ __('Document key location') }}</label>
