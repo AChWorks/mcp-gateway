@@ -233,6 +233,10 @@ final class OperationDiagnostics
             && preg_match('/[\x00-\x1f\x7f]/', $upstreamRequestId) !== 1) {
             $safe['upstream_request_id'] = DiagnosticRedactor::text($upstreamRequestId);
         }
+        $timeout = $details['openapi_timeout_seconds'] ?? null;
+        if (is_int($timeout) && $timeout > 0) {
+            $safe['openapi_timeout_seconds'] = $timeout;
+        }
         $notSent = $details['pre_dispatch'] ?? $details['request_not_sent'] ?? null;
         if (is_bool($notSent)) {
             $safe['request_not_sent'] = $notSent;
@@ -743,7 +747,12 @@ final class OperationDiagnostics
         $representation = is_array($details['representation_failure'] ?? null)
             ? self::representationFailureContext($details['representation_failure']) : [];
 
-        return [...self::resourceLimitContext($details),
+        $download = isset($details['openapi_timeout_seconds'])
+            ? array_intersect_key(self::safeContext($details), array_flip([
+                'openapi_timeout_seconds', 'failure_origin', 'failure_stage', 'request_not_sent', 'remote_http_status',
+            ])) : [];
+
+        return [...$download, ...self::resourceLimitContext($details),
             ...($representation === [] ? [] : ['representation_failure' => $representation])];
     }
 
@@ -862,6 +871,8 @@ final class OperationDiagnostics
         return match (self::safeContext($details)['failure_stage'] ?? null) {
             'dns_lookup' => __('Gateway DNS resolution failed before the destination could be reached.'),
             'dns_timeout' => __('Gateway DNS resolution timed out before the destination could be reached.'),
+            'request_timeout' => __('The request timed out before the complete response arrived.'),
+            'deadline_before_dispatch' => __('The remaining operation time expired before this request could be sent.'),
             'tcp_connect' => __('The Gateway could not establish a TCP connection to the remote destination.'),
             default => __('Network communication with the remote service failed. Check the recorded failure stage for the observed cause.'),
         };
@@ -870,6 +881,10 @@ final class OperationDiagnostics
     /** @param array<string, mixed> $details */
     private static function networkNextStep(array $details): string
     {
+        if (isset($details['openapi_timeout_seconds']) && ($details['failure_stage'] ?? null) === 'request_timeout') {
+            return __('OpenAPI download timed out. Check the Relay or network route and the OpenAPI timeout for this Target.');
+        }
+
         return match (self::safeContext($details)['failure_stage'] ?? null) {
             'dns_lookup', 'dns_timeout' => __('Check the Gateway host DNS settings, effective A/AAAA records and local resolver access (/etc/resolv.conf and /etc/hosts). On restricted LSAPI hosting, open_basedir may block those files. Do not bypass destination protections.'),
             'tcp_connect' => __('Check the Target host and port, the Gateway outbound firewall and actual network route. Do not bypass destination policy.'),

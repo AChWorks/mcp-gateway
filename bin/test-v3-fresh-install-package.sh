@@ -173,6 +173,10 @@ if ($evidenceColumns !== ["target_record_id", "kind", "transport_revision", "att
 }
 foreach (["wp_ai_bridge", "generic_mcp", "arvan_api", "generic_rest"] as $connector) {
     $tls = $pdo->query("SHOW COLUMNS FROM ".$connector."_target_configs")->fetchAll(PDO::FETCH_UNIQUE | PDO::FETCH_ASSOC);
+    if (in_array($connector, ["arvan_api", "generic_rest"], true)
+        && (($tls["openapi_timeout_seconds"]["Null"] ?? null) !== "YES" || $tls["openapi_timeout_seconds"]["Default"] !== null)) {
+        throw new RuntimeException("OpenAPI timeout must inherit the default on fresh installs.");
+    }
     foreach (in_array($connector, ["arvan_api", "generic_rest"], true) ? ["verify_tls", "spec_verify_tls"] : ["verify_tls"] as $column) {
         if (($tls[$column]["Null"] ?? null) !== "NO" || (string) ($tls[$column]["Default"] ?? "") !== "1") {
             throw new RuntimeException("Installed web Target verification must default to enabled.");
@@ -201,7 +205,7 @@ if ($discoveryProfileColumns !== ["id", "owner_user_id", "name", "revision", "se
 $genericRestColumns = $pdo->query("SHOW COLUMNS FROM generic_rest_target_configs")->fetchAll(PDO::FETCH_COLUMN);
 if ($genericRestColumns !== ["target_record_id", "base_url", "auth_mode", "auth_options", "binding_id",
     "spec_url", "spec_document", "spec_entrypoint", "spec_bundle", "document_auth", "reference_origins",
-    "probe_path", "created_at", "updated_at", "verify_tls", "spec_verify_tls"]) {
+    "probe_path", "created_at", "updated_at", "verify_tls", "spec_verify_tls", "openapi_timeout_seconds"]) {
     throw new RuntimeException("Invalid installed Generic REST Target configuration schema.");
 }
 if ((int) $count !== 51 || (int) $owner !== 1 || $historic !== []) {

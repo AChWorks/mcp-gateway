@@ -52,7 +52,7 @@ final class ArvanApiConnectorTest extends TestCase
         Http::preventStrayRequests();
     }
 
-    public function test_arvan_document_and_api_share_explicit_api_profile_not_rest_graph_or_wp_override(): void
+    public function test_arvan_document_has_independent_request_timeout_and_shares_connect_profile(): void
     {
         config()->set([
             'bridge.http.connect_timeout_seconds' => 2, 'bridge.http.request_timeout_seconds' => 7,
@@ -93,10 +93,11 @@ final class ArvanApiConnectorTest extends TestCase
             self::assertTrue($ops->execute($owner, $target->target_id, 'GET', '/domains')['ok']);
             app(ArvanApiTargetAdapter::class)->checkReachability($target->fresh());
             self::assertCount(3, $timeouts);
-            foreach ($timeouts as [$actualConnect, $actualRequest]) {
+            foreach ($timeouts as $position => [$actualConnect, $actualRequest]) {
+                $expected = $position === 0 ? 60 : $request;
                 self::assertEqualsWithDelta($connect, $actualConnect, 0.01);
-                self::assertLessThanOrEqual($request, $actualRequest);
-                self::assertGreaterThan($request - 1, $actualRequest);
+                self::assertLessThanOrEqual($expected, $actualRequest);
+                self::assertGreaterThan($expected - 1, $actualRequest);
             }
         }
     }
@@ -245,6 +246,7 @@ final class ArvanApiConnectorTest extends TestCase
             'connector_type' => 'arvancloud',
             'api_base_url' => 'https://api.example.test/cdn/4.0',
             'api_spec_url' => 'https://spec.example.test/cdn.yaml?format=yaml&version=2',
+            'api_spec_timeout' => '95',
             'api_probe_path' => '/domains',
             'api_key' => self::KEY,
             'current_password' => 'CorrectHorse!234',
@@ -264,6 +266,7 @@ final class ArvanApiConnectorTest extends TestCase
         self::assertSame($administrator->id, $target->created_by_user_id);
         self::assertSame('https://api.example.test/cdn/4.0', $config->base_url);
         self::assertSame($payload['api_spec_url'], $config->spec_url);
+        self::assertSame(95, $config->openapi_timeout_seconds);
         self::assertSame(self::KEY, app(ArvanApiTargetVault::class)->open($target, $config, $credential));
         self::assertStringNotContainsString(self::KEY, $credential->encrypted_payload);
         $this->get('/admin/targets/arvan-cdn')->assertOk()

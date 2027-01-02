@@ -27,7 +27,7 @@ final class ArvanTargetAdminPresenter implements TargetConnectorAdminPresenter
 
     public function safeOldInputFields(): array
     {
-        return ['api_verify_tls', 'api_spec_verify_tls', 'api_base_url', 'api_spec_url', 'api_probe_path'];
+        return ['api_verify_tls', 'api_spec_verify_tls', 'api_base_url', 'api_spec_url', 'api_spec_timeout', 'api_probe_path'];
     }
 
     public function registrationStatus(): string

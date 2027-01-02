@@ -25,6 +25,7 @@ use App\Infrastructure\OAuth\DownstreamOAuthProfile;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -126,8 +127,8 @@ final class RestApiConnectorTest extends TestCase
             foreach ([
                 'GET https://api.example.test/v1/items' => [$apiConnect, $apiRequest],
                 'HEAD https://api.example.test/v1' => [$apiConnect, $apiRequest],
-                'GET https://spec.example.test/root.json' => [$restConnect, $restRequest],
-                'GET https://spec.example.test/items.json' => [$restConnect, $restRequest],
+                'GET https://spec.example.test/root.json' => [$restConnect, $index === 0 ? 60 : 42],
+                'GET https://spec.example.test/items.json' => [$restConnect, $index === 0 ? 60 : 42],
                 'GET https://auth.example.test/.well-known/oauth-authorization-server/issuer' => [$restConnect, $restRequest],
             ] as $key => [$connect, $request]) {
                 self::assertCount(1, $timeouts[$key] ?? [], $key);
@@ -136,6 +137,56 @@ final class RestApiConnectorTest extends TestCase
                 self::assertGreaterThan($request - 1, $timeouts[$key][0][1], $key);
             }
         }
+    }
+
+    public function test_openapi_timeout_is_per_target_editable_and_resettable(): void
+    {
+        $input = $this->input(['rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/root.json',
+            'connector_type' => 'generic_rest', 'current_password' => 'CorrectHorse!234']);
+        $this->actingAs($this->owner());
+        foreach (['0', '-1', '1.2', (string) PHP_INT_MAX] as $invalid) {
+            $this->post('/admin/targets', [...$input, 'rest_spec_timeout' => $invalid])->assertSessionHasErrors('rest_spec_timeout');
+        }
+        $this->post('/admin/targets', [...$input, 'rest_spec_timeout' => '81'])->assertAdminRedirect('/admin/targets/rest-fixture');
+        $target = Target::query()->sole();
+        $adapter = app(GenericRestTargetAdapter::class);
+        $revision = $adapter->configurationRevision($target);
+        self::assertSame(81, GenericRestTargetConfig::forTarget($target)->openapi_timeout_seconds);
+        foreach (['35', ''] as $value) {
+            $this->put('/admin/targets/rest-fixture/configuration', [...$input, 'configuration_revision' => $revision,
+                'rest_spec_timeout' => $value])->assertAdminRedirect('/admin/targets/rest-fixture');
+            self::assertSame($value === '' ? null : 35, GenericRestTargetConfig::forTarget($target)->openapi_timeout_seconds);
+            self::assertNotSame($revision, $adapter->configurationRevision($target));
+            $revision = $adapter->configurationRevision($target);
+        }
+        Http::assertNothingSent();
+    }
+
+    #[TestWith([true])]
+    #[TestWith([false])]
+    public function test_openapi_transport_evidence_preserves_dispatch_and_never_echoes_remote_content(bool $timeout): void
+    {
+        [$target, $owner] = $this->fixture(['rest_spec_source' => 'url', 'rest_spec_url' => 'https://spec.example.test/root.json',
+            'rest_spec_timeout' => 77]);
+        $attempts = 0;
+        Http::fake(static function () use ($timeout, &$attempts) {
+            $attempts++;
+            if ($timeout) {
+                throw new ConnectionException('cURL error 28: timeout during download PRIVATE_MARKER for https://tls.example.test/spec');
+            }
+
+            return Http::response('PRIVATE_MARKER', 503);
+        });
+        $page = app(CapabilityDiscovery::class)->discover($owner, 'operations', targetId: $target->target_id);
+        $coverage = $page['coverage'][0];
+        $diagnostics = $coverage['evidence']['diagnostics'];
+        self::assertSame($timeout ? 'network_failure' : 'catalog_unavailable', $coverage['status']);
+        self::assertSame($timeout ? 'request_timeout' : 'remote_http', $diagnostics['failure_stage']);
+        self::assertFalse($diagnostics['request_not_sent']);
+        self::assertSame(77, $diagnostics['openapi_timeout_seconds']);
+        self::assertSame($timeout ? null : 503, $diagnostics['remote_http_status'] ?? null);
+        self::assertStringNotContainsString('PRIVATE_MARKER', json_encode($coverage));
+        self::assertSame(1, $attempts);
     }
 
     public function test_rest_document_graph_consumes_one_explicit_aggregate_budget(): void

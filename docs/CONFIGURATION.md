@@ -161,6 +161,10 @@ Both the edge and authenticated-principal limit apply when relevant. Their effec
 
 ### REST API and OpenAPI HTTP budgets
 
+**OpenAPI timeout (seconds)** in Add or Edit Target sets the per-download request timeout for Generic REST and ArvanCloud. A blank field selects 60 seconds, including on upgrade. The REST root and each remote reference share one aggregate deadline, so each download has at most the time remaining. Connection setup still uses its connector's connect timeout, capped by the request and remaining deadline. The setting does not affect direct API calls or OAuth.
+
+On a selected Relay, OpenAPI downloads can make up to three further attempts for transient connection or transfer failures, or HTTP 502/503/504 without a Retry-After header. Each attempt starts with a fresh response buffer and rechecks authorization, route and destination. The initial download and retries share the same deadline. No direct fallback or replay of ordinary API requests is introduced.
+
 Fresh installations explicitly select the following independent time profiles.
 Existing private environments are preserved during upgrades: an absent API
 connect/request component continues to inherit the corresponding effective
@@ -178,9 +182,9 @@ values with the example defaults unintentionally.
 | Key | Fresh-install default | Effect / operator note |
 | --- | --- | --- |
 | `GATEWAY_API_CONNECT_TIMEOUT_SECONDS` | 2 | REST API (including reachability) and Arvan API/document connection budget |
-| `GATEWAY_API_REQUEST_TIMEOUT_SECONDS` | 5 | Single REST API or Arvan API/document request budget |
+| `GATEWAY_API_REQUEST_TIMEOUT_SECONDS` | 5 | Single REST API or Arvan API request budget |
 | `GATEWAY_REST_OPERATION_CONNECT_TIMEOUT_SECONDS` | 2 | REST document graph and OAuth request connection budget |
-| `GATEWAY_REST_OPERATION_REQUEST_TIMEOUT_SECONDS` | 5 | Per-request REST document graph and OAuth budget |
+| `GATEWAY_REST_OPERATION_REQUEST_TIMEOUT_SECONDS` | 5 | Per-request REST OAuth budget |
 | `GATEWAY_REST_OPERATION_TIMEOUT_SECONDS` | 180 | Aggregate budget for an existing REST graph or OAuth acquisition sequence; not the lifetime of a user's interactive OAuth flow |
 
 These time profiles do not change WordPress refresh-intent settlement,

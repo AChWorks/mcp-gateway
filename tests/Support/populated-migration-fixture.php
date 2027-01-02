@@ -251,6 +251,7 @@ function fixtureInterruptions(): array
         '0001_01_01_000019_record_ssh_job_capture_budget' => [['alter table ssh_command_jobs add capture_limit_bytes', 1]],
         '0001_01_01_000020_record_ssh_job_stop_receipt' => [['alter table ssh_command_jobs add cancel_stop_acknowledged_at', 1]],
         '0001_01_01_000027_add_web_transport_preferences' => [['alter table generic_rest_target_configs add verify_tls', 1]],
+        '0001_01_01_000028_add_openapi_timeout_seconds' => [['alter table generic_rest_target_configs add openapi_timeout_seconds', 1]],
         '0001_01_01_000026_support_imported_connection_relays' => [['alter table connection_relays add protocol', 1]],
     ];
 }
@@ -898,6 +899,16 @@ foreach ($data['rows'] as $table => $before) {
             }
         }
         unset($relayRow);
+    }
+    if (in_array($table, ['generic_rest_target_configs', 'arvan_api_target_configs'], true)
+        && $before !== [] && ! array_key_exists('openapi_timeout_seconds', $before[0])
+        && Schema::hasColumn($table, 'openapi_timeout_seconds')) {
+        foreach ($after as &$configRow) {
+            requireFixture(array_key_exists('openapi_timeout_seconds', $configRow) && $configRow['openapi_timeout_seconds'] === null,
+                'Existing web Target must inherit the default OpenAPI timeout.');
+            unset($configRow['openapi_timeout_seconds']);
+        }
+        unset($configRow);
     }
     $tlsColumns = match ($table) {
         'wp_ai_bridge_target_configs', 'generic_mcp_target_configs' => ['verify_tls'],

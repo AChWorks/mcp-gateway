@@ -79,11 +79,13 @@ final readonly class ArvanApiOperations
         try {
             // Public documentation retrieval never receives the API key.
             $relay = $this->relays->httpRouteForTarget($target);
+            $budget = $this->budgets->arvanDocument($config->openapi_timeout_seconds);
             $response = $this->http->forWebEndpoint($config->spec_url, $config->spec_verify_tls)->getApiDocument($config->spec_url, relay: $relay,
                 beforeDispatch: $this->guard($context, $user, $target, GatewayPermission::ArvanApiInspect, $config, $relay, discoveryGuard: $discoveryGuard),
-                requestBudget: $this->budgets->arvanDocument());
+                requestBudget: $budget);
             if ($response->status < 200 || $response->status >= 300) {
                 return $this->failed($operation, $target, 'catalog_unavailable', [
+                    'openapi_timeout_seconds' => $budget->requestSeconds, 'request_not_sent' => false,
                     'http_status' => $response->status, 'failure_origin' => 'downstream_http',
                     'failure_stage' => 'remote_http',
                 ]);
@@ -95,7 +97,7 @@ final readonly class ArvanApiOperations
                 $result['document_representation'] = ['root' => $representation->evidence];
             }
         } catch (OutboundRequestException $exception) {
-            $code = in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed', 'response_too_large'], true)
+            $code = in_array($exception->reason, ['forbidden', 'target_paused', 'target_changed', 'response_too_large', 'network_failure', 'tls_failure', 'unsafe_redirect', 'unsafe_target'], true)
                 ? $exception->reason : 'catalog_unavailable';
 
             return $this->failed($operation, $target, $code, [
@@ -295,7 +297,8 @@ final readonly class ArvanApiOperations
                 || $currentConfig->getKey() !== $config->getKey()
                 || $currentConfig->verify_tls !== $config->verify_tls || $currentConfig->spec_verify_tls !== $config->spec_verify_tls
                 || $currentConfig->base_url !== $config->base_url
-                || ($credential === null && $currentConfig->spec_url !== $config->spec_url)) {
+                || ($credential === null && ($currentConfig->spec_url !== $config->spec_url
+                    || $currentConfig->openapi_timeout_seconds !== $config->openapi_timeout_seconds))) {
                 throw new OutboundRequestException('target_changed', 'ArvanCloud Target configuration changed before dispatch.', [], true);
             }
             $reason = $this->blockedReason($context, $user, $fresh, $permission);

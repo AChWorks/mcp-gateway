@@ -142,6 +142,9 @@
         <div class="form-stack form-stack-wide" data-rest-spec-for="upload">
             @include('admin.targets.connectors.rest.field', ['name' => 'rest_spec_entry', 'label' => __('Root document inside ZIP (optional)'), 'type' => 'text', 'value' => old('rest_spec_entry', $restConfig?->spec_entrypoint), 'required' => false, 'help' => __('Leave empty to detect the only OpenAPI root automatically, or enter its relative archive path.')])
         </div>
+        <div data-rest-spec-for="url upload">
+            @include('admin.targets.partials.openapi-timeout', ['id' => $prefix.'rest_spec_timeout', 'name' => 'rest_spec_timeout', 'seconds' => $restConfig?->openapi_timeout_seconds])
+        </div>
         <div class="field">
             <label for="{{ $prefix }}rest_reference_origins">{{ __('Additional document origins') }}</label>
             <textarea id="{{ $prefix }}rest_reference_origins" name="rest_reference_origins" rows="3" aria-describedby="{{ $prefix }}rest_reference_origins-help">{{ old('rest_reference_origins', implode("\n", $restConfig?->reference_origins ?? [])) }}</textarea>

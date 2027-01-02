@@ -6,6 +6,7 @@ use App\Application\Operations\OperationalSettings;
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Http\Api\ApiWireParameters;
+use App\Infrastructure\Http\Api\OpenApiRelayDownload;
 use App\Support\OperationTiming;
 use Closure;
 use GuzzleHttp\Exception\ConnectException as GuzzleConnectException;
@@ -84,18 +85,49 @@ final class SafeHttpClient
     }
 
     /**
-     * On-demand API schema fetch has its own configurable JSON/YAML budget,
-     * independent of the small WordPress operation response default.
+     * On-demand API schema fetch has its own configurable JSON/YAML budget.
+     *
+     * @param  array<string,string>  $headers
      */
-    /** @param array<string,string> $headers */
     public function getApiDocument(string $url, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
         array $headers = [], ?ApiWireParameters $query = null, ?OutboundHttpBudget $requestBudget = null): SafeHttpResponse
     {
+        if ($relay !== null && $requestBudget !== null) {
+            return OpenApiRelayDownload::run($requestBudget, fn (OutboundHttpBudget $remaining) => $this->fetchDocument(
+                $url, $relay, $beforeDispatch, $headers, $query, $remaining,
+            ));
+        }
+
+        return $this->fetchDocument($url, $relay, $beforeDispatch, $headers, $query, $requestBudget);
+    }
+
+    /** @param array<string,string> $headers */
+    private function fetchDocument(string $url, ?LocalSocks5Route $relay, ?Closure $beforeDispatch,
+        array $headers, ?ApiWireParameters $query, ?OutboundHttpBudget $requestBudget): SafeHttpResponse
+    {
         $budget = (int) config('bridge.http.api_document_max_bytes', 2097152);
 
-        return $this->send('GET', $url, $headers, [], 'none',
-            min(self::bufferedResponseCeilingBytes(), max(1024, $budget)), relay: $relay,
-            beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget, apiDocument: true);
+        try {
+            return $this->send('GET', $url, $headers, [], 'none',
+                min(self::bufferedResponseCeilingBytes(), max(1024, $budget)), relay: $relay,
+                beforeDispatch: $beforeDispatch, query: $query ?? [], budget: $requestBudget, apiDocument: true);
+        } catch (UnsafeOutboundTarget $exception) {
+            throw new OutboundRequestException('unsafe_target', 'OpenAPI URL rejected by outbound policy.', [
+                ...$exception->diagnostics(),
+                'openapi_timeout_seconds' => $requestBudget?->requestSeconds,
+            ], true);
+        } catch (OutboundRequestException $exception) {
+            if (! in_array($exception->reason, ['network_failure', 'tls_failure', 'unsafe_redirect'], true)) {
+                throw $exception;
+            }
+            $redirect = $exception->reason === 'unsafe_redirect';
+            throw new OutboundRequestException($exception->reason, $exception->getMessage(), [
+                'openapi_timeout_seconds' => $requestBudget?->requestSeconds,
+                'failure_origin' => $redirect ? 'downstream_http' : 'gateway_transport',
+                'failure_stage' => $redirect ? 'remote_http' : 'response_transfer',
+                ...$exception->details,
+            ], $exception->preDispatch);
+        }
     }
 
     /** The connector has selected its saved read-only probe, not an operation-supplied URL.
@@ -294,6 +326,10 @@ final class SafeHttpClient
                 $destination = $documentBase.'?'.$query->appendToRegisteredQuery($fixedQuery, probe: ! $apiDocument);
                 $wireQuery = '';
             }
+            // Laravel may replace a failed 4xx/5xx transfer with a RequestException,
+            // losing the cURL error code. Retain only the numeric transport evidence.
+            $documentStatus = null;
+            $documentError = null;
             $request = Http::withOptions([
                 'allow_redirects' => false,
                 ...($wireQuery === [] || $wireQuery === '' ? [] : ['query' => $wireQuery]),
@@ -304,9 +340,13 @@ final class SafeHttpClient
                 'progress' => [$responseBody, 'progress'],
                 'sink' => $responseBody->stream(),
                 ...($curlOptions === [] ? [] : ['curl' => $curlOptions]),
-                ...($timing === null ? [] : [
-                    'on_stats' => static function (TransferStats $stats) use ($timing): void {
-                        $timing->curlStats($stats->getHandlerStats());
+                ...($timing === null && ! $apiDocument ? [] : [
+                    'on_stats' => static function (TransferStats $stats) use ($timing, $apiDocument, &$documentStatus, &$documentError): void {
+                        $timing?->curlStats($stats->getHandlerStats());
+                        if ($apiDocument) {
+                            $documentStatus = $stats->getHandlerStat('http_code');
+                            $documentError = $stats->getHandlerErrorData();
+                        }
                     },
                 ]),
             ])
@@ -336,7 +376,7 @@ final class SafeHttpClient
                     // A different SOCKS listener might own the port after
                     // restart. A proxy URL alone cannot prove its identity.
                     if ($relay?->generation !== null && ! $this->relays->ready($relay, $deadlineNs)) {
-                        throw new OutboundRequestException('network_failure', 'The selected Relay is unavailable.', [], true);
+                        throw new OutboundRequestException('network_failure', 'The selected Relay is unavailable.', ['failure_stage' => 'relay_socks_connect'], true);
                     }
                     if ($privateRoute !== null && $privateRoute->socketFor($url) !== $privateSocket) {
                         throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forward changed before dispatch.', [], true);
@@ -372,12 +412,22 @@ final class SafeHttpClient
                     throw $this->oversize($maxBytes, $responseBody->limitPhase() ?? 'decoded_body', $responseBody->observedBytes());
                 }
 
-                if ($exception instanceof RequestException) {
+                if ($exception instanceof RequestException && ! $apiDocument) {
                     throw $exception;
                 }
+                if ($apiDocument && ($exception instanceof RequestException || $documentStatus >= 100)) {
+                    $status = $exception instanceof RequestException ? $exception->response->status() : $documentStatus;
+                    throw new OutboundRequestException('network_failure', 'OpenAPI response was incomplete.', [
+                        'http_status' => $status,
+                        'failure_stage' => $documentError === 28 ? 'request_timeout' : 'response_transfer',
+                    ]);
+                }
 
-                $message = $exception->getMessage();
-                $reason = preg_match('/(?:SSL|TLS|certificate|cURL error (?:35|51|60)\\b)/i', $message) === 1 ? 'tls_failure' : 'network_failure';
+                // Guzzle appends the requested URI. Host and path text must never classify a transport failure.
+                $message = preg_replace('~https?://\S+~i', '', $exception->getMessage()) ?? '';
+                $timedOut = $documentError === 28 || preg_match('/cURL error 28\b/i', $message) === 1;
+                $reason = ! $timedOut && preg_match('/(?:SSL|TLS|certificate|cURL error (?:35|51|60)\b)/i', $message) === 1
+                    ? 'tls_failure' : 'network_failure';
 
                 // The exact Guzzle cURL handler uses ConnectException
                 // (including ConnectTimeoutException) only when the TCP/TLS
@@ -389,10 +439,12 @@ final class SafeHttpClient
                 // Retain only a finite transport stage, never raw cURL text,
                 // remote response, request headers, URLs or credentials.
                 $stage = match (true) {
+                    $timedOut => 'request_timeout',
+                    $relay !== null && ($documentError === 97 || preg_match('/cURL error 97\b/i', $message) === 1) => 'relay_socks_connect',
                     preg_match('/(?:cURL error 6\\b|could not resolve)/i', $message) === 1 => 'dns_lookup',
                     $reason === 'tls_failure' => 'tls_handshake',
                     preg_match('/(?:cURL error 7\\b|connection refused|failed to connect)/i', $message) === 1 => 'tcp_connect',
-                    preg_match('/(?:cURL error 28\\b|timed out|timeout)/i', $message) === 1 => 'request_timeout',
+                    preg_match('/(?:timed out|timeout)/i', $message) === 1 => 'request_timeout',
                     $preDispatch => 'connection_setup',
                     default => 'response_transfer',
                 };

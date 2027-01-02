@@ -30,7 +30,7 @@ final class RestTargetAdminPresenter implements TargetConnectorAdminPresenter
     public function safeOldInputFields(): array
     {
         return ['rest_verify_tls', 'rest_spec_verify_tls', 'rest_base_url', 'rest_auth_mode', 'rest_key_location', 'rest_key_name', 'rest_spec_source',
-            'rest_spec_url', 'rest_spec_entry', 'rest_doc_auth_mode', 'rest_doc_key_location', 'rest_doc_key_name', 'rest_reference_origins', 'rest_probe_path'];
+            'rest_spec_url', 'rest_spec_timeout', 'rest_spec_entry', 'rest_doc_auth_mode', 'rest_doc_key_location', 'rest_doc_key_name', 'rest_reference_origins', 'rest_probe_path'];
     }
 
     public function registrationStatus(): string

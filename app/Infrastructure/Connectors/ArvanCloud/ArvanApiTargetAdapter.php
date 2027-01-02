@@ -21,6 +21,7 @@ use App\Domain\Targets\TargetCredential;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayRoutes;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayUnavailable;
+use App\Infrastructure\Http\Api\ApiHttpBudgets;
 use App\Infrastructure\Http\Api\ApiHttpTransport;
 use App\Infrastructure\Http\Api\ApiTlsSettings;
 use App\Infrastructure\Http\OutboundRequestException;
@@ -61,6 +62,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             'api_verify_tls' => ['sometimes', 'boolean'],
             'api_spec_verify_tls' => ['sometimes', 'boolean'],
             'api_base_url' => ['required', 'string', 'url:http,https', 'max:1024'],
+            'api_spec_timeout' => ApiHttpBudgets::openApiTimeoutRules(),
             'api_spec_url' => ['nullable', 'string', 'url:http,https', 'max:1024'],
             'api_probe_path' => ['nullable', 'string', 'max:1024', 'starts_with:/'],
             'api_key' => ['required', 'string', 'max:4096'],
@@ -110,6 +112,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                     'target_record_id' => $target->getKey(),
                     'base_url' => $base,
                     'spec_url' => $spec,
+                    'openapi_timeout_seconds' => $input['api_spec_timeout'] ?? null,
                     ...ApiTlsSettings::fromInput($input, 'api', $base, $spec),
                     'probe_path' => $probe,
                 ]);
@@ -148,6 +151,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
             'api_verify_tls' => ['sometimes', 'boolean'],
             'api_spec_verify_tls' => ['sometimes', 'boolean'],
             'api_base_url' => ['required', 'string', 'url:http,https', 'max:1024'],
+            'api_spec_timeout' => ApiHttpBudgets::openApiTimeoutRules(),
             'api_spec_url' => ['nullable', 'string', 'url:http,https', 'max:1024'],
             'api_probe_path' => ['nullable', 'string', 'max:1024', 'starts_with:/'],
             'api_key' => ['nullable', 'string', 'max:4096'],
@@ -165,6 +169,7 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
         return TargetConfigurationRevision::make($target, [
             'base_url' => $config->base_url, 'verify_tls' => $config->verify_tls, 'spec_verify_tls' => $config->spec_verify_tls,
             'spec_url' => $config->spec_url,
+            'openapi_timeout_seconds' => $config->openapi_timeout_seconds,
             'probe_path' => $config->probe_path,
         ], $credential?->authorityFingerprint());
     }
@@ -200,6 +205,9 @@ final readonly class ArvanApiTargetAdapter implements TargetConnectorAdapter, Ta
                 }
                 $tls = ApiTlsSettings::fromInput($input, 'api', $base, $spec);
                 $changedTls = $config->verify_tls !== $tls['verify_tls'];
+                if (array_key_exists('api_spec_timeout', $input)) {
+                    $config->openapi_timeout_seconds = $input['api_spec_timeout'];
+                }
                 $config->forceFill([...$tls, 'base_url' => $base, 'spec_url' => $spec, 'probe_path' => $probe])->save();
                 if ($newKey !== '') {
                     $sealed = $this->validatedSeal($locked, $config, $newKey);

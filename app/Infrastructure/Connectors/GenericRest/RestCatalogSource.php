@@ -11,7 +11,6 @@ use App\Infrastructure\Http\Api\OpenApiJsonParseFailure;
 use App\Infrastructure\Http\Api\OpenApiOperationCatalog;
 use App\Infrastructure\Http\OutboundRequestException;
 use App\Infrastructure\Http\SafeHttpClient;
-use App\Infrastructure\Http\UnsafeOutboundTarget;
 use Closure;
 use InvalidArgumentException;
 use JsonException;
@@ -45,11 +44,14 @@ final readonly class RestCatalogSource
             OpenApiDocumentReferences::unavailable();
         }
         $secrets = ApiCredentialEcho::matchKeys([...$apiSecrets, ...$authentication->secrets()]);
-        $budget = $this->budgets->restCatalog($remaining);
+        $budget = $this->budgets->restCatalog($remaining, $config->openapi_timeout_seconds);
         $read = function (string $uri) use ($config, $root, $reuse, $origin, $origins, $authentication, $guard, $relay, $budget, $secrets, $observeApiResponse, &$remaining): ?string {
             $guard();
             if (hrtime(true) >= $budget->deadlineNs) {
-                return null;
+                throw new OutboundRequestException('network_failure', 'OpenAPI deadline expired before dispatch.', [
+                    'openapi_timeout_seconds' => $budget->requestSeconds,
+                    'failure_origin' => 'gateway_admission', 'failure_stage' => 'deadline_before_dispatch',
+                ], true);
             }
             $documentOrigin = OpenApiDocumentReferences::origin($uri);
             if (! in_array($documentOrigin, $origins, true)) {
@@ -75,23 +77,17 @@ final readonly class RestCatalogSource
                 $auth = ($reuse ? $uri === $root : $documentOrigin === $origin)
                     ? $authentication->apply(ApiWireParameters::fromPairs([]))
                     : ['headers' => [], 'query' => ApiWireParameters::fromPairs([])];
-                try {
-                    $verified = $documentOrigin === $origin ? $config->spec_verify_tls
-                        : ($documentOrigin !== OpenApiDocumentReferences::origin($config->base_url) || $config->verify_tls);
-                    $response = $this->http->forWebEndpoint($documentOrigin, $verified)->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
-                } catch (UnsafeOutboundTarget|OutboundRequestException $exception) {
-                    if ($exception instanceof OutboundRequestException
-                        && in_array($exception->reason, ['forbidden', 'target_changed', 'target_paused', 'relay_unavailable', 'document_auth_query_conflict', 'response_too_large'], true)) {
-                        throw $exception;
-                    }
-
-                    return null;
-                }
+                $verified = $documentOrigin === $origin ? $config->spec_verify_tls
+                    : ($documentOrigin !== OpenApiDocumentReferences::origin($config->base_url) || $config->verify_tls);
+                $response = $this->http->forWebEndpoint($documentOrigin, $verified)->getApiDocument($uri, $relay, $guard, $auth['headers'], $auth['query'], $budget);
                 if ($reuse && $uri === $root && $observeApiResponse !== null) {
                     $observeApiResponse($response);
                 }
                 if ($response->status < 200 || $response->status >= 300) {
-                    return null;
+                    throw new OutboundRequestException('catalog_unavailable', 'OpenAPI download returned an HTTP error.', [
+                        'http_status' => $response->status, 'openapi_timeout_seconds' => $budget->requestSeconds,
+                        'failure_origin' => 'downstream_http', 'failure_stage' => 'remote_http',
+                    ]);
                 }
                 $document = $response->body;
             }
