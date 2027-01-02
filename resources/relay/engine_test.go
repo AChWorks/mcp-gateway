@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xtls/xray-core/core"
+)
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func free(t *testing.T) int {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	check(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// Go caches the system trust pool once per test binary, including -count runs.
+var testCert tls.Certificate
+var testItems object
+
+func certificate(t *testing.T) (tls.Certificate, object) {
+	if len(testCert.Certificate) > 0 {
+		return testCert, testItems
+	}
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	pub := &priv.PublicKey
+	check(t, err)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"relay.test"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("192.0.2.41")}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, priv)
+	check(t, err)
+	key, err := x509.MarshalPKCS8PrivateKey(priv)
+	check(t, err)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})
+	ca := t.TempDir() + "/ca.pem"
+	check(t, os.WriteFile(ca, certPEM, 0600))
+	t.Setenv("SSL_CERT_FILE", ca)
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	check(t, err)
+	testCert = pair
+	testItems = object{"certificate": strings.Split(string(certPEM), "\n"), "key": strings.Split(string(keyPEM), "\n")}
+	return testCert, testItems
+}
+
+func TestRelayTraffic(t *testing.T) {
+	cert, items := certificate(t)
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, r.Body) }))
+	origin.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	origin.StartTLS()
+	defer origin.Close()
+	host := "127.0.0.1"
+	port := origin.Listener.Addr().(*net.TCPAddr).Port
+	const id = "01f20865-27c2-463d-bf9a-b28f78da78af"
+	account := []object{{"user": "demo", "pass": "abc"}}
+	serverKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	check(t, err)
+	clientKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	check(t, err)
+	b64 := base64.StdEncoding.EncodeToString
+	wg := object{"secretKey": b64(serverKey.Bytes()), "address": []string{"10.33.0.1"}, "noKernelTun": true, "peers": []object{{"publicKey": b64(clientKey.PublicKey().Bytes()), "allowedIPs": []string{"10.33.0.2/32"}}}}
+	wgText := "[Interface]\nPrivateKey = " + b64(clientKey.Bytes()) + "\nAddress = 10.33.0.2/32\n[Peer]\nPublicKey = " + b64(serverKey.PublicKey().Bytes()) + "\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:PORT"
+	cases := []struct {
+		proto    string
+		settings object
+		raw      string
+		secure   bool
+	}{
+		{"socks", object{"auth": "password", "users": account}, "socks5://demo:abc@127.0.0.1:PORT#Local", false},
+		{"socks", object{}, "socks5://127.0.0.1:PORT", false},
+		{"http", object{"users": account}, "http://demo:abc@127.0.0.1:PORT", false},
+		{"vless", object{"decryption": "none", "users": []object{{"id": id}}}, "vless://" + id + "@127.0.0.1:PORT?encryption=none&security=none&type=tcp#Relay", false},
+		{"vless", object{"decryption": "none", "users": []object{{"id": id}}}, "vless://" + id + "@127.0.0.1:PORT?encryption=none&security=tls&type=ws&path=%2Fgateway&sni=relay.test", true},
+		{"vmess", object{"users": []object{{"id": id}}}, "vmess://" + id + "@127.0.0.1:PORT?security=none&type=tcp", false},
+		{"trojan", object{"users": []object{{"password": "abc"}}}, "trojan://abc@127.0.0.1:PORT?security=tls&sni=relay.test", true},
+		{"shadowsocks", object{"method": "aes-128-gcm", "password": "demo"}, "ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:demo")) + "@127.0.0.1:PORT", false},
+		{"hysteria", object{"version": 2, "users": []object{{"auth": "abc"}}}, "hy2://abc@127.0.0.1:PORT?sni=relay.test", true},
+		{"wireguard", wg, wgText, false},
+		{"wireguard", wg, "wg://" + url.PathEscape(b64(clientKey.Bytes())) + "@127.0.0.1:PORT?publickey=" + url.QueryEscape(b64(serverKey.PublicKey().Bytes())) + "&address=10.33.0.2", false},
+		{"http", object{}, `{"inbounds":[{"listen":"0.0.0.0"}],"outbounds":[{"protocol":"http","settings":{"servers":[{"address":"127.0.0.1","port":PORT}]}},{"protocol":"freedom"}]}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.proto, func(t *testing.T) {
+			peerPort := free(t)
+			inbound := object{"protocol": tc.proto, "listen": host, "port": peerPort, "settings": tc.settings}
+			if tc.secure {
+				tc.raw += fmt.Sprintf("&pcs=%x", sha256.Sum256(cert.Certificate[0]))
+				stream := object{"security": "tls", "tlsSettings": object{"certificates": []object{items}}}
+				if tc.proto == "vless" {
+					stream["network"] = "ws"
+					stream["wsSettings"] = object{"path": "/gateway"}
+				}
+				if tc.proto == "hysteria" {
+					stream["network"] = "hysteria"
+					stream["hysteriaSettings"] = object{"version": 2}
+				}
+				inbound["streamSettings"] = stream
+			}
+			cfg, _ := json.Marshal(object{"log": object{"loglevel": "none"}, "inbounds": []object{inbound}, "outbounds": []object{{"protocol": "direct", "settings": object{"redirect": origin.Listener.Addr().String(), "firewall": []object{{"action": "allow", "ip": []string{"127.0.0.1", "192.0.2.41"}, "port": port}, {"action": "block"}}}}}})
+			peer, err := core.StartInstance("json", cfg)
+			check(t, err)
+			defer peer.Close()
+			e := engine{live: map[string]*running{}}
+			r := route{"one", free(t), strings.Repeat("a", 64), strings.ReplaceAll(tc.raw, "PORT", strconv.Itoa(peerPort)), "auto"}
+			defer e.close(r.Generation)
+			reply := e.handle(request{Action: "stage", Route: r, Host: "192.0.2.41", Port: port})
+			if reply.Code != "ok" || reply.Protocol != tc.proto {
+				t.Fatalf("stage %s, protocol %s", reply.Code, reply.Protocol)
+			}
+			if !e.sync([]route{r}) {
+				t.Fatal("reconcile")
+			}
+			u, _ := url.Parse(fmt.Sprintf("socks5://gateway:%s@127.0.0.1:%d", r.Password, r.Port))
+			c := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}, Timeout: 5 * time.Second}
+			payload := bytes.Repeat([]byte("Gateway\x00"), 32768)
+			do := func() error {
+				resp, err := c.Post(strings.Replace(origin.URL, "127.0.0.1", "192.0.2.41", 1), "application/octet-stream", bytes.NewReader(payload))
+				if err != nil {
+					return err
+				}
+				defer resp.Body.Close()
+				b, err := io.ReadAll(resp.Body)
+				if err != nil || !bytes.Equal(b, payload) {
+					return fmt.Errorf("echo mismatch %d", len(b))
+				}
+				return nil
+			}
+			check(t, do())
+			// A same-key WireGuard peer throttles handshake initiations at 50/s.
+			if tc.proto == "wireguard" {
+				time.Sleep(30 * time.Millisecond)
+			}
+			if !e.sync([]route{}) || !e.sync([]route{r}) {
+				t.Fatal("restore")
+			}
+			check(t, do())
+			peer.Close()
+			if do() == nil {
+				t.Fatal("reached origin after peer outage")
+			}
+		})
+	}
+}
+
+func TestInvalidInputs(t *testing.T) {
+	for _, raw := range []string{
+		`{"protocol":"direct"}`, `{"protocol":"http","streamSettings":{"tlsSettings":{"masterKeyLog":"/tmp/file"}}}`,
+		`{"outbounds":[{"protocol":"socks"},{"protocol":"http"}]}`, "http://user:secret@host:0", "vless://broken", "socks5://demo:abc@127.0.0.1:8080\nsocks5://127.0.0.1:8081",
+	} {
+		if _, err := parse(raw, "auto"); err == nil {
+			t.Fatal("unexpected import")
+		}
+	}
+	if _, err := parse("http://127.0.0.1:8080", "wireguard"); err != mismatch {
+		t.Fatal("type mismatch")
+	}
+}

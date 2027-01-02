@@ -328,6 +328,7 @@ final class TargetTransportMigrationTest extends TestCase
     {
         $this->upgrade();
         (require database_path('migrations/0001_01_01_000015_create_downstream_oauth_profiles.php'))->up();
+        (require database_path('migrations/0001_01_01_000026_support_imported_connection_relays.php'))->up();
         $target = Target::query()->create([
             'target_id' => 'http-path-fixture', 'display_name' => 'HTTP path fixture',
             'connector_type' => 'wp_ai_bridge', 'connection_state' => 'connected',

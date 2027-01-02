@@ -246,7 +246,7 @@ final class SshNativeProcess
 
     public static function cleanupDirectory(string $directory): void
     {
-        foreach (['askpass', 'askpass.sock', 'key', 'known_hosts', 'forward.sock', 'native.log', 'relay.failed'] as $name) {
+        foreach (['askpass', 'askpass.sock', 'key', 'known_hosts', 'forward.sock', 'native.log', 'relay.failed', 'relay.auth'] as $name) {
             $path = $directory.'/'.$name;
             if (file_exists($path) || is_link($path) || @filetype($path) === 'socket') {
                 @unlink($path);

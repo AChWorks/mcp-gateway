@@ -7,8 +7,7 @@ use RuntimeException;
 /**
  * SOCKS5 CONNECT to one caller-approved numeric TCP endpoint.
  *
- * The relay control process is a separate, operator-managed OpenSSH -D
- * tunnel. This class never resolves destination names or accepts untrusted
+ * The relay control process is a separate, OpenSSH tunnel or authenticated local engine. This class never resolves destination names or accepts untrusted
  * proxy hosts. Reachability through a relay is NOT proof of remote peer
  * identity; consumers must still verify TLS certificates / SSH host keys.
  */
@@ -19,7 +18,7 @@ final class Socks5NumericDialer
      */
     public function connect(
         int $loopbackPort, string $destinationIp, int $destinationPort,
-        int $timeoutSeconds = 5, ?int $overallDeadlineNs = null,
+        int $timeoutSeconds = 5, ?int $overallDeadlineNs = null, #[\SensitiveParameter] ?string $password = null,
     ): mixed {
         $packed = @inet_pton($destinationIp);
         $startedNs = hrtime(true);
@@ -55,9 +54,16 @@ final class Socks5NumericDialer
             if ($peer !== '127.0.0.1:'.$loopbackPort) {
                 throw new RuntimeException('relay_peer_mismatch');
             }
-            $this->write($socket, "\x05\x01\x00", $deadlineNs);
-            if ($this->read($socket, 2, $deadlineNs) !== "\x05\x00") {
+            $method = $password === null ? "\x00" : "\x02";
+            $this->write($socket, "\x05\x01".$method, $deadlineNs);
+            if ($this->read($socket, 2, $deadlineNs) !== "\x05".$method) {
                 throw new RuntimeException('relay_handshake_failed');
+            }
+            if ($password !== null) {
+                $this->write($socket, "\x01\x07gateway".chr(strlen($password)).$password, $deadlineNs);
+                if ($this->read($socket, 2, $deadlineNs) !== "\x01\x00") {
+                    throw new RuntimeException('relay_handshake_failed');
+                }
             }
 
             $atype = strlen($packed) === 4 ? "\x01" : "\x04";

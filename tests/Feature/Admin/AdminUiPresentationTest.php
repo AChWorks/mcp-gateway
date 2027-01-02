@@ -85,6 +85,9 @@ final class AdminUiPresentationTest extends TestCase
         $dom = new \DOMDocument;
         $dom->loadHTML($html, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
         $xpath = new \DOMXPath($dom);
+        self::assertSame(1, (int) $xpath->evaluate('count(//select[@name="relay_type"]/option[@value="auto"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//textarea[@name="relay_configuration" and @autocomplete="off"])'));
+        self::assertSame(1, (int) $xpath->evaluate('count(//label[@for="relay-configuration"])'));
         $url = '/settings/connection-relays/'.$relay->getKey();
 
         self::assertSame(1, (int) $xpath->evaluate('count(//a[@href="#relay-add-heading"])'));

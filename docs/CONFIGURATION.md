@@ -62,6 +62,7 @@ Values below are the defaults in the sample template, **not necessarily** the pr
 | `APP_KEY` | empty | Laravel encryption identity; generated on installation, **never rotate casually** |
 | `APP_DEBUG` | `false` | Must remain disabled in production to avoid exposing detailed failures |
 | `APP_URL` | `http://127.0.0.1:8000` | Canonical OAuth issuer/origin; must be stable HTTPS in production |
+| `GATEWAY_RELAY_PROBE_URL` | `APP_URL` | HTTPS host and port for the authenticated TLS reachability check through imported Relays. Use a host you control that these routes can reach. The engine sends no application request or credentials to this host. |
 | `APP_LOCALE` | `en` | Default Laravel locale |
 | `APP_FALLBACK_LOCALE` | `en` | Fallback locale for missing translations |
 | `APP_FAKER_LOCALE` | `en_US` | Fake-data locale for development/tests, not an operator-facing language selector |

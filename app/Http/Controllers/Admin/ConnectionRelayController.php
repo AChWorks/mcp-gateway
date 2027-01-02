@@ -4,12 +4,14 @@ namespace App\Http\Controllers\Admin;
 
 use App\Application\Access\AdministratorPasswordConfirmation;
 use App\Application\Targets\ConnectionRelayAdministration;
+use App\Application\Targets\ImportedRelayService;
 use App\Application\Targets\TargetConnectorFailure;
 use App\Domain\Access\GatewayPermission;
 use App\Http\Controllers\Controller;
 use App\Infrastructure\Activity\ActivityRecorder;
 use App\Infrastructure\Connectors\Relay\ConnectionRelay;
 use App\Infrastructure\Connectors\Relay\ConnectionRelayOnboarding;
+use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Connectors\SshDirect\SshHostKeyPin;
 use App\Infrastructure\Connectors\SshDirect\SshRegisteredEndpoint;
 use App\Support\CorrelationId;
@@ -24,6 +26,8 @@ use InvalidArgumentException;
 
 final class ConnectionRelayController extends Controller
 {
+    public function __construct(private readonly ImportedRelayService $imports, private readonly RelayEngine $engine) {}
+
     public function index(ConnectionRelayOnboarding $onboarding): View
     {
         Gate::authorize(GatewayPermission::SecurityManage->value);
@@ -87,24 +91,33 @@ final class ConnectionRelayController extends Controller
         $revision = (int) $fields['relay_revision'];
 
         $enabled = $fields['enable'] === '1';
+        if ($enabled && $relay->imported() && ! $relay->enabled) {
+            return back()->with('status', $this->imports->enable($relay, $revision));
+        }
         try {
             $changed = $administration->setEnabled($relay, $revision, $enabled);
         } catch (TargetConnectorFailure $exception) {
             throw ValidationException::withMessages([$exception->field ?? 'relay' => $exception->getMessage()]);
         }
 
+        if ($relay->imported() && ! $this->engine->sync()) {
+            return back()->with('status', __('Routing saved. Check the local Relay service to complete synchronization.'));
+        }
         if (! $enabled) {
             return back()->with('status', $changed
                 ? __('Relay disabled. Assigned Targets and their authorization are preserved; re-enable the Relay or change the route to restore network access.')
                 : __('Relay was already disabled.'));
         }
 
-        return back()->with('status', __('Relay enabled. Test the SSH tunnel and the selected Target normally.'));
+        return back()->with('status', __('Relay enabled. Test the selected Target normally.'));
     }
 
     public function test(Request $request, ConnectionRelay $relay): RedirectResponse
     {
         Gate::authorize(GatewayPermission::SecurityManage->value);
+        if ($relay->imported()) {
+            return back()->with('status', $this->imports->test($relay));
+        }
         // The same simple listener check works before and after enabling.
         // Target-specific SSH/TLS credentials are tested on the Target page.
         $port = (int) $relay->local_socks_port;
@@ -133,6 +146,7 @@ final class ConnectionRelayController extends Controller
         ActivityRecorder $activity,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
+        abort_if($relay->imported(), 404);
         $fields = $request->validate([
             ...$this->rules(), 'relay_revision' => ['required', 'integer', 'min:1'],
         ]);
@@ -188,7 +202,7 @@ final class ConnectionRelayController extends Controller
 
     public function rename(
         Request $request, ConnectionRelay $relay, AdministratorPasswordConfirmation $password,
-        ActivityRecorder $activity,
+        ConnectionRelayAdministration $administration,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
         $fields = $request->validate([
@@ -197,21 +211,7 @@ final class ConnectionRelayController extends Controller
         ]);
         $password->confirm($request);
 
-        DB::transaction(static function () use ($relay, $fields, $activity): void {
-            $current = ConnectionRelay::query()->whereKey($relay->getKey())->lockForUpdate()->firstOrFail();
-            if ((int) $current->lifecycle_revision !== (int) $fields['relay_revision']) {
-                throw ValidationException::withMessages(['relay_revision' => __('Relay settings changed. Refresh and retry.')]);
-            }
-            if ($current->display_name === $fields['display_name']) {
-                return;
-            }
-            DB::table('connection_relays')->where('id', $current->getKey())->update([
-                'display_name' => $fields['display_name'],
-                'lifecycle_revision' => (int) $current->lifecycle_revision + 1,
-                'updated_at' => now(),
-            ]);
-            $activity->recordRequired(CorrelationId::current(), 'connection-relay-rename', 'success');
-        }, 3);
+        $administration->rename($relay, (int) $fields['relay_revision'], $fields['display_name']);
 
         return redirect()->route('admin.connection-relays.index')
             ->with('status', __('Relay name updated without interrupting its connection.'));
@@ -245,6 +245,12 @@ final class ConnectionRelayController extends Controller
             $current->delete();
             $activity->recordRequired(CorrelationId::current(), 'connection-relay-delete-registration', 'success');
         }, 3);
+
+        if ($relay->imported()) {
+            $this->engine->sync();
+
+            return redirect()->route('admin.connection-relays.index')->with('status', __('Relay and saved configuration removed.'));
+        }
 
         return redirect()->route('admin.connection-relays.index')
             ->with('status', __('Relay removed from Gateway. Stop the old SSH tunnel separately if it is still running; no intermediary connection is required.'));
@@ -287,6 +293,7 @@ final class ConnectionRelayController extends Controller
         ConnectionRelayOnboarding $onboarding, ActivityRecorder $activity,
     ): RedirectResponse {
         Gate::authorize(GatewayPermission::SecurityManage->value);
+        abort_if($relay->imported(), 404);
         $fields = $request->validate(['relay_revision' => ['required', 'integer', 'min:1']]);
         $password->confirm($request);
 

@@ -39,6 +39,8 @@ cp -a \
   "$repo_root/routes" \
   "$destination/"
 
+# Go fixture peers belong only to source validation.
+rm -f "$destination"/resources/relay/*_test.go
 chmod 0644 "$destination/public/update.php"
 
 # Ship only the two reviewed managed-Reverse host installers. General

@@ -17,7 +17,12 @@ final class ConnectionRelay extends Model
     ];
 
     /** @var list<string> */
-    protected $hidden = ['login_private_key_encrypted'];
+    protected $hidden = ['login_private_key_encrypted', 'configuration_encrypted'];
+
+    public function imported(): bool
+    {
+        return $this->protocol !== null;
+    }
 
     protected function casts(): array
     {
@@ -37,7 +42,7 @@ final class ConnectionRelay extends Model
             foreach ([
                 'relay_id', 'control_host', 'control_port', 'control_user',
                 'control_host_key', 'local_socks_port', 'enabled',
-                'lifecycle_revision',
+                'lifecycle_revision', 'protocol', 'configuration_encrypted', 'generation',
             ] as $field) {
                 if ($relay->exists && $relay->isDirty($field)) {
                     throw new DomainException('Connection Relay settings require the Owner workflow.');

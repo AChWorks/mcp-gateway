@@ -14,6 +14,15 @@ identity_dir="/etc/mcp-gateway-relays/$id"
 
 cleanup() {
   local status=0 pid
+  if [[ -f "$root/config-unit-owned" ]] && sudo test -f /etc/systemd/system/mcp-gateway-config-relays.service; then
+    if [[ $(sudo head -n1 /etc/systemd/system/mcp-gateway-config-relays.service) == "# Managed by MCP Gateway config Relays $PWD" ]]; then
+      sudo systemctl disable --now mcp-gateway-config-relays.service || status=1
+      sudo rm -f -- /etc/systemd/system/mcp-gateway-config-relays.service
+      sudo systemctl daemon-reload || status=1
+    else
+      status=1
+    fi
+  fi
   if [[ -f "$root/foreign.pid" ]]; then
     pid="$(cat "$root/foreign.pid")"
     if [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] &&
@@ -211,3 +220,13 @@ bash "$root/gateway.sh"
 verify_target_banner 47532
 sudo systemctl is-enabled --quiet "$unit"
 echo 'PASS: two host commands, service ownership, conflicts, idempotency, restart, update.'
+
+# Qualify the second provider on the same disposable Gateway. All peer
+# fixtures bind to loopback. No external proxy credentials are used.
+! sudo test -e /etc/systemd/system/mcp-gateway-config-relays.service || exit 2
+touch "$root/config-unit-owned"
+sudo bash resources/relay/install.sh "$(id -un)" "$(command -v php)"
+sudo systemctl is-enabled --quiet mcp-gateway-config-relays.service
+sudo systemctl is-active --quiet mcp-gateway-config-relays.service
+php artisan gateway:relay-sync
+(cd resources/relay && GOTOOLCHAIN=auto go test -mod=readonly -timeout=180s -v .)

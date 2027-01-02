@@ -8,7 +8,7 @@
     <div>
         <div class="eyebrow">{{ __('Connectivity') }}</div>
         <h1>{{ __('Connection Relays') }}</h1>
-        <p class="muted reading-width">{{ __('Use a reachable SSH server as a shared connection hop for SSH, SFTP or WordPress Targets. Each Target keeps its selected route until you change it.') }}</p>
+        <p class="muted reading-width">{{ __('Share a connection across Targets. Each Target keeps its selected route until you change it.') }}</p>
     </div>
     <div class="action-row">
         <a href="#relay-add-heading" class="button button-primary">{{ __('Add Relay') }}</a>
@@ -28,12 +28,19 @@
             </div>
             <dl class="summary-list summary-grid">
                 <div><dt>{{ __('Relay ID') }}</dt><dd><code>{{ $relay->relay_id }}</code></dd></div>
+                @if ($relay->imported())
+                    <div><dt>{{ __('Protocol') }}</dt><dd>{{ match ($relay->protocol) { 'socks' => 'SOCKS5', 'hysteria' => 'Hysteria2', 'wireguard' => 'WireGuard', 'vmess' => 'VMess', 'shadowsocks' => 'Shadowsocks', 'trojan' => 'Trojan', default => strtoupper($relay->protocol) } }}</dd></div>
+                @else
                 <div><dt>{{ __('Relay SSH') }}</dt><dd><code>{{ $relay->control_user.'@'.$relay->control_host.':'.$relay->control_port }}</code></dd></div>
+                @endif
                 <div><dt>{{ __('Local SOCKS5') }}</dt><dd><code>127.0.0.1:{{ $relay->local_socks_port }}</code></dd></div>
                 <div><dt>{{ __('Assigned Targets') }}</dt><dd>{{ $counts[$relay->id] ?? 0 }}</dd></div>
             </dl>
 
-            <details class="target-help-details relay-setup-details" @if ($commands[$relay->id] === null) open @endif >
+            @if ($relay->imported())
+                @include('admin.connection-relays.partials.imported')
+            @else
+            <details class="target-help-details relay-setup-details"  @if ($commands[$relay->id] === null) open @endif >
                 <summary>{{ __('Two-command Relay setup (no open terminal required)') }}</summary>
                 @if ($commands[$relay->id] !== null)
                     <p class="field-help">{{ __('Run exactly one complete command on each indicated host. Start with the Relay host, then the Gateway host. The Gateway command installs a persistent OpenSSH service that survives terminal close and host reboot; private keys never appear in this page.') }}</p>
@@ -80,6 +87,7 @@
                 <p class="field-help">{{ __('Checks the local SOCKS5 tunnel, even while this Relay is disabled. Test the actual SSH/SFTP/WordPress connection on each Target separately.') }}</p>
             </form>
 
+            @endif
             <form method="post" class="form-stack" action="{{ route('admin.connection-relays.toggle', ['relay' => $relay->id]) }}">
                 @csrf
                 <input type="hidden" name="relay_revision" value="{{ $relay->lifecycle_revision }}">
@@ -112,6 +120,7 @@
             </details>
 
             @if (! $relay->enabled)
+                @unless ($relay->imported())
                 <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'edit' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
                     <summary>{{ __('Edit Relay connection') }}</summary>
                     <p class="field-help">{{ __('Change the host, SSH account, pinned host key or local port. After saving, rerun the two displayed host commands to reconcile the persistent SSH service. Assigned Targets stay selected and can be retested normally.') }}</p>
@@ -131,10 +140,11 @@
                     </form>
                 </details>
 
+                @endunless
                 @if ((int) ($counts[$relay->id] ?? 0) === 0)
                     <details class="target-help-details" @if ($errors->any() && old('relay_action') === 'delete' && old('relay_action_id') === (string) $relay->getKey()) open @endif >
                         <summary>{{ __('Delete Relay') }}</summary>
-                        <p class="field-help">{{ __('This removes the Gateway record. Stop its old SSH tunnel separately if it is still running. No connection to the intermediary is required to delete the record.') }}</p>
+                        <p class="field-help">{{ $relay->imported() ? __('This removes the saved configuration and the Relay registration.') : __('This removes the Gateway record. Stop its old SSH tunnel separately if it is still running. No connection to the intermediary is required to delete the record.') }}</p>
                         <form method="post" class="form-stack" action="{{ route('admin.connection-relays.destroy', ['relay' => $relay->id]) }}" autocomplete="off">
                             @csrf
                     <input type="hidden" name="relay_action" value="delete">
@@ -156,17 +166,24 @@
                     <p class="field-help">{{ __('Reassign or detach :count Target(s) before deleting this Relay.', ['count' => $counts[$relay->id]]) }}</p>
                     <a href="{{ route('admin.targets.index') }}">{{ __('Manage Targets') }}</a>
                 @endif
-            @else
+            @elseif (! $relay->imported())
                 <p class="field-help">{{ __('Disable this Relay before editing or deleting it. Existing Target settings are retained.') }}</p>
             @endif
         </article>
     @empty
-        <p class="muted">{{ __('No Relays yet. Add a reusable SSH hop below.') }}</p>
+        <p class="muted">{{ __('No Relays yet. Paste a configuration or add an SSH server below.') }}</p>
     @endforelse
 </section>
 
 <section class="panel panel-wide" aria-labelledby="relay-add-heading">
     <h2 id="relay-add-heading">{{ __('Add Connection Relay') }}</h2>
+    <p class="field-help">{{ __('Save to test the route and enable it on success. Configurations are encrypted and can be viewed by an Owner.') }}</p>
+    <form class="form-stack form-stack-wide" method="post" action="{{ route('admin.connection-relays.import') }}" autocomplete="off">
+        @csrf
+        @include('admin.connection-relays.partials.configuration', ['editing' => false, 'type' => old('relay_type', 'auto'), 'name' => old('relay_type') ? old('display_name', '') : ''])
+    </form>
+    <details class="target-help-details" data-relay-ssh @if (old('relay_id') && ! old('edit_relay_id')) open @endif>
+        <summary>{{ __('Add SSH Relay') }}</summary>
     <p class="field-help">{{ __('Before saving, obtain the PUBLIC SSH host key from the trusted console of the intermediary server and check its fingerprint. The form creates the Gateway client login identity separately. After saving, you will receive two complete host-specific setup commands; no private login key will be displayed.') }}</p>
     <form class="form-stack" method="post" action="{{ route('admin.connection-relays.store') }}" autocomplete="off">
         @csrf
@@ -177,5 +194,6 @@
         </div>
         <button class="button button-primary" type="submit">{{ __('Add Relay') }}</button>
     </form>
+    </details>
 </section>
 @endsection

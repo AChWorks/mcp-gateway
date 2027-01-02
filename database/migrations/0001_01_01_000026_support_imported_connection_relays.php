@@ -1,0 +1,26 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('connection_relays', static function (Blueprint $table): void {
+            $table->string('control_host', 253)->nullable()->change();
+            $table->unsignedSmallInteger('control_port')->nullable()->change();
+            $table->string('control_user', 128)->nullable()->change();
+            $table->text('control_host_key')->nullable()->change();
+            $table->string('protocol', 32)->nullable();
+            $table->string('generation', 32)->nullable();
+            $table->longText('configuration_encrypted')->nullable();
+        });
+    }
+
+    public function down(): void
+    {
+        throw new RuntimeException('Restore the matching pre-update backup to revert imported Relay storage.');
+    }
+};

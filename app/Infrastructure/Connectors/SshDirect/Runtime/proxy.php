@@ -7,7 +7,7 @@ use App\Infrastructure\Connectors\Relay\Socks5NumericDialer;
 
 $argv = $_SERVER['argv'] ?? [];
 $argc = count($argv);
-if (PHP_SAPI !== 'cli' || $argc !== 6) {
+if (PHP_SAPI !== 'cli' || ! in_array($argc, [6, 7], true)) {
     exit(1);
 }
 require dirname(__DIR__, 5).'/vendor/autoload.php';
@@ -17,7 +17,11 @@ try {
     if (! is_int($deadline) || $deadline <= hrtime(true)) {
         throw new RuntimeException('proxy_deadline_exceeded');
     }
-    $socket = (new Socks5NumericDialer)->connect((int) $argv[1], $argv[2], (int) $argv[3], (int) $argv[4], $deadline);
+    $password = $argc === 7 ? @file_get_contents($argv[6]) : null;
+    if ($password !== null && (! is_string($password) || strlen($password) !== 64)) {
+        exit(1);
+    }
+    $socket = (new Socks5NumericDialer)->connect((int) $argv[1], $argv[2], (int) $argv[3], (int) $argv[4], $deadline, $password);
     $connected = true;
     foreach ([STDIN, STDOUT, $socket] as $stream) {
         if (! stream_set_blocking($stream, false)) {

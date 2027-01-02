@@ -1772,6 +1772,7 @@ td input[type="checkbox"] {
 [data-ssh-reverse-route][hidden],
 [data-target-preflight][hidden],
 [data-target-preflight-help][hidden],
+[data-relay-import][hidden], [data-relay-ssh][hidden],
 [data-relay-owner-group][hidden],
 [data-generic-mcp-token][hidden],
 [data-rest-auth-for][hidden],

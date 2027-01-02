@@ -66,7 +66,7 @@ final readonly class ConnectionRelayRoutes
     {
         $relay = $this->selected($relayId);
 
-        return $relay === null ? null : LocalSocks5Route::fromApprovedBinding($relay->relay_id, $relay->local_socks_port);
+        return $relay === null ? null : LocalSocks5Route::fromApprovedBinding($relay->relay_id, $relay->local_socks_port, $relay->generation);
     }
 
     /** All Target-bound HTTP uses the admitted snapshot's persisted route epoch. */
@@ -95,7 +95,7 @@ final readonly class ConnectionRelayRoutes
         if ($enforceExpected && (
             ($actual === null) !== ($expected === null)
             || ($actual !== null && $expected !== null && ($actual->relayId !== $expected->relayId
-                || $actual->loopbackPort !== $expected->loopbackPort))
+                || $actual->generation !== $expected->generation || $actual->loopbackPort !== $expected->loopbackPort))
         )) {
             throw new OutboundRequestException(
                 'network_failure', 'Target Relay identity changed before HTTP dispatch.',
@@ -123,7 +123,7 @@ final readonly class ConnectionRelayRoutes
             ->leftJoin('connection_relays as relay', 'relay.id', '=', 'target.relay_record_id')
             ->where('target.id', $targetRecordId)
             ->first(['target.relay_record_id', 'target.transport_revision', 'target.reverse_listener_port',
-                'relay.relay_id', 'relay.local_socks_port', 'relay.enabled']);
+                'relay.relay_id', 'relay.local_socks_port', 'relay.enabled', 'relay.generation']);
 
         if ($binding === null || ($expectedEpoch !== null
             && ($expectedEpoch < 0 || (int) $binding->transport_revision !== $expectedEpoch))) {
@@ -139,6 +139,6 @@ final readonly class ConnectionRelayRoutes
             throw new ConnectionRelayUnavailable('The selected Connection Relay is unavailable.');
         }
 
-        return LocalSocks5Route::fromApprovedBinding((string) $binding->relay_id, (int) $binding->local_socks_port);
+        return LocalSocks5Route::fromApprovedBinding((string) $binding->relay_id, (int) $binding->local_socks_port, $binding->generation);
     }
 }

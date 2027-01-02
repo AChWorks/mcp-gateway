@@ -207,6 +207,10 @@ assertions, client secrets, passwords, signing keys, arbitrary request bodies
 or payload-derived diagnostic identifiers. A new branch needs a focused test
 for observed reason, public response stability and sensitive-value exclusion.
 
+## Imported Relay qualification
+
+Run `go test -v ./...` and `go test -race ./...` inside `resources/relay` with the toolchain specified in go.mod. The tests run real loopback peers, a fixture-only TLS origin, binary round trips, restore, bad input and upstream outage. Run `vendor/bin/phpunit --filter 'ImportedRelayTest|ConnectionRelayAdminTest|AdminUiPresentationTest|TargetTransportMigrationTest'` at the application root. Verify actual Owner add, view, edit, disable, retry, deletion, restart, SSH/SFTP and HTTPS with disposable credentials in isolation. The systemd CI fixture verifies the optional installer alongside the native path. Do not place a test service on a production host.
+
 ## Admin UI foundation
 
 The administration panel uses one small server-rendered visual system in `public/css/admin.css`. New Admin views must reuse this foundation rather than falling back to browser-native controls or creating a second page-specific design system.
