@@ -899,6 +899,22 @@ foreach ($data['rows'] as $table => $before) {
         }
         unset($relayRow);
     }
+    $tlsColumns = match ($table) {
+        'wp_ai_bridge_target_configs', 'generic_mcp_target_configs' => ['verify_tls'],
+        'arvan_api_target_configs', 'generic_rest_target_configs' => ['verify_tls', 'spec_verify_tls'],
+        default => [],
+    };
+    foreach ($tlsColumns as $column) {
+        if ($before === [] || array_key_exists($column, $before[0]) || ! Schema::hasColumn($table, $column)) {
+            continue;
+        }
+        foreach ($after as &$configRow) {
+            requireFixture((string) ($configRow[$column] ?? '') === '1',
+                'Existing web Target must retain certificate verification: '.$table.'.'.$column);
+            unset($configRow[$column]);
+        }
+        unset($configRow);
+    }
     // The migration may translate exact queued admissions and SSH envelope
     // bindings, but never dispatched evidence, identities or protocol intents.
     $project = static function (array $rows) use ($table, $upgrade, $oauthOwnershipUpgrade, $data): array {
