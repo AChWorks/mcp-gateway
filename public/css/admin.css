@@ -2471,6 +2471,7 @@ input[type="file"]:focus-visible {
 .relay-drawer::backdrop { background: rgb(10 22 42 / 38%); }
 .relay-drawer header { position: sticky; top: 0; z-index: 2; background: var(--ui-surface); border-bottom: 1px solid var(--ui-border); padding-block: .8rem; }
 .relay-drawer header h2 { margin: 0; }
+.relay-drawer [data-admin-feedback] { scroll-margin-block-start: 6rem; margin-block-start: 1rem; }
 .relay-drawer .relay-management { border: 0; padding: 0; background: transparent; }
 .relay-management > * { margin-block: 1rem; }
 .relay-management h3, .relay-management dd, .route-info dd { overflow-wrap: anywhere; }

@@ -964,6 +964,16 @@ SH
         $this->get($url.'&page=2&manage='.$relay->id)->assertOk()->assertSee('9–10 of 10')
             ->assertSee('Manage Lab 09')->assertDontSee('Manage Lab 01')->assertSee('relay-name-'.$relay->id);
         $this->get('/admin/settings/connection-relays?status=enabled')->assertOk()->assertSee('No matching Relays');
+
+        $location = $url.'&page=2&manage='.$relay->id;
+        $failure = $this->from($location)->put('/admin/settings/connection-relays/'.$relay->id.'/name', [
+            'relay_action' => 'rename', 'relay_action_id' => $relay->id, 'display_name' => 'New name',
+            'current_password' => 'wrong-secret', 'relay_revision' => $relay->refresh()->lifecycle_revision,
+        ])->assertSessionHasErrors('current_password');
+        $html = $this->get($failure->headers->get('Location'))->assertOk()
+            ->assertSeeInOrder(['<dialog ', 'data-admin-feedback', 'Rename Relay', '</dialog>'], false)
+            ->assertDontSee('wrong-secret')->getContent();
+        self::assertSame(1, substr_count($html, 'data-admin-feedback'));
     }
 
     private function readyRelay(): ConnectionRelay

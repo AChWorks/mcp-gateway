@@ -3,6 +3,10 @@
 @section('title', __('Connection Relays'))
 @section('form-page', '1')
 
+@if ($managed)
+    @section('admin-feedback-local', '1')
+@endif
+
 @section('content')
 @php
     $addingSsh = ($errors->has('relay_id') || old('control_host') || old('relay_id')) && ! old('edit_relay_id');
@@ -102,6 +106,7 @@
         <header><h2 id="manage-relay-title">{{ __('Manage Relay') }}</h2>
             <a class="button button-secondary" href="{{ $index }}" data-close-drawer aria-label="{{ __('Close') }}">×</a>
         </header>
+        @include('admin.partials.feedback')
         @include('admin.connection-relays.partials.manage', ['relay' => $managed])
     </dialog>
 @endif

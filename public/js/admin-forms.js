@@ -621,8 +621,7 @@
         const drawer = root.querySelector('[data-relay-drawer]');
         if (!drawer || drawer.matches(':modal')) return;
         const close = drawer.querySelector('[data-close-drawer]');
-        const feedback = document.querySelector('[data-admin-feedback]');
-        if (feedback) drawer.querySelector('header').after(feedback);
+        const feedback = drawer.querySelector('[data-admin-feedback]');
         drawer.close();
         drawer.showModal();
         drawer.addEventListener('cancel', event => {
