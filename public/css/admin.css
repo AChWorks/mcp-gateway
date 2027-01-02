@@ -2421,7 +2421,7 @@ input[type="file"]:focus-visible {
 .route-heading h1 { margin: 0; font-size: 1.8rem; letter-spacing: -.025em; }
 .route-heading p { margin: .46rem 0 0; font-size: .94rem; }
 .route-heading h1, .route-kind, .route-pages { flex-wrap: wrap; }
-.route-count { border: 1px solid var(--ui-border); background: var(--ui-surface); border-radius: .55rem; padding: .18rem .55rem; font-size: .86rem; color: var(--ui-muted); }
+.route-count { position: relative; inset-block-start: .125rem; letter-spacing: normal; border: 1px solid var(--ui-border); background: var(--ui-surface); border-radius: .55rem; padding: .18rem .55rem; font-size: .86rem; color: var(--ui-muted); }
 .route-link { color: var(--ui-primary); text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
 .route-link:hover { text-decoration: underline; }
 .panel.route-panel { padding: 0; overflow: clip; }

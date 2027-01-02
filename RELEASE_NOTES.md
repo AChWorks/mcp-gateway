@@ -1,3 +1,12 @@
+# MCP Gateway v3.13.1
+
+**Stable v3.13.1 — AI guidance labels and inventory counts**
+
+- Clarify the preset names in Add Target and Edit Target. The guidance text stays unchanged.
+- Align the count badges with the Targets and Connection Relays headings.
+
+No database migration or Relay reinstall is required from v3.13.0.
+
 # MCP Gateway v3.13.0
 
 **Stable v3.13.0 — Web Target transport options and inventory preferences**

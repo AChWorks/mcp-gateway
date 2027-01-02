@@ -1,2 +1,2 @@
 # Immediately preceding same-major Stable for the candidate in VERSION.
-3.12.1
+3.13.0
