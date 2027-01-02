@@ -222,7 +222,7 @@ final class AdminConnectorPresentationTest extends TestCase
         foreach ($query as $key => $value) {
             self::assertSame($value, $nextQuery[$key] ?? null);
         }
-        $this->get($matches[1])->assertOk()->assertSee('filter-wp-009')->assertDontSee('filter-wp-001');
+        $this->get($matches[1])->assertOk()->assertSee('filter-wp-026')->assertDontSee('filter-wp-025')->assertDontSee('filter-wp-001');
         Http::assertNothingSent();
     }
 

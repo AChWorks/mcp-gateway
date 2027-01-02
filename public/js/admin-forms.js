@@ -638,8 +638,9 @@
             const button = box.querySelector('button');
             box.hidden = false;
             select.addEventListener('change', () => { button.disabled = !select.value; });
-            button.addEventListener('click', () => {
-                if (!select.value || (field.value.trim() && !window.confirm('Replace current AI guidance with this example?'))) return;
+            button.addEventListener('click', event => {
+                if (!event.isTrusted || !select.value || (field.value.trim() && !window.confirm('Replace current AI guidance with this example?'))) return;
+                field.dataset.adminStagedEdit = 'true';
                 field.value = select.value;
                 field.dispatchEvent(new Event('input', { bubbles: true }));
                 field.focus();
