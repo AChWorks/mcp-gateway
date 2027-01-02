@@ -163,6 +163,8 @@ Both the edge and authenticated-principal limit apply when relevant. Their effec
 
 **OpenAPI timeout (seconds)** in Add or Edit Target sets the per-download request timeout for Generic REST and ArvanCloud. A blank field selects 60 seconds, including on upgrade. The REST root and each remote reference share one aggregate deadline, so each download has at most the time remaining. Connection setup still uses its connector's connect timeout, capped by the request and remaining deadline. The setting does not affect direct API calls or OAuth.
 
+On a selected Relay, OpenAPI downloads can make up to three further attempts for transient connection or transfer failures, or HTTP 502/503/504 without a Retry-After header. Each attempt starts with a fresh response buffer and rechecks authorization, route and destination. The initial download and retries share the same deadline. No direct fallback or replay of ordinary API requests is introduced.
+
 Fresh installations explicitly select the following independent time profiles.
 Existing private environments are preserved during upgrades: an absent API
 connect/request component continues to inherit the corresponding effective

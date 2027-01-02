@@ -6,6 +6,7 @@ use App\Application\Operations\OperationalSettings;
 use App\Infrastructure\Connectors\Relay\LocalSocks5Route;
 use App\Infrastructure\Connectors\Relay\RelayEngine;
 use App\Infrastructure\Http\Api\ApiWireParameters;
+use App\Infrastructure\Http\Api\OpenApiRelayDownload;
 use App\Support\OperationTiming;
 use Closure;
 use GuzzleHttp\Exception\ConnectException as GuzzleConnectException;
@@ -84,12 +85,25 @@ final class SafeHttpClient
     }
 
     /**
-     * On-demand API schema fetch has its own configurable JSON/YAML budget,
-     * independent of the small WordPress operation response default.
+     * On-demand API schema fetch has its own configurable JSON/YAML budget.
+     *
+     * @param  array<string,string>  $headers
      */
-    /** @param array<string,string> $headers */
     public function getApiDocument(string $url, ?LocalSocks5Route $relay = null, ?Closure $beforeDispatch = null,
         array $headers = [], ?ApiWireParameters $query = null, ?OutboundHttpBudget $requestBudget = null): SafeHttpResponse
+    {
+        if ($relay !== null && $requestBudget !== null) {
+            return OpenApiRelayDownload::run($requestBudget, fn (OutboundHttpBudget $remaining) => $this->fetchDocument(
+                $url, $relay, $beforeDispatch, $headers, $query, $remaining,
+            ));
+        }
+
+        return $this->fetchDocument($url, $relay, $beforeDispatch, $headers, $query, $requestBudget);
+    }
+
+    /** @param array<string,string> $headers */
+    private function fetchDocument(string $url, ?LocalSocks5Route $relay, ?Closure $beforeDispatch,
+        array $headers, ?ApiWireParameters $query, ?OutboundHttpBudget $requestBudget): SafeHttpResponse
     {
         $budget = (int) config('bridge.http.api_document_max_bytes', 2097152);
 
@@ -362,7 +376,7 @@ final class SafeHttpClient
                     // A different SOCKS listener might own the port after
                     // restart. A proxy URL alone cannot prove its identity.
                     if ($relay?->generation !== null && ! $this->relays->ready($relay, $deadlineNs)) {
-                        throw new OutboundRequestException('network_failure', 'The selected Relay is unavailable.', [], true);
+                        throw new OutboundRequestException('network_failure', 'The selected Relay is unavailable.', ['failure_stage' => 'relay_socks_connect'], true);
                     }
                     if ($privateRoute !== null && $privateRoute->socketFor($url) !== $privateSocket) {
                         throw new OutboundRequestException('native_ssh_forward_unavailable', 'Private MCP forward changed before dispatch.', [], true);
@@ -426,6 +440,7 @@ final class SafeHttpClient
                 // remote response, request headers, URLs or credentials.
                 $stage = match (true) {
                     $timedOut => 'request_timeout',
+                    $relay !== null && ($documentError === 97 || preg_match('/cURL error 97\b/i', $message) === 1) => 'relay_socks_connect',
                     preg_match('/(?:cURL error 6\\b|could not resolve)/i', $message) === 1 => 'dns_lookup',
                     $reason === 'tls_failure' => 'tls_handshake',
                     preg_match('/(?:cURL error 7\\b|connection refused|failed to connect)/i', $message) === 1 => 'tcp_connect',

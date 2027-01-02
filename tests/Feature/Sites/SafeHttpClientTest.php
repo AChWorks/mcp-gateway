@@ -15,10 +15,12 @@ use GuzzleHttp\Exception\ResponseException as GuzzleResponseException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Response as Psr7Response;
 use GuzzleHttp\RequestOptions;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Sleep;
 use PHPUnit\Framework\Assert;
 use Psr\Http\Message\RequestInterface;
 use Tests\Support\PrivatePhpTempSpoolInspector;
@@ -554,6 +556,96 @@ final class SafeHttpClientTest extends TestCase
         self::assertIsCallable($progress);
         self::assertFalse($progress(0, 1024, 0, 0));
         self::assertTrue($progress(0, 1025, 0, 0));
+    }
+
+    public function test_relay_document_rechecks_identity_and_authority_and_uses_one_deadline(): void
+    {
+        $route = LocalSocks5Route::fromApprovedBinding('imported', 49103, 'test-generation');
+        $runtime = $this->createMock(RelayEngine::class);
+        $deadlines = [];
+        $runtime->expects(self::exactly(3))->method('ready')->with($route, self::isInt())
+            ->willReturnCallback(static function ($route, int $deadline) use (&$deadlines) {
+                $deadlines[] = $deadline;
+
+                return count($deadlines) > 1;
+            });
+        $this->app->instance(RelayEngine::class, $runtime);
+        $checks = 0;
+        $guard = static function () use (&$checks): void {
+            $checks++;
+        };
+        Http::fakeSequence()->push('unavailable', 503)->push('complete');
+        $result = app(SafeHttpClient::class)->getApiDocument('https://wp.example.test/doc', $route, $guard,
+            requestBudget: new OutboundHttpBudget(2, 60, 1024));
+        self::assertSame('complete', $result->body);
+        self::assertSame(3, $checks);
+        self::assertCount(1, array_unique($deadlines));
+        Http::assertSentCount(2);
+    }
+
+    public function test_relay_socks_failure_retries_are_bounded_and_do_not_apply_to_api_writes(): void
+    {
+        $route = LocalSocks5Route::fromApprovedBinding('relay', 49103);
+        $attempts = 0;
+        Http::fake(static function () use (&$attempts) {
+            $attempts++;
+            throw new ConnectionException('cURL error 97: SOCKS connection failed');
+        });
+        Sleep::fake();
+        try {
+            $http = app(SafeHttpClient::class);
+            try {
+                $http->getApiDocument('https://wp.example.test/doc', $route, requestBudget: new OutboundHttpBudget(2, 60, 1024));
+                self::fail('Exhausted attempts must report a failure.');
+            } catch (OutboundRequestException $e) {
+                self::assertSame('relay_socks_connect', $e->details['failure_stage']);
+                self::assertSame(4, $attempts);
+            }
+            try {
+                $http->postJson('https://wp.example.test/mcp', ['id' => 1], relay: $route);
+                self::fail('Relay failure should propagate.');
+            } catch (OutboundRequestException $e) {
+                self::assertSame(5, $attempts);
+            }
+        } finally {
+            Sleep::fake(false);
+        }
+    }
+
+    public function test_relay_document_never_replays_after_revocation_or_claims_the_first_attempt_was_unsent(): void
+    {
+        $route = LocalSocks5Route::fromApprovedBinding('relay', 49103);
+        Http::fakeSequence()->push('', 502)->push('unexpected');
+        $checks = 0;
+        $guard = static function () use (&$checks): void {
+            if (++$checks > 1) {
+                throw new OutboundRequestException('forbidden', 'Revoked.', [], true);
+            }
+        };
+        try {
+            app(SafeHttpClient::class)->getApiDocument('https://wp.example.test/doc', $route, $guard,
+                requestBudget: new OutboundHttpBudget(2, 60, 1024));
+            self::fail('Revoked authority must stop before retrying.');
+        } catch (OutboundRequestException $error) {
+            self::assertSame('forbidden', $error->reason);
+            self::assertFalse($error->preDispatch);
+        }
+        Http::assertSentCount(1);
+    }
+
+    public function test_relay_document_honors_retry_after_permanent_errors_and_short_deadlines(): void
+    {
+        $route = LocalSocks5Route::fromApprovedBinding('relay', 49103);
+        Http::fakeSequence()->push('', 503, ['Retry-After' => '20'])->push('', 401)->push('', 429)->push('', 504)->push('', 503);
+        $client = app(SafeHttpClient::class);
+        foreach ([503, 401, 429, 504] as $status) {
+            $deadline = $status === 504 ? hrtime(true) + 200_000_000 : null;
+            self::assertSame($status, $client->getApiDocument('https://wp.example.test/doc', $route,
+                requestBudget: new OutboundHttpBudget(2, 60, 1024, $deadline))->status);
+        }
+        self::assertSame(503, $client->getApiDocument('https://wp.example.test/doc',
+            requestBudget: new OutboundHttpBudget(2, 60, 1024))->status);
+        Http::assertSentCount(5);
     }
 
     public function test_http_requires_the_exact_imported_listener_before_dispatch(): void

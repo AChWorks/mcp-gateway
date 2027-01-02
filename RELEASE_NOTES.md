@@ -3,6 +3,7 @@
 **Stable v3.13.1 — OpenAPI downloads and Admin refinements**
 
 - Allow 60 seconds per OpenAPI download by default. Change the timeout in Add or Edit Target for Generic REST and ArvanCloud. Ordinary API and OAuth timeouts stay unchanged.
+- Retry interrupted OpenAPI downloads through the same Relay within the original timeout. Ordinary API operations are never replayed by this recovery path.
 - Report download failures with the observed network stage or HTTP status. A partial response no longer appears as an unsent request.
 - Clarify the preset names in Add Target and Edit Target. The guidance text stays unchanged.
 - Align the count badges with the Targets and Connection Relays headings.
