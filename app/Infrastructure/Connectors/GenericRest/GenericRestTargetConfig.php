@@ -67,7 +67,10 @@ final class GenericRestTargetConfig extends Model
     public function catalogRevision(): string
     {
         return hash('sha256', json_encode([
-            $this->spec_url, $this->spec_verify_tls, $this->getRawOriginal('spec_document'), $this->spec_entrypoint,
+            // Keep existing document identities stable when the secure defaults apply.
+            ...($this->verify_tls === false ? ['unverified_api'] : []),
+            ...($this->spec_verify_tls === false ? ['unverified_document'] : []),
+            $this->spec_url, $this->getRawOriginal('spec_document'), $this->spec_entrypoint,
             $this->getRawOriginal('spec_bundle'), $this->getRawOriginal('document_auth'), $this->reference_origins,
         ], JSON_THROW_ON_ERROR));
     }
